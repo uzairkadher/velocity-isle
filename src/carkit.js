@@ -589,7 +589,10 @@ export class Kit {
     return m;
   }
   mirrorPod(x, y, z, len = 0.2, h = 0.09, depth = 0.12, mat = this.M.paint, stalk = true) {
-    for (const s of [-1, 1]) {
+    // x === 0 is a single centre mirror: one pod only, or the two mirrored
+    // iterations land on exactly the same spot and z-fight (classic roadster)
+    const sides = x === 0 ? [0] : [-1, 1];
+    for (const s of sides) {
       this.ellipsoid(len / 2, h / 2, depth / 2, s * x, y, z, mat, 14);
       this.box(len * 0.75, h * 0.7, 0.01, s * x, y, z - depth / 2 + 0.006, this.M.glass);
       if (stalk) this.box(0.1, 0.025, 0.06, s * (x - len / 2), y - 0.03, z + 0.01, this.M.trim);

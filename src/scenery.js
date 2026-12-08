@@ -128,7 +128,8 @@ export function buildScenery(track, quality = 'high') {
   const boardMat = new THREE.MeshStandardMaterial({ map: makeBoardTexture(rand), roughness: 0.7 });
   const boardGeo = new THREE.BoxGeometry(10, 2.2, 0.3);
   const boards = [], o = new THREE.Object3D();
-  for (let i = 0; i < track.count; i += Math.floor(track.count / 14)) {
+  // step is at least 1: floor(count/14) is 0 for a track under 14 samples, which would loop forever
+  for (let i = 0; i < track.count; i += Math.max(1, Math.floor(track.count / 14))) {
     const s = track.samples[i];
     const sd = rand() > 0.5 ? 1 : -1;
     o.position.set(s.p.x + s.n.x * sd * (s.wall + 4), s.p.y + 1.0, s.p.z + s.n.z * sd * (s.wall + 4));

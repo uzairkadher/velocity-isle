@@ -664,7 +664,7 @@ export class Horizon {
 
     this._updateZones(car, prevIdx, dt);
     this._updateBoards(car);
-    this._updateMarkers(car);
+    this._updateMarkers(car, dt);
     this.routeTimer = (this.routeTimer || 0) - dt;
     if (this.waypoint && this.routeTimer <= 0) { this.routeTimer = 0.4; this._updateRoute(); }
 
@@ -859,8 +859,8 @@ export class Horizon {
 
   /** Passing traffic closely at speed. */
   nearMiss() {
+    this.addXp(40); // level-up handling lives in addXp; toast after it so NEAR MISS stays visible
     this.hud.toast('NEAR MISS +40 XP');
-    this.prog.xp += 40;
   }
 
   _updateBoards(car) {
@@ -880,7 +880,7 @@ export class Horizon {
   }
 
   /** Discovery of markers and the "start event" prompt. */
-  _updateMarkers(car) {
+  _updateMarkers(car, dt = 1 / 60) {
     const W = this.world;
     this.prompt = null;
     for (const m of W.markers) {
@@ -899,7 +899,7 @@ export class Horizon {
       } else if (m.kind === 'garage' && d2 < 9 * 9) this.prompt = m;
     }
     // guide: reaching the first event's ring moves the tour on; the last tip times out
-    this.guideTimer = (this.guideTimer || 0) + 1 / 60;
+    this.guideTimer = (this.guideTimer || 0) + dt; // real elapsed time, not a 60 fps assumption
     if (this.prog.guide === 'event' && this.prompt && this.prompt.kind === 'event') this._guideStep('race');
     else if (this.prog.guide === 'race' && this.guideTimer > 14) this._guideStep('done');
     if (this.waypoint) {

@@ -133,6 +133,7 @@ export class HUD {
   }
 
   dispose() {
+    clearTimeout(this._cdTimer); // stale countdown callback must not wipe the next race's text
     this.layer.classList.add('hidden');
     this.center.innerHTML = '';
     for (const p of this.panels) p.el.innerHTML = '';

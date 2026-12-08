@@ -79,6 +79,8 @@ export class Batcher {
 
   /** Take a piece out of its batch; its slot is kept for the next piece that fits. */
   remove(h) {
+    if (h.dead) return; // double remove would push the same slot twice and corrupt accounting
+    h.dead = true;
     h.b.bm.deleteInstance(h.inst);
     h.b.freeInst++;
     h.b.pool.push(h.slot);

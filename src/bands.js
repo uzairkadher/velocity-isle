@@ -49,7 +49,9 @@ export function bandMaterial(mat, o = {}) {
   vec3 bandCol = bandLum > 0.42 ? diffuseColor.rgb * mix(0.68, 0.86, smoothstep(0.5, 0.85, bandLum)) : min(diffuseColor.rgb * ${(1 + (o.lift ?? 0.7)).toFixed(3)} + 0.01, vec3(1.0));
   diffuseColor.rgb = mix(diffuseColor.rgb, bandCol, bandOn);`}`);
   };
-  mat.customProgramCacheKey = () => (flat ? 'bands-flat' : 'bands-lift');
+  // baked near/far/lift are part of the program, so they belong in the cache key too:
+  // two band materials with different fade distances must not share one compiled program
+  mat.customProgramCacheKey = () => `bands-${flat ? 'flat' : 'lift'}-${near.toFixed(1)}-${far.toFixed(1)}-${(o.lift ?? 0.7).toFixed(3)}`;
   mat.needsUpdate = true;
   return mat;
 }

@@ -193,13 +193,18 @@ export class Traffic {
             car.road = oroad; car.s = other.li; car.dir = this.rand() < 0.5 ? 1 : -1;
             car.slot = multiLane(oroad) && this.rand() < 0.4 ? 1 : 0;
             car.lane = this.laneFor(oroad, car.dir, car.slot); car.lat = car.lat * 0.5 + car.lane * 0.5;
-            car.cruise = KIND_SPEED[oroad.kind] * (0.85 + this.rand() * 0.25);
+            car.cruise = KIND_SPEED[oroad.kind] * (0.85 + this.rand() * 0.25) * car.speedFactor;
             car.speed = Math.min(car.speed, 9);
             car.lastJunction = other.li;
           }
         }
         break;
       }
+      // On a closed road the position wraps in _placeMesh but car.s itself
+      // never did: after the first lap car.s > N and the junction test above
+      // (j.li < N) could never pass again, so traffic stopped turning at
+      // junctions. Wrap after the test, so a lap behaves like the first one.
+      if (road.closed) car.s = ((car.s % N) + N) % N;
       // off the end of an open road: recycle
       if (!road.closed && (car.s < 2 || car.s > road.n - 3)) { this._recycle(car); this.cars.splice(i, 1); continue; }
       this._placeMesh(car);
@@ -305,7 +310,7 @@ export class Traffic {
     car.road = road; car.dir = dir; car.s = s.li; car.slot = 0;
     car.lane = this.laneFor(road, dir, 0);
     car.lat = Math.max(-s.hw - 2, Math.min(s.hw + 2, W.lateral(car.pos, k.idx)));
-    car.cruise = KIND_SPEED[road.kind] * (0.85 + this.rand() * 0.25);
+    car.cruise = KIND_SPEED[road.kind] * (0.85 + this.rand() * 0.25) * car.speedFactor;
     car.lastJunction = -1; car.speed = 0; car.knock = null;
     if (!road.closed && (s.li < 4 || s.li > road.n - 5)) { car.s = Math.max(4, Math.min(road.n - 5, s.li)); }
   }

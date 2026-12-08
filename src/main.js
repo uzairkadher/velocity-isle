@@ -54,8 +54,13 @@ function migrateLegacySaves() {
     }
     for (const k of platform.storage.keys(GHOST_PREFIX)) {
       const v = platform.storage.getItem(k);
-      if (v !== null && ghostStore.getItem(k) === null) ghostStore.setItem(k, v);
-      try { platform.storage.removeItem(k); } catch { /* ignore */ }
+      // Only remove from the platform store when the ghost was actually moved:
+      // on the web build the platform store IS local storage, so deleting here
+      // would erase ghosts that are already local (they vanished on next boot).
+      if (v !== null && ghostStore.getItem(k) === null) {
+        ghostStore.setItem(k, v);
+        try { platform.storage.removeItem(k); } catch { /* ignore */ }
+      }
     }
   } catch (e) { /* storage unavailable or full */ }
 }
@@ -140,12 +145,25 @@ class App {
     platform.onAdStart(() => this._pauseForAd());
     platform.onAdEnd(() => this._resumeFromAd());
 
-    // First user gesture unlocks audio
-    const unlock = () => { this.audio.init(); };
-    window.addEventListener('pointerdown', unlock, { once: true });
-    // no engine drone from a background tab or a locked phone
-    document.addEventListener('visibilitychange', () => this.audio.setHidden(document.hidden));
-    window.addEventListener('keydown', unlock, { once: true });
+    // First user gesture unlocks audio — and the handler stays registered:
+    // on iOS an interruption (call, lock screen, backgrounding) can suspend
+    // the AudioContext again long after the first gesture, and only a gesture
+    // can resume it (VEL-002). Every gesture retries the resume.
+    const unlock = () => {
+      this.audio.init();
+      this.audio.resume().then((ok) => { if (!ok) this._showAudioNotice(); });
+    };
+    window.addEventListener('pointerdown', unlock);
+    window.addEventListener('touchstart', unlock, { passive: true });
+    window.addEventListener('click', unlock);
+    window.addEventListener('keydown', unlock);
+    // no engine drone from a background tab or a locked phone; on return, try
+    // to resume right away and fall back to the next tap (iOS needs a gesture).
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { this.audio.setHidden(true); return; }
+      this.audio.setHidden(false);
+      this.audio.resume().then((ok) => { if (!ok) this._showAudioNotice(); });
+    });
 
     // Start loading the five GLB cars in the background: the idle menu, garage
     // and races use them once ready and fall back to procedural cars until then.
@@ -162,6 +180,8 @@ class App {
     this._mintReady = preloadMintScenery();
     this._buildIdleScene();
     this.ui.mainMenu();
+    // VEL-003: if storage is memory-only, say so up front, not just on save.
+    if (platform.storageMode === 'memory') this._reportTemporarySave();
     platform.loadingStop();   // first playable screen is ready
     document.getElementById('loading').style.opacity = '0';
     setTimeout(() => document.getElementById('loading').remove(), 450);
@@ -640,8 +660,30 @@ class App {
   // ------------------------------------------------------------ Profile
   save() {
     const ok = saveProfile(this.profile);
-    if (!ok) this._reportSaveFailure();
+    if (!ok) { this._reportSaveFailure(); return false; }
+    if (platform.storageMode === 'memory') this._reportTemporarySave();
     return ok;
+  }
+
+  /** Sound could not be resumed without a tap (iOS after an interruption):
+   * say so once, and the next tap restores it via the unlock handler. */
+  _showAudioNotice() {
+    if (!this.audio.ctx) return;
+    const now = Date.now();
+    if (now - (this._lastAudioWarn || 0) < 30000) return;
+    this._lastAudioWarn = now;
+    this.ui.toast('Sound is paused — tap anywhere to restore it', 5000);
+  }
+
+  /** Storage is memory-only (VEL-003): the save landed, but it is lost on
+   * reload. Say so plainly, throttled so autosaves cannot spam. */
+  _reportTemporarySave() {
+    console.warn('[save] storage is memory-only — progress will be lost on reload');
+    const now = Date.now();
+    if (now - (this._lastTempSaveWarn || 0) > 60000) {
+      this._lastTempSaveWarn = now;
+      this.ui.toast('Progress is temporary — this browser is blocking storage, so it will be lost when you reload', 7000);
+    }
   }
 
   /** A failed cloud save must be visible, never silent: log it and tell the
@@ -690,6 +732,9 @@ try {
     const save = document.getElementById('about-save-answer');
     if (save) save.textContent = 'On CrazyGames your career is saved to your CrazyGames account, so it follows you between devices. Time-trial ghosts stay on this device only. Nothing else is uploaded.';
   }
+  // VEL-001: loadingStart already fired inside platform.init() the moment the
+  // SDK was usable; this call is a deduped no-op on CrazyGames and keeps the
+  // web path (no SDK) unchanged.
   platform.loadingStart();
   window.app = new App();
 } catch (err) {

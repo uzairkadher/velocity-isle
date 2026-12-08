@@ -184,6 +184,19 @@ export class AudioSystem {
     this.spare = [];
   }
 
+  /** Try to (re)start the context; true when it is running afterwards. iOS
+   * only allows this inside a user gesture, so callers retry on the next tap. */
+  async resume() {
+    if (!this.ctx) this.init();
+    if (!this.ctx) return false;
+    try {
+      if (this.ctx.state === 'suspended') await this.ctx.resume();
+      return this.ctx.state === 'running';
+    } catch { return false; }
+  }
+
+  get suspended() { return !!this.ctx && this.ctx.state === 'suspended'; }
+
   /** Silence everything while the page is hidden (another tab, phone locked); carry on when it is back. */
   setHidden(hidden) {
     if (!this.ctx) return;

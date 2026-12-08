@@ -396,6 +396,8 @@ export class Race {
     if (!p) return;
     this.timeline = this.timeline || [];
     if (this.timeline.length === 0 || this.time - this.timeline[this.timeline.length - 1][0] >= 0.2) this.timeline.push([this.time, p.progress]);
+    // gaps are clamped to +/-15 s, so history older than 20 s is never read: prune it
+    while (this.timeline.length > 2 && this.time - this.timeline[0][0] > 20) this.timeline.shift();
     const spacing = this.track.spacing;
     const vRef = Math.max(8, p.speed);
     for (const car of this.cars) {

@@ -102,12 +102,18 @@ export class Track {
       let tx = next[0] - prev[0], tz = next[1] - prev[1];
       const l = Math.hypot(tx, tz) || 1;
       tx /= l; tz /= l;
+      // Slope over the two neighbouring samples: on closed tracks the indices
+      // wrap (W(0-1) = N-1), so the span is always 2 samples — the old code
+      // divided by (W(i+1) - W(i-1)) * SPACING, which is negative and ~N
+      // samples wide at i = 0 / N-1, zeroing the slope at start/finish.
+      const ip = W(i + 1), im = W(i - 1);
+      const span = this.open ? (ip - im) : 2;
       this.samples.push({
         p: new THREE.Vector3(pts[i][0], heights[i], pts[i][1]),
         t: new THREE.Vector3(tx, 0, tz),
         n: new THREE.Vector3(tz, 0, -tx), // left-hand normal
         curv: 0,
-        slope: (heights[W(i + 1)] - heights[W(i - 1)]) / ((W(i + 1) - W(i - 1)) * SPACING || SPACING),
+        slope: (heights[ip] - heights[im]) / (span * SPACING),
         heading: Math.atan2(tx, tz),
         hw: this.halfWidth * widths[i],
         wall: this.halfWidth * widths[i] + 3.2,
@@ -432,11 +438,13 @@ export class Track {
     lineTex.repeat.set(8, 2); lineTex.wrapS = lineTex.wrapT = THREE.RepeatWrapping;
     const line = new THREE.Mesh(lineGeo, new THREE.MeshStandardMaterial({ map: lineTex, roughness: 0.9 }));
     line.rotation.set(-Math.PI / 2, 0, 0);
-    line.position.y = 0.14;
     const pivot = new THREE.Group();
     pivot.position.set(s0.p.x, s0.p.y + 0.04, s0.p.z);
     pivot.rotation.y = s0.heading;
-    line.position.set(0, 0, 0);
+    // the line sits 0.14 above the pivot, level with the road surface (0.12):
+    // the old code set y = 0.14 here and then wiped it with set(0, 0, 0),
+    // leaving the start line 0.08 below the asphalt, hidden under the road.
+    line.position.set(0, 0.14, 0);
     pivot.add(line);
     this.group.add(pivot);
 
