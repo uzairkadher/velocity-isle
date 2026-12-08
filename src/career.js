@@ -69,7 +69,7 @@ function migrateCars(p) {
 }
 
 export function saveProfile(p) {
-  try { storage().setItem(KEY, JSON.stringify(p)); } catch (e) { /* storage unavailable */ }
+  try { return storage().setItem(KEY, JSON.stringify(p)) !== false; } catch (e) { return false; }
 }
 
 export function resetProfile() { try { storage().removeItem(KEY); } catch (e) { /* ignore */ } return defaultProfile(); }

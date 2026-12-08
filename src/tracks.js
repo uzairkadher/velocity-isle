@@ -6,7 +6,7 @@
 // metres and are interpolated smoothly around the lap. Tracks without an
 // explicit profile get a gentle seeded one scaled by `elevationAmp`.
 //
-// `kind` is 'real' for layouts inspired by real-world circuits, or 'original'.
+// `kind` is 'original' for the hand-built circuits, or 'stage' for point-to-point stages.
 
 export const TRACKS = [
   // ------------------------------------------------------------ Original
@@ -90,10 +90,10 @@ export const TRACKS = [
     ],
   },
 
-  // ------------------------------------------------------------ Real-world inspired
+  // ------------------------------------------------------------ Grand circuits
   {
-    id: 'silverstone', name: 'Silverstone', theme: 'grass', difficulty: 3, kind: 'real',
-    desc: 'Inspired by the British GP circuit: Copse, Maggotts–Becketts, Hangar Straight, Stowe.',
+    id: 'silverstone', name: 'Meadow Grand Circuit', theme: 'grass', difficulty: 3, kind: 'original',
+    desc: 'Fast, flowing grand circuit: sweeping corners, a long hangar straight and a tricky final complex.',
     width: 16,
     elevation: [[0, 0], [0.15, 3], [0.3, -2], [0.45, 4], [0.6, 1], [0.75, -3], [0.9, 2]],
     points: [
@@ -104,8 +104,8 @@ export const TRACKS = [
     ],
   },
   {
-    id: 'monza', name: 'Monza', theme: 'forest', difficulty: 2, kind: 'real',
-    desc: 'Inspired by the Temple of Speed: long straights, three chicanes, the Lesmos and Parabolica.',
+    id: 'monza', name: 'Pinewood Speed Circuit', theme: 'forest', difficulty: 2, kind: 'original',
+    desc: 'A temple of speed through the pines: long straights, three chicanes and a sweeping final curve.',
     width: 14,
     elevation: [[0, 0], [0.25, 1.5], [0.5, -1], [0.75, 1]],
     points: [
@@ -115,8 +115,8 @@ export const TRACKS = [
     ],
   },
   {
-    id: 'spa', name: 'Spa-Francorchamps', theme: 'forest', difficulty: 4, kind: 'real',
-    desc: 'Inspired by the Ardennes classic: La Source, the Eau Rouge climb, Kemmel, Pouhon, Blanchimont, Bus Stop.',
+    id: 'spa', name: 'Misty Ridge Circuit', theme: 'forest', difficulty: 4, kind: 'original',
+    desc: 'A classic in the hills: a steep climb out of the hairpin, fast sweeps and a downhill run to the line.',
     width: 14,
     elevation: [[0, 0], [0.04, -2], [0.09, -22], [0.13, -4], [0.2, 12], [0.28, 16], [0.36, 8], [0.45, -4], [0.55, -18], [0.63, -30], [0.72, -22], [0.82, -10], [0.92, -2]],
     points: [
@@ -127,8 +127,8 @@ export const TRACKS = [
     ],
   },
   {
-    id: 'interlagos', name: 'Interlagos', theme: 'grass', difficulty: 3, kind: 'real',
-    desc: 'Inspired by the São Paulo circuit: the Senna S plunge, Curva do Sol, Reta Oposta and the climb to the pits.',
+    id: 'interlagos', name: 'Lakeside Circuit', theme: 'grass', difficulty: 3, kind: 'original',
+    desc: 'A roller-coaster lakeside lap: a plunging first sector, a long back straight and a climb to the pits.',
     width: 15,
     elevation: [[0, 0], [0.08, -6], [0.16, -16], [0.3, -20], [0.42, -14], [0.52, -6], [0.62, -10], [0.72, -16], [0.8, -22], [0.9, -12]],
     points: [
@@ -138,8 +138,8 @@ export const TRACKS = [
     ],
   },
   {
-    id: 'redbull', name: 'Red Bull Ring', theme: 'alpine', difficulty: 2, kind: 'real',
-    desc: 'Inspired by the Styrian hillside circuit: a steep climb to the hairpin, then a fast plunge home.',
+    id: 'redbull', name: 'Summit Ring', theme: 'alpine', difficulty: 2, kind: 'original',
+    desc: 'A hillside ring: a steep climb to the hairpin, then a fast plunge home.',
     width: 14,
     elevation: [[0, 0], [0.12, 8], [0.28, 30], [0.38, 34], [0.5, 22], [0.62, 12], [0.75, 8], [0.88, 2]],
     points: [
@@ -148,8 +148,8 @@ export const TRACKS = [
     ],
   },
   {
-    id: 'bahrain', name: 'Bahrain', theme: 'desert', difficulty: 3, kind: 'real',
-    desc: 'Inspired by the Sakhir desert circuit: heavy braking into T1 and a twisting middle sector.',
+    id: 'bahrain', name: 'Dune Night Circuit', theme: 'desert', difficulty: 3, kind: 'original',
+    desc: 'A desert night circuit: heavy braking into turn one and a twisting middle sector.',
     width: 16,
     elevation: [[0, 0], [0.2, 3], [0.35, -2], [0.5, 4], [0.65, 6], [0.8, 2]],
     points: [
@@ -159,8 +159,8 @@ export const TRACKS = [
     ],
   },
   {
-    id: 'cota', name: 'Circuit of the Americas', theme: 'grass', difficulty: 4, kind: 'real',
-    desc: 'Inspired by Austin: the steep climb to Turn 1, the esses, the long back straight and the stadium section.',
+    id: 'cota', name: 'Stateside Circuit', theme: 'grass', difficulty: 4, kind: 'original',
+    desc: 'A grand American-style circuit: a steep climb to turn one, esses, a long back straight and a stadium section.',
     width: 15,
     elevation: [[0, 0], [0.06, 14], [0.1, 12], [0.2, 4], [0.32, 0], [0.45, -2], [0.55, 2], [0.68, 6], [0.8, 2], [0.9, -2]],
     points: [
@@ -170,8 +170,8 @@ export const TRACKS = [
     ],
   },
   {
-    id: 'zandvoort', name: 'Zandvoort', theme: 'coastal', difficulty: 3, kind: 'real',
-    desc: 'Inspired by the Dutch dunes circuit: Tarzan, the flowing dune section and the banked final corner.',
+    id: 'zandvoort', name: 'Dune Coast Circuit', theme: 'coastal', difficulty: 3, kind: 'original',
+    desc: 'A circuit in the dunes by the sea: flowing corners and a banked final turn.',
     width: 13,
     elevation: [[0, 0], [0.12, -4], [0.25, 6], [0.4, 2], [0.55, 9], [0.7, 4], [0.85, -3]],
     points: [

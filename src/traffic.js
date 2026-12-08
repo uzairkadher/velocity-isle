@@ -3,6 +3,7 @@
 // turn at junctions, and are recycled as the player moves on.
 import * as THREE from 'three';
 import { buildCarLOD, setBrakeLights } from './carmodels.js';
+import { trafficReady, trafficSpeedFactor } from './glbcars.js';
 import { mulberry32 } from './world.js';
 import { specOf, contact, resolve, applyToCar, carBody } from './crash.js';
 
@@ -10,6 +11,8 @@ import { specOf, contact, resolve, applyToCar, carBody } from './crash.js';
 const multiLane = (road) => road.kind === 'highway' || road.kind === 'road';
 
 const SHAPES = ['pony', 'raiden', 'kaze', 'classic', 'muscle', 'raiden', 'pony', 'kaze', 'mamba', 'super'];
+/** Real GLB traffic vehicles (Polyfork + Kenney, CC0): town cars, a cab, a police cruiser, a bus, a truck, an SUV and a van. Bus/truck are rarer (one entry each). */
+const TRAFFIC_SHAPES = ['townCar', 'yellowCab', 'police', 'townCar', 'yellowCab', 'deliveryTruck', 'suvLuxury', 'van', 'townCar', 'cityBus'];
 const COLORS = [0xd9d9df, 0x2b2e36, 0x8c939e, 0xb52a2a, 0x1f4e9c, 0xe6e6e6, 0x3f3f46, 0x6c8f3a, 0xc27a1a, 0x7a2d6d];
 const KIND_SPEED = { highway: 29, road: 22, lane: 17, dirt: 12, street: 13 };
 const SPAWN_MIN = 200, SPAWN_MAX = 520, DESPAWN = 640;
@@ -52,7 +55,7 @@ export class Traffic {
       const car = this.pool.pop() || this._makeCar();
       car.road = road; car.dir = dir; car.s = s.li; car.slot = multiLane(road) && this.rand() < 0.4 ? 1 : 0;
       car.lane = this.laneFor(road, dir, car.slot); car.lat = car.lane;
-      car.speed = KIND_SPEED[road.kind] * (0.8 + this.rand() * 0.2); car.cruise = KIND_SPEED[road.kind] * (0.85 + this.rand() * 0.25);
+      car.speed = KIND_SPEED[road.kind] * (0.8 + this.rand() * 0.2) * car.speedFactor; car.cruise = KIND_SPEED[road.kind] * (0.85 + this.rand() * 0.25) * car.speedFactor;
       car.brake = false; car.heading = s.heading + (dir < 0 ? Math.PI : 0); car.lastJunction = -1; car.knock = null;
       car.mesh.visible = true;
       this._placeMesh(car);
@@ -63,14 +66,33 @@ export class Traffic {
   }
 
   _makeCar() {
-    const shape = SHAPES[Math.floor(this.rand() * SHAPES.length)];
+    // About half the traffic is a real GLB vehicle (town car, cab, police,
+    // bus, truck, SUV, van); the rest stays the procedural player shapes.
+    // A traffic shape is only picked once its template is loaded, so a slow
+    // preload degrades to the old mix instead of a missing car.
+    let shape;
+    if (this.rand() < 0.55) {
+      const ready = TRAFFIC_SHAPES.filter((s) => trafficReady(s));
+      shape = ready.length ? ready[Math.floor(this.rand() * ready.length)] : SHAPES[Math.floor(this.rand() * SHAPES.length)];
+    } else {
+      shape = SHAPES[Math.floor(this.rand() * SHAPES.length)];
+    }
     const color = COLORS[Math.floor(this.rand() * COLORS.length)];
     // full detail up close; one draw call per car beyond CAR_LITE_FROM metres (the renderer picks per frame)
-    const mesh = buildCarLOD(shape, color, this.hz.quality);
+    let mesh = buildCarLOD(shape, color, this.hz.quality);
+    if (!mesh.userData.wheels?.length) {
+      // A single-mesh car (the Mint garage cars) has no spinning wheels, so
+      // it would drive with frozen wheels: use a real traffic vehicle instead.
+      const ready = TRAFFIC_SHAPES.filter((s) => trafficReady(s));
+      if (ready.length) {
+        shape = ready[Math.floor(this.rand() * ready.length)];
+        mesh = buildCarLOD(shape, color, this.hz.quality);
+      }
+    }
     this.group.add(mesh);
     // traffic carries a driver and a passenger or two
     this.nextId = (this.nextId || 0) + 1;
-    return { id: this.nextId, mesh, pos: new THREE.Vector3(), wheels: mesh.userData.wheels, front: mesh.userData.frontWheels, brakeLights: mesh.userData.brakeLights, spin: 0, steer: 0, crash: specOf(shape, 150), knock: null };
+    return { id: this.nextId, mesh, pos: new THREE.Vector3(), wheels: mesh.userData.wheels, front: mesh.userData.frontWheels, brakeLights: mesh.userData.brakeLights, spin: 0, steer: 0, crash: specOf(shape, 150), knock: null, speedFactor: trafficSpeedFactor(shape) };
   }
 
   _recycle(car) {

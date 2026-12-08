@@ -90,6 +90,7 @@ export class UI {
     if (this.worldMap) { this.worldMap.dispose(); this.worldMap = null; }
     this._cleanupScreen();
     this.el.innerHTML = ''; this.el.className = 'screen empty'; this.rerender = null; this.mapOpen = false;
+    this.hideAdVeil();
     this.closeAbout();
     // the caller usually starts or resumes a race / the world right after hiding the menu
     queueMicrotask(() => { if (this.el.classList.contains('empty')) this.setTitle(this._liveTitle()); });
@@ -113,6 +114,22 @@ export class UI {
     t.className = 'toast'; t.textContent = msg;
     document.body.appendChild(t);
     setTimeout(() => t.remove(), ms);
+  }
+
+  /** Block the whole screen while an ad request is pending: the player must
+   * not click through the results screen while the platform decides the ad.
+   * Always paired with hideAdVeil() when the request settles, fails or times
+   * out — a veil must never stay up forever. */
+  showAdVeil() {
+    if (document.querySelector('.ad-veil')) return;
+    const v = document.createElement('div');
+    v.className = 'ad-veil';
+    v.innerHTML = '<div class="ad-veil-card"><div class="ad-veil-spin"></div><div class="ad-veil-title">Advertisement</div><div class="ad-veil-sub">Loading…</div></div>';
+    document.body.appendChild(v);
+  }
+
+  hideAdVeil() {
+    document.querySelectorAll('.ad-veil').forEach((v) => v.remove());
   }
 
   // ------------------------------------------------------------ Main menu
@@ -146,10 +163,16 @@ export class UI {
       </div></div>`, { title: '' });
     this.on('[data-go]', 'click', (e, el) => {
       const go = el.dataset.go;
-      if (go === 'horizon') this.horizonIntro();
+      // Direct gameplay: one click from the menu to driving. Play goes
+      // straight into Free Roam (the island overview lives in the pause
+      // menu); Quick Race and Time Trial start with the saved setup, no
+      // setup screen. Split Screen still opens setup: two players need to
+      // confirm their controls first.
+      if (go === 'horizon') this._launchHorizon();
       else if (go === 'settings') this.settings();
       else if (go === 'about') this.openAbout();
-      else this.raceSetup(go);
+      else if (go === 'split') this.raceSetup(go);
+      else this.quickStart(go);
     });
   }
 
@@ -167,17 +190,30 @@ export class UI {
   }
 
   // ------------------------------------------------------------ Race setup
-  raceSetup(mode) {
-    const app = this.app;
-    const p = app.profile;
-    const st = app.setup = app.setup || {
+  /** Default arcade setup (first run, or after a reset). */
+  ensureSetup(mode) {
+    const app = this.app, p = app.profile;
+    app.setup = app.setup || {
       trackId: 'sunrise', laps: 3, aiCount: 5, difficulty: 1,
       players: [
         { name: 'Player 1', carId: 'classic', colorIndex: 0, control: p.settings.p1Control || 'wasd' },
         { name: 'Player 2', carId: 'hornet', colorIndex: 1, control: p.settings.p2Control || 'arrows' },
       ],
     };
-    st.mode = mode;
+    app.setup.mode = mode;
+    return app.setup;
+  }
+
+  /** One click from the menu to driving: start with the saved setup, no setup screen. */
+  quickStart(mode) {
+    this.ensureSetup(mode);
+    this.app.startQuickRace(mode);
+  }
+
+  raceSetup(mode, fromPause = false) {
+    const app = this.app;
+    const p = app.profile;
+    const st = this.ensureSetup(mode);
     const nPlayers = mode === 'split' ? 2 : 1;
     const title = { quick: 'Quick Race', split: 'Split Screen', timetrial: 'Time Trial' }[mode] + ' <span class="badge" title="Arcade: all cars unlocked, no rewards">Arcade: all cars unlocked, no rewards</span>';
     const render = () => {
@@ -186,7 +222,7 @@ export class UI {
         <div class="panel">
           <div class="row between"><h2>${title}</h2><button class="small ghost" data-back>← Back</button></div>
           <div class="field"><label>Track</label><select data-tracksel>
-            ${[['real', 'Real-world circuits'], ['original', 'Original circuits'], ['stage', 'Point-to-point stages']].map(([kind, label]) => `<optgroup label="${label}">${TRACKS.filter(t => t.kind === kind).map(t => `<option value="${t.id}" ${t.id === st.trackId ? 'selected' : ''}>${t.name}</option>`).join('')}</optgroup>`).join('')}
+            ${[['original', 'Circuits'], ['stage', 'Point-to-point stages']].map(([kind, label]) => `<optgroup label="${label}">${TRACKS.filter(t => t.kind === kind).map(t => `<option value="${t.id}" ${t.id === st.trackId ? 'selected' : ''}>${t.name}</option>`).join('')}</optgroup>`).join('')}
           </select><div class="meta" style="margin-top:6px">${tr.desc} · ${'★'.repeat(tr.difficulty)}${'☆'.repeat(4 - tr.difficulty)} · ${tr.theme}${tr.lengthKm ? ' · ' + tr.lengthKm + ' km' : ''}</div></div>
           <div class="grid-2" style="margin-top:16px">
             ${tr.open ? `<div class="field"><label>Stage</label><div>Single run, start to finish · ${tr.lengthKm ? tr.lengthKm + ' km' : 'long'}</div></div>` : `<div class="field"><label>Laps: <b id="lapsv">${st.laps}</b></label><input type="range" min="1" max="10" value="${st.laps}" data-field="laps"></div>`}
@@ -209,7 +245,7 @@ export class UI {
           </div>
           <div class="row end" style="margin-top:18px"><button class="primary" data-start style="min-width:220px">Start Race</button></div>
         </div>`, { title: MODE_TITLES[mode] });
-      this.on('[data-back]', 'click', () => this.mainMenu());
+      this.on('[data-back]', 'click', () => fromPause ? this.pause() : this.mainMenu());
       this.on('[data-tracksel]', 'change', (e, el) => { st.trackId = el.value; render(); });
       this.on('[data-field]', 'input', (e, el) => { st[el.dataset.field] = parseInt(el.value, 10); const v = document.getElementById(el.dataset.field === 'laps' ? 'lapsv' : 'aiv'); if (v) v.textContent = el.value; });
       this.on('[data-diff]', 'click', (e, el) => { st.difficulty = parseInt(el.dataset.diff, 10); render(); });
@@ -494,7 +530,7 @@ export class UI {
         </div>
         <div class="row end" style="margin-top:14px">
           <button class="small ghost" data-reset style="border-color:var(--bad);color:var(--bad)">Reset career progress</button>
-          ${app.fullscreenSupported() ? '<button class="small" data-fullscreen>Toggle fullscreen</button>' : ''}
+          ${app.fullscreenAllowed() ? '<button class="small" data-fullscreen>Toggle fullscreen</button>' : ''}
         </div>
       </div>`, { title: 'Settings' });
     this.rerender = () => this.settings();
@@ -553,8 +589,9 @@ export class UI {
         ${t.autoGas ? '<div class="meta hide-narrow" style="margin-top:6px">The car accelerates by itself; your right thumb only brakes and drifts.</div>' : ''}</div>` : ''}
       <div class="field"><label>Control size: <b id="tsize">${Math.round(t.size * 100)}%</b></label><input type="range" min="0.8" max="1.3" step="0.05" value="${t.size}" data-trange="size"></div>
       ${pedalLayout ? `<div class="field"><label>Sides</label><div class="chips">${chip('swap', false, t.steer === 'tilt' ? 'Brake left · pedals right' : 'Steer left · pedals right')}${chip('swap', true, t.steer === 'tilt' ? 'Brake right · pedals left' : 'Steer right · pedals left')}</div></div>` : ''}
-      <div class="field"><label>Full screen</label><div class="chips">${chip('fullscreen', true, 'When I start driving')}${chip('fullscreen', false, 'Off')}</div>
-        ${this.app.fullscreenSupported() ? '' : '<div class="meta" style="margin-top:6px">iPhone browsers can’t go full screen from a page: tap Share → “Add to Home Screen” and start Velocity Isle from there.</div>'}</div>
+      ${this.app.fullscreenAllowed() ? `<div class="field"><label>Full screen</label><div class="chips">${chip('fullscreen', true, 'When I start driving')}${chip('fullscreen', false, 'Off')}</div></div>`
+        : this.app.isCrazyGames ? `<div class="field"><label>Full screen</label><div class="meta">Full screen is provided by CrazyGames: use the site's full-screen button.</div></div>`
+        : `<div class="field"><label>Full screen</label><div class="meta">iPhone browsers can't go full screen from a page: tap Share → "Add to Home Screen" and start Velocity Isle from there.</div></div>`}
       ${navigator.vibrate ? `<div class="field"><label>Vibration</label><div class="chips">${chip('haptics', true, 'On')}${chip('haptics', false, 'Off')}</div></div>` : ''}
     </div>`;
   }
@@ -637,13 +674,16 @@ export class UI {
         <div class="menu pause-menu">
           <button class="primary" data-resume>Resume</button>
           ${app.input.touchVisible ? '<button data-touchset>Touch controls <span class="hint">Layout: slide, wheel, tilt, two thumbs</span></button>' : ''}
-          ${roaming ? '<button data-map>Map <span class="hint">Waypoints, fast travel, progress</span></button><button data-garage>Go to garage <span class="hint">Fast travel to Festival HQ: cars, upgrades, paint</span></button>' : '<button data-restart>Restart race</button>'}
+          ${roaming ? '<button data-map>Map <span class="hint">Waypoints, fast travel, progress</span></button><button data-garage>Go to garage <span class="hint">Fast travel to Festival HQ: cars, upgrades, paint</span></button><button data-overview>Island overview <span class="hint">Championships, your car, progress</span></button>' : '<button data-restart>Restart race</button>'}
+          ${app.race && !app.horizon ? '<button data-setup>Race setup <span class="hint">Track, car, opponents</span></button>' : ''}
           ${inEvent ? '<button data-quit>Back to Free Roam</button>' : roaming ? '<button data-quit-roam>Quit to menu <span class="hint">Position is saved</span></button>' : '<button data-quit>Quit to menu</button>'}
         </div>
       </div>`, { title: 'Paused' });
     this.on('[data-resume]', 'click', () => app.togglePause());
     this.on('[data-touchset]', 'click', () => this.touchSettings());
     this.on('[data-restart]', 'click', () => app.restartRace());
+    this.on('[data-setup]', 'click', () => this.raceSetup(app.lastRaceConfig?.ctx?.mode || 'quick', true));
+    this.on('[data-overview]', 'click', () => this.horizonIntro(true));
     this.on('[data-map]', 'click', () => { this.horizonMap(true); });
     this.on('[data-garage]', 'click', () => app.goToGarage());
     this.on('[data-quit]', 'click', () => app.quitRace());
@@ -651,12 +691,12 @@ export class UI {
   }
 
   // ------------------------------------------------------------ Free Roam
-  horizonIntro() {
+  horizonIntro(fromPause = false) {
     const app = this.app, p = app.profile;
     const car = getCar(p.selected);
     const hz = p.horizon || {};
     const lv = levelForXp(hz.xp || 0);
-    this.rerender = () => this.horizonIntro();
+    this.rerender = () => this.horizonIntro(fromPause);
     this.show(`
       <div class="panel">
         <div class="row between"><h2>Velocity Isle</h2><button class="small ghost" data-back>← Back</button></div>
@@ -686,13 +726,13 @@ export class UI {
         </div>
         <div class="row end" style="margin-top:18px">
           ${hz.pos ? '<button data-fresh>Start at Festival HQ</button>' : ''}
-          <button class="primary" data-start style="min-width:240px">${hz.pos ? 'Continue' : 'Drive'}</button>
+          <button class="primary" data-start style="min-width:240px">${fromPause ? 'Back to driving' : hz.pos ? 'Continue' : 'Drive'}</button>
         </div>
       </div>`, { title: 'Free Roam' });
-    this.on('[data-back]', 'click', () => this.mainMenu());
-    this.on('[data-ctl]', 'click', (e, el) => { p.settings.p1Control = el.dataset.id; app.save(); this.horizonIntro(); });
+    this.on('[data-back]', 'click', () => fromPause ? this.pause() : this.mainMenu());
+    this.on('[data-ctl]', 'click', (e, el) => { p.settings.p1Control = el.dataset.id; app.save(); this.horizonIntro(fromPause); });
     this.on('[data-fresh]', 'click', () => { p.horizon.pos = null; app.save(); this._launchHorizon(); });
-    this.on('[data-start]', 'click', () => this._launchHorizon());
+    this.on('[data-start]', 'click', () => fromPause ? app.togglePause() : this._launchHorizon());
   }
 
   _launchHorizon() {
@@ -756,10 +796,12 @@ export class UI {
         ${careerHtml}
         <div class="row end" style="margin-top:18px">
           ${ctx.mode !== 'career' ? '<button data-retry>Race again</button>' : ''}
+          ${['quick', 'timetrial', 'split'].includes(ctx.mode) ? '<button data-setup>Change setup</button>' : ''}
           <button class="primary" data-continue>${ctx.mode === 'horizon' || (ctx.mode === 'career' && app.horizon) ? 'Back to the island' : ctx.mode === 'career' ? 'Continue' : 'Main menu'}</button>
         </div>
       </div>`, { title: 'Results' });
     this.on('[data-retry]', 'click', () => app.restartRace());
+    this.on('[data-setup]', 'click', () => this.raceSetup(ctx.mode));
     this.on('[data-continue]', 'click', () => app.leaveRace(ctx.mode === 'career' ? 'career' : ctx.mode === 'horizon' ? 'horizon' : 'menu'));
   }
 }
