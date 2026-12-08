@@ -43,6 +43,19 @@ canvas#game { position: fixed; inset: 0; width: 100%; height: 100%; display: blo
 .screen.empty { display: none; }
 
 .panel { background: var(--panel); border: 1px solid var(--panel-border); border-radius: 16px; padding: 28px 32px; width: min(920px, 100%); max-height: calc(100vh - 48px); overflow: auto; box-shadow: none; backdrop-filter: blur(10px); }
+/* every panel's final action row stays pinned to the bottom of the panel, so the
+   primary buttons (Start Race, Drive, Resume, Continue, Start driving...) are
+   always on screen even when the panel's content is taller than the viewport.
+   The negative margins bleed the row into the panel padding, like the
+   short-screen rule below; each breakpoint matches its own panel padding. */
+.panel > .row.end:last-child { position: sticky; bottom: -28px; z-index: 2; margin: 14px -32px -28px !important; padding: 12px 32px 28px; background: linear-gradient(rgba(16,19,27,0), rgba(16,19,27,.96) 30%); }
+@media (max-width: 720px) { .panel > .row.end:last-child { bottom: -20px; margin: 10px -20px -20px !important; padding: 10px 20px 20px; } }
+/* short desktop screens (720p laptops): the main menu fits without scrolling */
+@media (max-height: 820px) and (min-width: 721px) {
+  .mainmenu .logo { font-size: 54px; }
+  .mainmenu .keys-row { display: none; }
+  .mainmenu .footer-note { margin-top: 8px; }
+}
 .panel.narrow { width: min(560px, 100%); }
 .panel h1 { margin: 0 0 6px; font-family: "Lexend", "Instrument Sans", sans-serif; font-size: 40px; font-style: italic; font-weight: 800; letter-spacing: -.75px; }
 .panel h2 { margin: 0 0 18px; font-family: "Lexend", "Instrument Sans", sans-serif; font-size: 26px; font-weight: 700; letter-spacing: -.25px; }
@@ -65,7 +78,7 @@ button .hint { color: var(--muted); font-weight: 400; font-size: 13px; }
 .row.end { justify-content: flex-end; }
 .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
 .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
-@media (max-width: 720px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } .panel { padding: 20px; } .panel h1 { font-size: 30px; } }
+@media (max-width: 720px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } .panel { padding: 20px; } .panel h1 { font-size: 30px; } .hz-intro { display: none; } }
 
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
 .field label { font-size: 12px; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); }
@@ -420,7 +433,33 @@ body.touch-ui .hz-guide b { font-size: 13px; }
 
 /* Layout chooser (Settings, pause menu, first drive on a touch screen) */
 .layout-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
-@media (max-width: 560px) { .layout-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* a phone fits all four layouts in one row: small pictures, no second row, no scroll.
+   The .grid-2 selector matches the settings screen (the cards sit in its left
+   column), so it needs the same rule or it keeps the old two-column layout. */
+@media (max-width: 560px) {
+  .layout-cards, .grid-2 .layout-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .layout-card { padding: 6px 4px; gap: 3px; }
+  .layout-card svg { max-height: 40px; }
+  .layout-card b { font-size: 11px; }
+  .layout-card span { display: none; }
+}
+/* the layout help text is two lines on a narrow phone, not a paragraph */
+@media (max-width: 720px) { .touch-fields .layout-help { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; } }
+/* touch settings: secondary help lines hide on a narrow phone (the layout help stays) */
+@media (max-width: 720px) { .touch-fields .hide-narrow { display: none; } .touch-fields .field { margin-bottom: 10px; } }
+/* short landscape screens: the touch fields go two-column, layouts across the top.
+   The layout cards also go compact four-across here (even inside the settings
+   column, where they are two-across on taller screens) so Move controls stays
+   on screen. */
+@media (max-height: 500px) {
+  .touch-fields { display: grid; grid-template-columns: 1fr 1fr; column-gap: 16px; align-items: start; }
+  .touch-fields > .field:first-child { grid-column: 1 / -1; }
+  .layout-cards, .grid-2 .layout-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .layout-card { padding: 6px 4px; gap: 3px; }
+  .layout-card svg { max-height: 40px; }
+  .layout-card b { font-size: 11px; }
+  .layout-card span { display: none; }
+}
 .layout-card { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 10px; border-radius: 12px; text-align: left; }
 .layout-card svg { width: 100%; height: auto; display: block; }
 .layout-card b { font-size: 14px; }
@@ -610,7 +649,9 @@ body.in-garage #hud-layer { display: none; }
 .gx-bottom { grid-column: 2; grid-row: 3; display: flex; flex-direction: column; gap: 10px; pointer-events: none; min-width: 0; }
 .gx-bottom > * { pointer-events: auto; }
 .gx-strip { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.gx-cars { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; flex: 1; min-width: 0; padding: 2px; }
+/* the car strip wraps instead of scrolling sideways: every car button is on
+   screen (dealer mode has all 12), the arrows step through them too */
+.gx-cars { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; padding: 2px; }
 .gx-cars::-webkit-scrollbar { display: none; }
 .gx-car { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 12px; font-size: 13px; border-radius: 10px; background: rgba(16,19,27,.82); }
 .gx-car span { color: var(--muted); font-weight: 400; font-size: 12px; }
@@ -624,16 +665,49 @@ body.in-garage #hud-layer { display: none; }
 /* Velocity Motors: same teal accent as the rest of Velocity Isle */
 .gx-dealer .gx-car.on { background: var(--accent); border-color: var(--accent); }
 .gx-dealer .gx-side { border-color: rgba(20,184,166,.25); }
-@media (max-width: 900px), (max-height: 520px) and (max-width: 1100px) {
+/* bottom-sheet garage: tall narrow screens only (portrait phones, portrait tablets).
+   A landscape phone keeps the desktop side panel instead — a 44vh sheet there is
+   ~170 px tall and hides the upgrade buttons (see the landscape block below). */
+@media (max-width: 900px) and (min-height: 521px), (max-width: 560px) and (max-height: 520px) {
   .gx { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto auto; padding: 12px max(12px, env(safe-area-inset-right, 0px)) 12px max(12px, env(safe-area-inset-left, 0px)); }
   .gx-top h2 { font-size: 20px; }
-  .gx-side { grid-row: 4; max-height: 38vh; margin-top: 8px; padding: 14px 16px; display: flex; flex-direction: column; }
-  /* on a phone the sheet is short: the action (buy, respray, drive this one, upgrades) comes straight under the name */
-  .gx-act { order: 1; } .gx-info { order: 2; } .gx-else { order: 3; }
+  .gx-side { grid-row: 4; max-height: 46vh; margin-top: 8px; padding: 14px 16px; display: flex; flex-direction: column; }
+  /* on a phone the sheet holds only the actions (paint, respray, buy, upgrades):
+     the description, stat bars and where-else note hide (the Play screen still
+     shows the stats), the upgrade rows lose their one-line descriptions, and the
+     prev/next arrows go (tapping a car in the strip does the same job). The sheet
+     then fits without scrolling, so every button is on screen. */
+  .gx-act { order: 1; } .gx-info { display: none; } .gx-else { display: none; }
   .gx-act > :first-child { margin-top: 10px; }
-  .gx-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .gx-head h1 { font-size: 22px; }
+  .gx-up { padding: 3px 10px; } .gx-up .meta { display: none; }
+  .gx-side { padding-top: 12px; padding-bottom: 12px; }
+  .gx-side h3 { margin: 10px 0 5px; }
+  /* 12 swatches at 22 px + 5 px gaps = 324 px: one row across a 390 px phone */
+  .gx-paint { gap: 5px; } .gx-paint .swatch { width: 22px; height: 22px; }
+  /* while a paint is being tried the Respray/Cancel row is in the sheet too:
+     the sheet grows so it stays on screen with the upgrades */
+  .gx-side.trying { max-height: 54vh; }
+  .gx-arrow { display: none; }
   .gx-bottom { grid-column: 1; grid-row: 3; }
   .gx-actions { justify-content: stretch; } .gx-actions .primary { flex: 1; min-width: 0; }
+  .gx-hint { display: none; }
+}
+/* landscape phone garage: desktop-style side panel on the left, tightened so
+   paint + all four upgrades fit in the ~320 px of panel height. The grid
+   columns stay as the base lays them out (panel left, 3D + strip right). */
+@media (max-height: 520px) and (min-width: 561px) {
+  .gx { grid-template-columns: minmax(280px, 320px) minmax(0, 1fr); gap: 0 14px; padding: 10px 14px; }
+  .gx-top h2 { font-size: 20px; }
+  .gx-side { margin-top: 8px; padding: 8px 14px; }
+  .gx-head h1 { font-size: 20px; }
+  .gx-info, .gx-else { display: none; }
+  .gx-ups { gap: 6px; }
+  .gx-up { padding: 4px 8px; } .gx-up .meta { display: none; }
+  .gx-up button { min-height: 38px; padding: 6px 12px; }
+  .gx-side h3 { margin: 6px 0 3px; }
+  .gx-paint { gap: 4px; } .gx-paint .swatch { width: 18px; height: 18px; }
+  .gx-arrow { display: none; }
   .gx-hint { display: none; }
 }
 .gx-paint .swatch:not(.active) { box-shadow: inset 0 0 0 1px rgba(255,255,255,.28); }
@@ -651,7 +725,9 @@ body.in-garage #hud-layer { display: none; }
 .gx-respray { display: flex; gap: 8px; margin-top: 12px; }
 .gx-respray .primary { flex: 1; }
 .gx-respray .ghost { flex: none; justify-content: center; }
-.grid-2 .layout-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* in a settings column the layout cards stay two-across on wider screens; on a
+   phone (≤560 px) the compact four-across rule above takes over instead */
+@media (min-width: 561px) { .grid-2 .layout-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .layout-card:hover:not(:disabled) { transform: none; }
 
 /* ---------- Phones held sideways (and other short screens) ----------
@@ -682,15 +758,24 @@ body.in-garage #hud-layer { display: none; }
   .panel > .row.end:last-child { position: sticky; bottom: -14px; z-index: 2; margin: 10px -18px -14px !important; padding: 10px 18px 12px; background: linear-gradient(rgba(16,19,27,0), rgba(16,19,27,.96) 30%); }
   /* track cards: two lines of description are enough to pick */
   .card[data-track] .meta:first-of-type { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-  /* layout chooser: the four cards in one row, smaller pictures */
-  .layout-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
-  .layout-card { padding: 8px; gap: 4px; }
-  .layout-card svg { max-height: 54px; }
-  .layout-card span { font-size: 10px; }
+  /* layout chooser: the four cards in one row, smaller pictures — including inside
+     the settings column, where they are two-across on taller screens */
+  .layout-cards, .grid-2 .layout-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+  .layout-card { padding: 6px 4px; gap: 3px; }
+  .layout-card svg { max-height: 40px; }
+  .layout-card b { font-size: 11px; }
+  .layout-card span { display: none; }
   /* pause: two columns, Resume across the top */
   .menu.pause-menu { display: grid; grid-template-columns: 1fr 1fr; }
   .menu.pause-menu .primary { grid-column: 1 / -1; }
   .menu.pause-menu .hint { display: none; }
+  /* results: smaller podium and a tighter table so the standings fit */
+  .podium { margin: 6px 0 12px; gap: 8px; }
+  .podium .step { width: 90px; padding: 8px 6px; }
+  .podium .step.p1 { height: 92px; } .podium .step.p2 { height: 76px; } .podium .step.p3 { height: 62px; }
+  .podium .step .n { font-size: 22px; }
+  .panel table { font-size: 13px; }
+  .panel th, .panel td { padding: 4px 8px; }
 }
 /* main menu on a landscape phone: logo and wallet on the left, the buttons on the right */
 @media (max-height: 500px) and (min-width: 560px) {
