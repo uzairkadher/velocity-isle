@@ -2,6 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <!-- Boot marker (VEL-001): the earliest timestamp the page can record, before the
+       module graph and the SDK load. The platform layer measures loadingStart against
+       it, so the loading measurement covers startup instead of starting at App boot. -->
+  <script>window.__viBootT0 = performance.now();</script>
   <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover" />
   <title>Velocity Isle – Free 3D Racing Game in Your Browser (No Download)</title>
   <meta name="description" content="Free 3D car racing game you play in your browser, no download. Open-world free roam, 16 circuits, 2-player split screen, drifting and touch controls." />

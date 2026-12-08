@@ -2,8 +2,10 @@
 
 Every third-party asset in this game, in one place. No other third-party
 assets are in the game. Full licence evidence (saved copies of the licence
-texts and source pages) is kept in `~/workspace/turbo-tour/licence-evidence/`
-for review before commercial publication.
+texts and source pages) is included in this archive at
+`docs/licence-evidence/` — the same record is also kept at
+`~/workspace/turbo-tour/licence-evidence/` for review before commercial
+publication.
 
 ## Code
 
@@ -47,8 +49,10 @@ for review before commercial publication.
 
 ## Textures & sky
 
-- **Poly Haven — CC0 1.0 (public domain).** Asphalt and grass ground
-  texture sets (downscaled to 512 px) in `assets/textures/`.
+- **Poly Haven — CC0 1.0 (public domain).** Asphalt texture set
+  (downscaled to 512 px, 115 KB) in `assets/textures/`. The grass ground
+  set was removed: it was unused (the terrain shader overwrites diffuse
+  colours with flat band colours).
   Source: https://polyhaven.com
 
 ## Fonts
