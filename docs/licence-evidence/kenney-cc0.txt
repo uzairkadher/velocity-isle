@@ -1,0 +1,13 @@
+Kenney — Car Kit licence statement
+Source: https://kenney.nl/assets/car-kit (fetched 2026-12-08)
+
+Car Kit · Kenney
+3D · Transport
+CC0 License (creativecommons.org) — 45 assets
+Released: July 24, 2022 · Last update 3.1: April 2, 2026
+Tags: car, vehicle, transportation
+
+The Car Kit (source of the 5 in-game Kenney cars plus the SUV and van
+traffic models) is released under CC0 1.0: free for commercial use, no
+attribution required. The full CC0 1.0 legal text is in mint-cc0.txt
+(the same CC0 1.0 deed applies).
