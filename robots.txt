@@ -1,0 +1,7 @@
+# Note: on a GitHub Pages project site (uzairkadher.github.io/velocity-isle/) crawlers only
+# read the robots.txt at the host root (uzairkadher.github.io/robots.txt), so this file is
+# ignored there. It takes effect if the game is served from its own (custom) domain.
+User-agent: *
+Allow: /
+
+Sitemap: https://uzairkadher.github.io/velocity-isle/sitemap.xml
