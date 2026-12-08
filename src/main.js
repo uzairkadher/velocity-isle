@@ -6,13 +6,15 @@ import { Race } from './race.js';
 import { Horizon } from './horizon.js';
 import { GarageStage } from './garage3d.js';
 import { disposeCarMesh } from './carmodels.js';
-import { preloadGlbCars } from './glbcars.js';
+import { preloadGlbCars, preloadTrafficCars } from './glbcars.js';
 import { preloadMintScenery } from './mintscenery.js';
+import { preloadRoadTextures } from './roadtex.js';
 import { fitFov } from './scenekit.js';
 import { EVENT_PRIZE } from './worlddef.js';
 import { getTrack } from './tracks.js';
 import { getCar, getSeries, PLAYER_COLORS, effectiveStats } from './data.js';
 import { platform } from './platform/index.js';
+import { safeStorage } from './platform/web.js';
 import {
   loadProfile, saveProfile, resetProfile, seriesState, seriesField, quickField, playerStats,
   applyCareerResult, restartSeries, buyCar, buyUpgrade, recordBestLap, paintOf,
@@ -26,30 +28,80 @@ const GHOST_PREFIX = 'velocityisle.ghost.';
 const OLD_GHOST_PREFIX = 'apexrush.ghost.';
 const SAVE_KEY = 'velocityisle.save.v1';
 const OLD_SAVE_KEY = 'apexrush.save.v1';
-// one-time copy of pre-rename saves and ghosts to the new prefix (runs on the web platform,
+// Ghost recordings live in BROWSER-LOCAL storage only, never in the cloud
+// store: the CrazyGames Data module caps at 1 MB per player and the career
+// save shares it. One recording is capped hard, and the total ghost budget
+// (a small fraction of local storage) plus a count cap keep the store small:
+// when the budget is hit the slowest ghosts are dropped first.
+const ghostStore = safeStorage();
+const GHOST_MAX_CHARS = 30000;       // per recording
+const GHOST_TOTAL_BUDGET = 200000;   // chars across all ghosts
+const GHOST_MAX_COUNT = 24;          // best ghost per track+car, at most 24 kept
+// one-time copy of pre-rename saves to the new prefix (runs on the web platform,
 // before platform.init() picks the portal adapter; the adapter then copies them on)
 function migrateLegacySaves() {
   try {
     if (platform.storage.getItem(SAVE_KEY) === null && platform.storage.getItem(OLD_SAVE_KEY) !== null) {
       platform.storage.setItem(SAVE_KEY, platform.storage.getItem(OLD_SAVE_KEY));
     }
+    // Ghosts live in browser-local storage only: move any pre-rename ghosts
+    // out of the platform store into local storage (freeing cloud quota).
     for (const k of platform.storage.keys(OLD_GHOST_PREFIX)) {
       const nk = GHOST_PREFIX + k.slice(OLD_GHOST_PREFIX.length);
-      if (platform.storage.getItem(nk) === null) platform.storage.setItem(nk, platform.storage.getItem(k));
+      const v = platform.storage.getItem(k);
+      if (v !== null && ghostStore.getItem(nk) === null) ghostStore.setItem(nk, v);
+      try { platform.storage.removeItem(k); } catch { /* ignore */ }
+    }
+    for (const k of platform.storage.keys(GHOST_PREFIX)) {
+      const v = platform.storage.getItem(k);
+      if (v !== null && ghostStore.getItem(k) === null) ghostStore.setItem(k, v);
+      try { platform.storage.removeItem(k); } catch { /* ignore */ }
     }
   } catch (e) { /* storage unavailable or full */ }
 }
 migrateLegacySaves();
 function loadGhost(key) {
-  try { const raw = platform.storage.getItem(GHOST_PREFIX + key); return raw ? JSON.parse(raw) : null; } catch (e) { return null; }
+  try {
+    const raw = ghostStore.getItem(GHOST_PREFIX + key);
+    if (raw) return JSON.parse(raw);
+    // One-time migration: a ghost saved to the cloud by an older build moves
+    // to local storage (and off the cloud, freeing its quota).
+    const cloud = platform.storage.getItem(GHOST_PREFIX + key);
+    if (cloud) {
+      ghostStore.setItem(GHOST_PREFIX + key, cloud);
+      try { platform.storage.removeItem(GHOST_PREFIX + key); } catch { /* ignore */ }
+      return JSON.parse(cloud);
+    }
+    return null;
+  } catch (e) { return null; }
 }
+/** Save a ghost locally. Returns { ok, pruned } or { ok: false, reason }. */
 function saveGhost(key, data) {
   try {
     const json = JSON.stringify(data);
-    if (json.length > 600000) return false; // keep well inside storage limits
-    platform.storage.setItem(GHOST_PREFIX + key, json);
-    return true;
-  } catch (e) { return false; }
+    if (json.length > GHOST_MAX_CHARS) return { ok: false, reason: 'too-large' };
+    ghostStore.setItem(GHOST_PREFIX + key, json);
+    let pruned = 0;
+    for (;;) {
+      const keys = ghostStore.keys(GHOST_PREFIX);
+      let total = 0;
+      const entries = [];
+      for (const k of keys) {
+        const v = ghostStore.getItem(k) || '';
+        total += v.length;
+        let lap = Infinity;
+        try { lap = JSON.parse(v).lapTime ?? Infinity; } catch { /* ignore */ }
+        entries.push({ k, lap });
+      }
+      if (total <= GHOST_TOTAL_BUDGET && keys.length <= GHOST_MAX_COUNT) break;
+      // Drop the slowest ghost first, never the one just saved.
+      const victim = entries.filter((e) => e.k !== GHOST_PREFIX + key).sort((a, b) => b.lap - a.lap)[0];
+      if (!victim) break;
+      ghostStore.removeItem(victim.k);
+      pruned++;
+    }
+    return { ok: true, pruned };
+  } catch (e) { return { ok: false, reason: 'error' }; }
 }
 
 class App {
@@ -98,6 +150,12 @@ class App {
     // Start loading the five GLB cars in the background: the idle menu, garage
     // and races use them once ready and fall back to procedural cars until then.
     preloadGlbCars().then(() => this._refreshIdleCars());
+    // Same for the traffic vehicles: Free Roam only picks a traffic shape once
+    // its template is loaded, so a slow preload degrades to the old mix.
+    preloadTrafficCars();
+    // Same for the road surface textures (Poly Haven asphalt, CC0, 512 px):
+    // tracks and world roads draw them when loaded, flat colour until then.
+    preloadRoadTextures();
     // Same for the Mint scenery props: races and Free Roam add them once ready.
     // A race or world built before the templates land would have no Mint props
     // at all, so startRace/startHorizon wait for this (capped, never blocking play).
@@ -178,6 +236,7 @@ class App {
   onResize() {
     const w = window.innerWidth, h = window.innerHeight;
     this.renderer.setSize(w, h);
+    this.input.refreshDevice();   // rotation can change the phone/tablet call
     if (this.idle) { this.idle.camera.aspect = w / h; this.idle.camera.fov = fitFov(40, w / h); this.idle.camera.updateProjectionMatrix(); }
     if (this.race) this.race.resize();
     if (this.horizon) this.horizon.resize();
@@ -188,7 +247,9 @@ class App {
   _initTouchScreen() {
     this._appMQ = matchMedia('(display-mode: fullscreen), (display-mode: standalone)');
     this.input.onFullscreen = () => this.fullscreenTap();
-    const sync = () => this.input.setFullscreenButton(!this.isFullscreen());
+    // On CrazyGames the touch HUD has no fullscreen button at all: the
+    // portal draws its own. Everywhere else it shows while not fullscreen.
+    const sync = () => this.input.setFullscreenButton(!this.isFullscreen() && !this.isCrazyGames);
     document.addEventListener('fullscreenchange', sync);
     document.addEventListener('webkitfullscreenchange', sync);
     sync();
@@ -200,9 +261,16 @@ class App {
   }
 
   fullscreenSupported() { const d = document.documentElement; return !!(d.requestFullscreen || d.webkitRequestFullscreen); }
+  /** True on CrazyGames (the portal supplies fullscreen itself). */
+  get isCrazyGames() { return platform.name === 'crazygames'; }
+  /** Custom fullscreen is allowed only where the portal does not supply its own. */
+  fullscreenAllowed() { return this.fullscreenSupported() && !this.isCrazyGames; }
   isFullscreen() { return !!(document.fullscreenElement || document.webkitFullscreenElement) || this._appMQ.matches || navigator.standalone === true; }
 
   enterFullscreen() {
+    // CrazyGames prohibits custom in-game fullscreen buttons and requests:
+    // the platform supplies fullscreen itself.
+    if (this.isCrazyGames) return;
     if (this.isFullscreen() || !this.fullscreenSupported()) return;
     const d = document.documentElement;
     try {
@@ -217,8 +285,10 @@ class App {
     else this.ui.toast('For full screen on iPhone: tap Share, then “Add to Home Screen”, and open Velocity Isle from your home screen.', 7000);
   }
 
-  /** First drive on a touch screen asks which control layout to use.
-   * Portrait and landscape both play, so there is no rotate pause. */
+  /** First drive on a touch screen: drive with the default layout, no
+   * blocking chooser (direct gameplay). The layout can be changed any time
+   * from the pause menu. Portrait and landscape both play, so there is no
+   * rotate pause. */
   _touchGuard() {
     const raceDone = this.race && this.race.state === 'finished';
     const busy = raceDone || this.ui.mapOpen || this.ui.worldPanelClose;
@@ -226,8 +296,7 @@ class App {
       const t = this.profile.settings.touch = { ...TOUCH_DEFAULTS, ...(this.profile.settings.touch || {}), chosen: true };
       this.input.setTouchPrefs(t);
       this.save();
-      this.togglePause();
-      this.ui.touchSettings({ firstRun: true });
+      this.ui.toast('Touch controls: change the layout any time from the pause menu', 4000);
     }
   }
 
@@ -481,7 +550,16 @@ class App {
       const g = this.race.ghostCandidate();
       const key = `${ctx.trackId}:${ctx.carId}`;
       const prev = loadGhost(key);
-      if (g && (!prev || g.lapTime < prev.lapTime)) { saveGhost(key, g); ctx.ghostSaved = true; }
+      if (g && (!prev || g.lapTime < prev.lapTime)) {
+        const res = saveGhost(key, g);
+        if (res.ok) {
+          ctx.ghostSaved = true;
+          if (res.pruned) console.info(`[ghost] saved ${key}, pruned ${res.pruned} older ghost(s)`);
+        } else {
+          console.warn(`[ghost] not saved (${res.reason}): ${key}`);
+          this.ui.toast('Ghost too large to save — best lap kept for this session only', 4000);
+        }
+      }
     }
     if (ctx.mode === 'career') {
       ctx.career = applyCareerResult(this.profile, ctx.seriesId, results);
@@ -503,10 +581,16 @@ class App {
     }
     document.getElementById('hud-layer').classList.add('hidden');
     this.ui.results(results, ctx);
-    // Natural break (race over): a midgame ad may run here on Full Launch. In
-    // Basic Launch there are no ads and canShowAds stays false, so this is a
-    // no-op; the call never blocks the results screen.
-    if (platform.canShowAds) void platform.midgameAd();
+    // Natural break (race over): a midgame ad may run here on Full Launch. While
+    // the ad request is pending the results screen is locked behind a veil, so
+    // the player cannot interact with it until the platform reports completion
+    // or failure; the veil always lifts when the request settles, fails or
+    // times out. Basic Launch has no ads and canShowAds stays false, so this
+    // is a no-op there. The plain-web path has no SDK and no ad, so no block.
+    if (platform.canShowAds) {
+      this.ui.showAdVeil();
+      platform.midgameAd().finally(() => this.ui.hideAdVeil());
+    }
   }
 
   restartRace() {
@@ -554,7 +638,23 @@ class App {
   }
 
   // ------------------------------------------------------------ Profile
-  save() { saveProfile(this.profile); }
+  save() {
+    const ok = saveProfile(this.profile);
+    if (!ok) this._reportSaveFailure();
+    return ok;
+  }
+
+  /** A failed cloud save must be visible, never silent: log it and tell the
+   * player (throttled to once a minute so autosaves cannot spam). The career
+   * data is still kept in the local fallback copy. */
+  _reportSaveFailure() {
+    console.warn('[save] cloud save failed — progress kept on this device only', platform.storageError || '');
+    const now = Date.now();
+    if (now - (this._lastSaveWarn || 0) > 60000) {
+      this._lastSaveWarn = now;
+      this.ui.toast('Cloud save failed — progress saved on this device only', 5000);
+    }
+  }
   resetProfile() { this.profile = resetProfile(); this.setup = null; this._refreshIdleCars(); this.input.setTouchPrefs(this.profile.settings.touch); }
   buyCar(id, paint) { const ok = buyCar(this.profile, id, paint); if (ok) this._refreshIdleCars(); return ok; }
   buyUpgrade(carId, upId) { return buyUpgrade(this.profile, carId, upId); }
@@ -578,6 +678,18 @@ try {
   // so init must finish before the App loads the profile. Never throws: on the
   // web build, or when the SDK is missing/slow, this stays on the web platform.
   await platform.init();
+  // The About section is static HTML, written for the independent web build.
+  // On CrazyGames its wording must match the portal: platform ads may run
+  // between races, fullscreen comes from the site, and career progress syncs
+  // to the player's account. The web text is left exactly as written.
+  if (platform.isCrazyGames) {
+    const free = document.getElementById('about-free-answer');
+    if (free) free.textContent = 'Yes. The whole game is free to play, with no in-app purchases and no account. On CrazyGames it may show short platform advertisements between races, which keep it free.';
+    const fs = document.getElementById('about-fullscreen-note');
+    if (fs) fs.textContent = 'Play with the phone sideways; use the site’s full-screen button to play full screen.';
+    const save = document.getElementById('about-save-answer');
+    if (save) save.textContent = 'On CrazyGames your career is saved to your CrazyGames account, so it follows you between devices. Time-trial ghosts stay on this device only. Nothing else is uploaded.';
+  }
   platform.loadingStart();
   window.app = new App();
 } catch (err) {

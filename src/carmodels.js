@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { readSurface } from './surface.js';
 import { Kit, detail, sharedMaterials, rect, quad, ellipse, roundRect, ellipsePts } from './carkit.js';
-import { isGlbShape, glbReady, buildGlbCarMesh } from './glbcars.js';
+import { isGlbShape, glbReady, buildGlbCarMesh, isTrafficShape, trafficReady, buildTrafficCarMesh } from './glbcars.js';
 
 const MODELS = {};
 
@@ -80,7 +80,7 @@ function surfaceTube(k, pts, X, r, mat, side = 1, n = 80) {
 }
 
 /* ================================================================ Supercar
- * Modelled on the Lamborghini Huracán EVO: 4.52 m long, 1.93 m wide, 1.17 m tall, 2.62 m wheelbase. */
+ * Mid-engine V10 wedge: 4.52 m long, 1.93 m wide, 1.17 m tall, 2.62 m wheelbase. */
 MODELS.super = (k) => {
   const M = k.M;
   k.style = 'arcade';
@@ -150,7 +150,7 @@ MODELS.super = (k) => {
 };
 
 /* ================================================================ V12 targa supercar
- * Modelled on the Ferrari F50: 4.48 m long, 1.99 m wide, 1.12 m tall, 2.58 m wheelbase,
+ * Mid-engine V12 targa: 4.48 m long, 1.99 m wide, 1.12 m tall, 2.58 m wheelbase,
  * 18-inch wheels. Covered headlamps on the front wings, twin bonnet vents, narrow canopy
  * with a black hardtop, twin humps over a slatted engine cover, deep side intakes, a
  * full-width wing growing out of the rear wings and four round lamps in a black mesh tail. */
@@ -234,7 +234,7 @@ MODELS.v12 = (k) => {
 };
 
 /* ================================================================ Pony car
- * Modelled on the 2010 Chevrolet Camaro SS: 4.84 m long, 1.92 m wide, 1.38 m tall,
+ * Modern V8 pony car: 4.84 m long, 1.92 m wide, 1.38 m tall,
  * 2.85 m wheelbase, 20-inch wheels. A black band across the nose holding the headlamps,
  * a big lower grille, a raised SS bonnet bulge, chopped slit-like side glass, a gill on
  * the rear wing, twin square lamps each side in a black tail band, ducktail and quad pipes. */
@@ -320,7 +320,7 @@ MODELS.pony = (k) => {
 };
 
 /* ================================================================ V10 roadster coupe
- * Modelled on the 1996 Dodge Viper GTS: 4.49 m long, 1.92 m wide, 1.19 m tall, 2.44 m
+ * Front-engine V10 coupe: 4.49 m long, 1.92 m wide, 1.19 m tall, 2.44 m
  * wheelbase, 18-inch wheels. A very long bonnet with louvred vents and gills behind the
  * front wheels, the cabin set far back under a double-bubble roof, side-exit exhausts,
  * teardrop headlamps over a wide oval mouth, round lamps in dark pods, ducktail, twin stripes. */
@@ -399,7 +399,7 @@ MODELS.mamba = (k) => {
 };
 
 /* ================================================================ 90s Japanese GT coupe
- * Modelled on the Toyota Supra (A80, Mk4): 4.52 m long, 1.81 m wide, 1.28 m tall, 2.55 m
+ * Twin-turbo 90s GT coupe: 4.52 m long, 1.81 m wide, 1.28 m tall, 2.55 m
  * wheelbase, 17-inch wheels. Soft rounded body, long nose with slim lamp clusters over a big
  * mouth, bubble cabin with a large rear glass, a tall hoop wing and big round tail lamps. */
 MODELS.raiden = (k) => {
@@ -467,7 +467,7 @@ MODELS.raiden = (k) => {
 };
 
 /* ================================================================ Central-seat hypercar
- * Modelled on the McLaren F1: 4.29 m long, 1.82 m wide, 1.14 m tall, 2.72 m wheelbase,
+ * Central-seat V12 hypercar: 4.29 m long, 1.82 m wide, 1.14 m tall, 2.72 m wheelbase,
  * 17-inch wheels. Compact canopy with the roof snorkel, lamp clusters on the nose corners,
  * big rounded side scoops, a louvred engine cover, rear flap and round lamps in a black tail. */
 MODELS.centro = (k) => {
@@ -540,7 +540,7 @@ MODELS.centro = (k) => {
 };
 
 /* ================================================================ Mid-engine coupe
- * Modelled on the 1991 Honda NSX: 4.41 m long, 1.81 m wide, 1.17 m tall, 2.53 m wheelbase,
+ * Mid-engine V6 coupe: 4.41 m long, 1.81 m wide, 1.17 m tall, 2.53 m wheelbase,
  * 15/16-inch wheels. Low pointed nose with closed pop-up lamps, a cockpit set forward under
  * a black roof, flying-buttress sails over a louvred rear deck, a scoop ahead of the rear
  * wheel and a full-width lamp band under an integrated spoiler. */
@@ -617,7 +617,7 @@ MODELS.kaze = (k) => {
 };
 
 /* ================================================================ Muscle car
- * Modelled on the 1967 Ford Mustang fastback (restomod stance): 4.61 m long, 1.79 m wide. */
+ * Late-60s style fastback (restomod stance): 4.61 m long, 1.79 m wide. */
 MODELS.muscle = (k) => {
   const M = k.M;
   k.style = 'arcade';
@@ -697,7 +697,7 @@ MODELS.muscle = (k) => {
 };
 
 /* ================================================================ Classic roadster
- * Modelled on the 1961 Jaguar E-Type roadster: 4.45 m long, 1.66 m wide, 2.44 m wheelbase. */
+ * Long-bonnet 1960s roadster: 4.45 m long, 1.66 m wide, 2.44 m wheelbase. */
 MODELS.classic = (k) => {
   const M = k.M;
   k.style = 'arcade';
@@ -757,7 +757,7 @@ MODELS.classic = (k) => {
 };
 
 /* ================================================================ Rally car
- * Modelled on the Toyota GR Yaris Rally1 in gravel trim: 4.23 m long, 1.88 m wide, 2.63 m wheelbase. */
+ * Rally car in gravel trim: 4.23 m long, 1.88 m wide, 2.63 m wheelbase. */
 MODELS.rally = (k) => {
   const M = k.M;
   k.style = 'arcade';
@@ -833,7 +833,7 @@ MODELS.rally = (k) => {
 };
 
 /* ================================================================ Group B rally legend
- * Modelled on the 1985 Audi Sport quattro S1 E2: 4.16 m long, 1.86 m wide, 2.22 m wheelbase. */
+ * 1980s Group B rally car: 4.16 m long, 1.86 m wide, 2.22 m wheelbase. */
 MODELS.groupb = (k) => {
   const M = k.M;
   k.style = 'arcade';
@@ -865,7 +865,7 @@ MODELS.groupb = (k) => {
   k.side(cab, quad([-1.0, 1.03], [0.55, 1.02], [-1.0, 1.3], [-0.05, 1.31]), M.glass);
   k.side(cab, rect(-0.42, -0.36, 1.02, 1.32), M.gloss, { off: 0.008, nu: 1 });
   k.top(cab, quad([-1.66, -0.55], [-1.12, -0.6], [-1.66, 0.55], [-1.12, 0.6]), M.glass);
-  // Audi Sport style side bands and door plates
+  // Rally side bands and door plates
   const stripe = (y0, y1, mat, off) => band(k, body, -1.95, 2.0, y0, y1, mat, { off });
   stripe(0.36, 0.40, M.accent2, 0.005); stripe(0.40, 0.43, M.accent, 0.005); stripe(0.43, 0.46, M.gloss, 0.005);
   k.side(body, rect(0.48, -0.2, 0.52, 0.8), M.plate, { off: 0.007, nu: 8, nv: 6, keep: true });
@@ -899,8 +899,8 @@ MODELS.groupb = (k) => {
   wheelSet(k, body, { ...W, rim: 0.62, style: 'six', rimMat: M.alu, caliper: M.caliperRed });
 };
 
-/* ================================================================ Formula 1
- * Modelled on a 2022+ ground-effect F1 car: 5.6 m long, 2.0 m wide, 3.6 m wheelbase, 18" wheels. */
+/* ================================================================ Open-wheel single-seater
+ * Ground-effect open-wheel single-seater: 5.6 m long, 2.0 m wide, 3.6 m wheelbase, 18" wheels. */
 MODELS.formula = (k) => {
   const M = k.M;
   k.style = 'arcade';
@@ -1241,6 +1241,13 @@ export function buildCarLOD(shape, color, quality = 'high', { liteShadow = false
     const glb = buildGlbCarMesh(shape, color);
     glb.traverse((o) => { if (o.isMesh) o.castShadow = liteShadow; });
     return glb;
+  }
+  // Traffic vehicles are the same: real GLB models, no LOD switching.
+  // Their baked livery is kept (buildTrafficCarMesh ignores `color`).
+  if (isTrafficShape(shape) && trafficReady(shape)) {
+    const t = buildTrafficCarMesh(shape);
+    t.traverse((o) => { if (o.isMesh) o.castShadow = liteShadow; });
+    return t;
   }
   const full = buildCarMesh(shape, color, quality, { shadowProxy: true });
   const lite = buildCarLite(shape, color);

@@ -1,38 +1,54 @@
-// Mint CC0 scenery (mintdotgg/free-3d-models): 12 low-poly models, optimized
-// with gltf-transform (textures 2048 -> 512 JPEG, meshopt + quantization):
-// 13.18 MB of originals -> 1.91 MB in assets/scenery/.
+// Scenery GLBs (CC0): 12 Mint models (mintdotgg/free-3d-models), 5 Polyfork
+// models (lucas-martinic/polyfork-catalog, Polyfork licence — GLB only, no
+// attribution needed) and 5 3DAssets.dev models (CC0), all optimized with
+// gltf-transform (textures 2048 -> 512 JPEG, meshopt + quantization):
+// Mint 13.18 MB -> 1.91 MB, Polyfork 1.42 MB -> ~0.30 MB, 3DAssets 0.15 MB
+// -> ~0.13 MB, all in assets/scenery/.
 //
-//   palm, redwood, jungle-tree, bush, rock, boulder, lamp, cone,
-//   traffic-light, fence, lighthouse, shop
+//   Mint: palm, redwood, jungle-tree, bush, rock, boulder, lamp, cone,
+//     traffic-light, fence, lighthouse, shop
+//   Polyfork: guardrail, crash-barrier, checkered-flag, billboard,
+//     street-sign, pine, cactus
+//   3DAssets.dev: oak, entry-barrier, fern, dune-grass, umbrella
 //
 // Why this file exists: buildScenery() and the Horizon are synchronous, so the
 // GLBs are preloaded once at startup into templates (same pattern as
 // glbcars.js). The placement functions below only add props when the templates
-// are ready; if a file fails to load the game simply has no Mint props, never
-// a broken race or world. All placement is deterministic (seeded mulberry32),
-// clear of the drivable road surface and checkpoints: nothing here blocks
-// driving or confuses the track.
+// are ready; if a file fails to load the game simply has no props of that
+// kind, never a broken race or world. All placement is deterministic (seeded
+// mulberry32), clear of the drivable road surface and checkpoints: nothing
+// here blocks driving or confuses the track.
 //
-// Each model is one mesh with one material, so each model type is drawn as
-// InstancedMeshes (one per 400 m spatial cell, so frustum culling still
-// works). One-off landmarks (lighthouse, shop) are single instances.
+// Most models are one mesh, so each model type is drawn as InstancedMeshes
+// (one per 400 m spatial cell, so frustum culling still works). Models with
+// several meshes (crash barrier, street sign, oak, dune grass, umbrella)
+// keep one template per mesh part and are instanced part by part with the
+// same placements. One-off landmarks (lighthouse, shop) are single
+// instances. The entry barrier is not instanced at all: it is a Group
+// template (its barrier arm is a separate node that lifts on race start),
+// cloned at each start/finish line.
 //
-// Scale: every model is ~1.9 units tall in its file, centred on the origin,
-// so the geometry is normalised once at load (bottom on y=0, centred on x/z,
-// uniform scale to its real-world target height) and instance scale only
-// varies it a little after that.
+// Scale: the geometry is normalised once at load (bottom on y=0, centred on
+// x/z, uniform scale to its real-world target height) and instance scale
+// only varies it a little after that. Multi-mesh models are normalised as
+// one unit: the union bbox of all parts sets the shared scale/offset, so
+// the parts keep their relative positions.
 //
 // Orientation (measured from the geometry, 8 Dec): the traffic light's head
-// faces model +Z, so it is rotated to face oncoming traffic; the fence's long
-// axis is model X, so it is rotated to run along the track; the street lamp
-// is radially symmetric, any rotation works.
+// faces model +Z, so it is rotated to face oncoming traffic; the fence's
+// long axis is model X, so it is rotated to run along the track; the street
+// lamp is radially symmetric, any rotation works. The guardrail, crash
+// barrier and billboard are also long on model X, so they run along the
+// road the same way; the billboard and checkered flag are flat planes, so
+// their materials are DoubleSide (otherwise the face can point away from
+// the road). The entry barrier's arm extends along model +X from its post.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { coastDist } from './world.js';
 import { SEA_LEVEL } from './worlddef.js';
 
-/** file: under assets/scenery/. height: real-world target height in metres. */
+/** file: under assets/scenery/. height: real-world target height in metres. doubleSide: flat faces that must read from both sides. */
 export const MINT_SCENERY = {
   palm: { file: 'palm.glb', height: 6.5, shadow: true },
   redwood: { file: 'redwood.glb', height: 22, shadow: true },
@@ -46,7 +62,21 @@ export const MINT_SCENERY = {
   fence: { file: 'fence.glb', height: 1.0 },
   lighthouse: { file: 'lighthouse.glb', height: 18, shadow: true },
   shop: { file: 'shop.glb', height: 6.5, shadow: true },
+  guardrail: { file: 'guardrail.glb', height: 0.9 },
+  crashBarrier: { file: 'crash-barrier.glb', height: 1.24 },
+  checkeredFlag: { file: 'checkered-flag.glb', height: 1.85, doubleSide: true },
+  billboard: { file: 'billboard.glb', height: 6.67, doubleSide: true },
+  streetSign: { file: 'street-sign.glb', height: 2.4, doubleSide: true },
+  pine: { file: 'pine.glb', height: 7, shadow: true },
+  cactus: { file: 'cactus.glb', height: 4, shadow: true },
+  oak: { file: 'oak.glb', height: 9, shadow: true },
+  fern: { file: 'fern.glb', height: 0.6 },
+  duneGrass: { file: 'dune-grass.glb', height: 0.7 },
+  umbrella: { file: 'umbrella.glb', height: 2.2 },
 };
+
+/** The entry barrier is a Group template, not an instanced model (see header). */
+const ENTRY_BARRIER = { file: 'entry-barrier.glb', group: null };
 
 const TEMPLATES = new Map();
 let preloadPromise = null;
@@ -69,7 +99,10 @@ function mulberry32(a) {
  * lighthouse) wraps its vertices into garbage. Models scaled to 2 m or less
  * survived by luck, which is why the cone and fence looked right while the
  * palm, lamp and lighthouse rendered as scrambled blobs. Float32 costs a
- * little GPU memory; the download stays small.
+ * little GPU memory; the download stays small. Runs BEFORE any matrix is
+ * baked in: several models carry non-identity node transforms (Polyfork
+ * steer matrices, a 2.5x body scale), and baking those into a still
+ * quantized geometry would clamp the vertices.
  */
 function dequantize(geo) {
   for (const name of Object.keys(geo.attributes)) {
@@ -84,23 +117,33 @@ function dequantize(geo) {
   return geo;
 }
 
-/** Bake the model's world transform into its geometry, then normalise it: bottom on y=0, centred on x/z, scaled to `height` metres. */
-function normalizeGeometry(geo, height) {
-  geo.computeBoundingBox();
-  const bb = geo.boundingBox;
+/**
+ * Normalise a model's parts as one unit: the union bbox of all (baked,
+ * dequantized) part geometries sets one shared scale/offset, applied to
+ * every part, so the parts keep their relative positions. Bottom on y=0,
+ * centred on x/z, uniform scale to `height` metres.
+ */
+function normalizeGeometries(geos, height) {
+  const bb = new THREE.Box3();
+  for (const geo of geos) {
+    geo.computeBoundingBox();
+    bb.union(geo.boundingBox);
+  }
   const h = bb.max.y - bb.min.y;
   const s = height / h;
   const m = new THREE.Matrix4().makeScale(s, s, s);
   m.setPosition(-(bb.min.x + bb.max.x) / 2 * s, -bb.min.y * s, -(bb.min.z + bb.max.z) / 2 * s);
-  geo.applyMatrix4(m);
-  geo.computeBoundingSphere();
-  return geo;
+  for (const geo of geos) {
+    geo.applyMatrix4(m);
+    geo.computeBoundingSphere();
+  }
+  return geos;
 }
 
 /**
- * Load all twelve GLBs and build their templates. Safe to call many times: the
- * first call does the work, later calls return the same promise. A failed file
- * logs a warning and leaves that model out instead of breaking the game.
+ * Load all scenery GLBs and build their templates. Safe to call many times:
+ * the first call does the work, later calls return the same promise. A failed
+ * file logs a warning and leaves that model out instead of breaking the game.
  */
 export function preloadMintScenery() {
   if (preloadPromise) return preloadPromise;
@@ -111,21 +154,41 @@ export function preloadMintScenery() {
       if (TEMPLATES.has(key)) return;
       try {
         const gltf = await loader.loadAsync(`./assets/scenery/${cfg.file}`);
+        gltf.scene.updateMatrixWorld(true);
         const meshes = [];
         gltf.scene.traverse((o) => { if (o.isMesh) meshes.push(o); });
         if (!meshes.length) { console.warn(`[mintscenery] ${cfg.file} has no meshes, skipped`); return; }
-        if (meshes.length > 1) console.warn(`[mintscenery] ${cfg.file} has ${meshes.length} meshes, using the first`);
-        const mesh = meshes[0];
-        mesh.updateWorldMatrix(true, false);
-        const geo = mesh.geometry.clone();
-        geo.applyMatrix4(mesh.matrixWorld);
-        dequantize(geo);
-        normalizeGeometry(geo, cfg.height);
-        TEMPLATES.set(key, { geometry: geo, material: mesh.material });
+        const geos = meshes.map((mesh) => {
+          const geo = dequantize(mesh.geometry.clone());
+          geo.applyMatrix4(mesh.matrixWorld);
+          return geo;
+        });
+        normalizeGeometries(geos, cfg.height);
+        const parts = meshes.map((mesh, i) => {
+          const mat = mesh.material;
+          if (cfg.doubleSide) mat.side = THREE.DoubleSide;
+          return { geometry: geos[i], material: mat };
+        });
+        TEMPLATES.set(key, parts);
       } catch (e) {
         console.warn(`[mintscenery] ${cfg.file} failed to load, skipped:`, e);
       }
     }));
+    // Entry barrier: kept as a Group (its arm is a separate node), used
+    // as-is at real size (~1.3 m tall, arm spans ~3 m from its post).
+    try {
+      const gltf = await loader.loadAsync(`./assets/scenery/${ENTRY_BARRIER.file}`);
+      gltf.scene.updateMatrixWorld(true);
+      gltf.scene.traverse((o) => {
+        if (o.isMesh) {
+          o.geometry = dequantize(o.geometry.clone());
+          o.castShadow = true;
+        }
+      });
+      ENTRY_BARRIER.group = gltf.scene;
+    } catch (e) {
+      console.warn(`[mintscenery] ${ENTRY_BARRIER.file} failed to load, skipped:`, e);
+    }
     return TEMPLATES;
   })();
   return preloadPromise;
@@ -134,13 +197,32 @@ export function preloadMintScenery() {
 /** True once a model's template is loaded and ready to instance. */
 export const mintReady = (key) => TEMPLATES.has(key);
 
-/** How many of the twelve templates are loaded (12 when preload finished). */
+/** How many scenery model types are loaded (23 when preload finished). */
 export const mintLoadedCount = () => TEMPLATES.size;
+
+/**
+ * Clone the entry barrier at a start/finish line, arm raised. Returns null
+ * when the template is not loaded yet. The arm node is found by name in the
+ * clone; its matrix is recomposed from TRS so the rotation takes effect
+ * even when the loaded node carried a baked matrix.
+ */
+export function buildEntryBarrier() {
+  if (!ENTRY_BARRIER.group) return null;
+  const g = ENTRY_BARRIER.group.clone(true);
+  let arm = null;
+  g.traverse((o) => { if ((o.name || '').toLowerCase().includes('barrier-arm')) arm = o; });
+  if (arm) {
+    arm.matrixAutoUpdate = true;
+    arm.rotation.z = 1.35;   // arm up: ~77 degrees from horizontal
+    arm.updateMatrix();
+  }
+  return g;
+}
 
 /** One placement: { x, y, z, rot, s } — ground point, Y rotation, uniform scale. */
 function addInstanced(group, key, placements, { shadow = false, cell = 400 } = {}) {
-  const tpl = TEMPLATES.get(key);
-  if (!tpl || !placements.length) return 0;
+  const parts = TEMPLATES.get(key);
+  if (!parts || !placements.length) return 0;
   const cells = new Map();
   for (const p of placements) {
     const k = `${Math.floor(p.x / cell)},${Math.floor(p.z / cell)}`;
@@ -149,19 +231,21 @@ function addInstanced(group, key, placements, { shadow = false, cell = 400 } = {
   }
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
   const up = new THREE.Vector3(0, 1, 0);
-  for (const list of cells.values()) {
-    const im = new THREE.InstancedMesh(tpl.geometry, tpl.material, list.length);
-    list.forEach((p, i) => {
-      q.setFromAxisAngle(up, p.rot || 0);
-      m.compose(v.set(p.x, p.y, p.z), q, sc.set(p.s || 1, p.s || 1, p.s || 1));
-      im.setMatrixAt(i, m);
-    });
-    im.instanceMatrix.needsUpdate = true;
-    im.computeBoundingSphere();
-    im.castShadow = shadow;
-    im.receiveShadow = false;
-    im.userData.mint = key;
-    group.add(im);
+  for (const part of parts) {
+    for (const list of cells.values()) {
+      const im = new THREE.InstancedMesh(part.geometry, part.material, list.length);
+      list.forEach((p, i) => {
+        q.setFromAxisAngle(up, p.rot || 0);
+        m.compose(v.set(p.x, p.y, p.z), q, sc.set(p.s || 1, p.s || 1, p.s || 1));
+        im.setMatrixAt(i, m);
+      });
+      im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingSphere();
+      im.castShadow = shadow;
+      im.receiveShadow = false;
+      im.userData.mint = key;
+      group.add(im);
+    }
   }
   return placements.length;
 }
@@ -205,11 +289,11 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
 
   // Scattered trees, bushes and rocks, by biome.
   const S = (key, count, margin) => place(key, scatter(rand, Math.round(count * k), cx, cz, extent + 400, margin, farFromTrack, hAt, isWater));
-  if (th.biome === 'coast') { S('palm', 16, wall + 7); S('jungleTree', 8, wall + 7); S('bush', 12, wall + 4); S('rock', 8, wall + 4); }
-  else if (th.biome === 'forest') { S('redwood', 14, wall + 7); S('jungleTree', 10, wall + 7); S('bush', 12, wall + 4); S('rock', 10, wall + 4); S('boulder', 6, wall + 4); }
-  else if (th.biome === 'meadow') { S('jungleTree', 12, wall + 7); S('bush', 14, wall + 4); S('rock', 8, wall + 4); S('boulder', 6, wall + 4); }
-  else if (th.biome === 'desert') { S('boulder', 12, wall + 4); S('rock', 12, wall + 4); S('bush', 8, wall + 4); }
-  else if (th.biome === 'alpine') { S('redwood', 10, wall + 7); S('rock', 12, wall + 4); S('boulder', 8, wall + 4); S('bush', 6, wall + 4); }
+  if (th.biome === 'coast') { S('palm', 16, wall + 7); S('jungleTree', 8, wall + 7); S('bush', 12, wall + 4); S('rock', 8, wall + 4); S('duneGrass', 10, wall + 4); S('umbrella', 5, wall + 4); }
+  else if (th.biome === 'forest') { S('redwood', 14, wall + 7); S('jungleTree', 10, wall + 7); S('bush', 12, wall + 4); S('rock', 10, wall + 4); S('boulder', 6, wall + 4); S('pine', 12, wall + 7); S('oak', 8, wall + 7); S('fern', 10, wall + 4); }
+  else if (th.biome === 'meadow') { S('jungleTree', 12, wall + 7); S('bush', 14, wall + 4); S('rock', 8, wall + 4); S('boulder', 6, wall + 4); S('oak', 12, wall + 7); S('fern', 8, wall + 4); }
+  else if (th.biome === 'desert') { S('boulder', 12, wall + 4); S('rock', 12, wall + 4); S('bush', 8, wall + 4); S('cactus', 14, wall + 4); }
+  else if (th.biome === 'alpine') { S('redwood', 10, wall + 7); S('rock', 12, wall + 4); S('boulder', 8, wall + 4); S('bush', 6, wall + 4); S('pine', 14, wall + 7); S('oak', 4, wall + 7); }
   if (th.buildings) { S('shop', 3, wall + 18); S('bush', 6, wall + 4); }
 
   // Lighthouse on the coastal tracks: on land near the sea, clear of the
@@ -274,6 +358,67 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
     }
     place('fence', fence);
   }
+
+  // Guardrails: a continuous run flanking the start straight (one 4 m
+  // section per 2 m sample, long axis X rotated to run along the track).
+  const rails = [];
+  for (let i = 0; i < 40 && rails.length < Math.round(40 * k); i += 2) {
+    for (const side of [-1, 1]) {
+      const { x, z, s } = roadside(i, side, 1.5);
+      if (track.nearestGlobal(x, z).dist < s.wall + 0.6) continue;
+      rails.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
+    }
+  }
+  place('guardrail', rails);
+  // Crash barriers near the start line, alternating sides.
+  const barriers = [];
+  for (let i = 8; i < 26 && barriers.length < Math.round(4 * k); i += 4) {
+    const side = (Math.floor(i / 4) % 2) ? 1 : -1;
+    const { x, z, s } = roadside(i, side, 2.0);
+    if (track.nearestGlobal(x, z).dist < s.wall + 0.6) continue;
+    barriers.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
+  }
+  place('crashBarrier', barriers);
+  // Checkered flags flanking the start line, facing the oncoming cars.
+  const flags = [];
+  for (const side of [-1, 1]) {
+    const { x, z, s } = roadside(track.startIdx || 0, side, 2.0);
+    flags.push({ x, z, rot: s.heading + Math.PI, s: 1, y: hAt(x, z) });
+  }
+  place('checkeredFlag', flags);
+  // Billboards along the circuit, outside the wall, faces toward the road.
+  const boards = [];
+  for (const frac of [0.25, 0.5, 0.75]) {
+    const idx = Math.floor(track.count * frac);
+    const { x, z, s } = roadside(idx, 1, 6);
+    if (track.nearestGlobal(x, z).dist < s.wall + 2) continue;
+    boards.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
+  }
+  place('billboard', boards);
+  // Street signs along the circuit, alternating sides.
+  const signs = [];
+  for (let i = 48; i < track.count && signs.length < Math.round(8 * k); i += 48) {
+    const side = (Math.floor(i / 48) % 2) ? 1 : -1;
+    const { x, z, s } = roadside(i, side, 1.2);
+    if (track.nearestGlobal(x, z).dist < s.wall + 0.6) continue;
+    signs.push({ x, z, rot: s.heading + Math.PI, s: 1, y: hAt(x, z) });
+  }
+  place('streetSign', signs);
+  // Entry barriers flanking the start line, arms raised; and the finish
+  // line too on point-to-point stages (finishIdx is 0 on circuits).
+  const entryAt = (idx) => {
+    for (const side of [-1, 1]) {
+      const { x, z, s } = roadside(idx, side, 2.6);
+      const b = buildEntryBarrier();
+      if (!b) return;
+      b.position.set(x, hAt(x, z), z);
+      b.rotation.y = s.heading;   // arm extends along the road, raised
+      group.add(b);
+      n += 1;
+    }
+  };
+  entryAt(track.startIdx || 0);
+  if (track.open && track.finishIdx) entryAt(track.finishIdx);
   return n;
 }
 
@@ -318,6 +463,16 @@ export function addMintSceneryForWorld(group, world, city, quality = 'high') {
   scatterWorld('bush', Math.round(14 * k), 6);
   scatterWorld('rock', Math.round(10 * k), 6);
   scatterWorld('boulder', Math.round(6 * k), 6);
+  // Pines in the forest and alpine regions, oaks on meadows, cacti on the
+  // desert flats, ferns in the forest, dune grass and umbrellas near the
+  // shore. Region centres/radii are from worlddef.js (REGIONS).
+  const inRegion = (cx, cz, r) => (x, z) => Math.hypot(x - cx, z - cz) < r;
+  scatterWorld('pine', Math.round(10 * k), 10, (x, z) => inRegion(-1900, -1200, 1100)(x, z) || z < -1800);
+  scatterWorld('oak', Math.round(10 * k), 10);
+  scatterWorld('cactus', Math.round(12 * k), 8, inRegion(2250, -600, 1100));
+  scatterWorld('fern', Math.round(10 * k), 6, inRegion(-1900, -1200, 1100));
+  scatterWorld('duneGrass', Math.round(12 * k), 6, (x, z) => coastDist(x, z) < 80);
+  scatterWorld('umbrella', Math.round(6 * k), 8, (x, z) => coastDist(x, z) < 50);
 
   // Lighthouse on the shore, on land: try a few angles round the island.
   for (const th of [Math.PI / 2, Math.PI / 2 + 0.4, Math.PI / 2 - 0.4, Math.PI]) {
@@ -357,6 +512,45 @@ export function addMintSceneryForWorld(group, world, city, quality = 'high') {
       { x: hub.x + 8, z: hub.z - 8, rot: Math.PI, s: 1, y: hAt(hub.x + 8, hub.z - 8) },
       { x: hub.x - 8, z: hub.z - 8, rot: 0, s: 1, y: hAt(hub.x - 8, hub.z - 8) },
     ]);
+    // Crash barriers around the hub forecourt.
+    const cb = [];
+    for (let i = 0; i < 4; i++) cb.push({ x: hub.x - 10 + i * 4.2, z: hub.z + 22, rot: 0, s: 1, y: hAt(hub.x - 10 + i * 4.2, hub.z + 22) });
+    place('crashBarrier', cb);
   }
+
+  // Guardrails along the highways, alternating sides (one 4 m section per
+  // ~80 m of road — a full run would be thousands of instances).
+  const rails = [];
+  for (let i = 0; i < world.count && rails.length < Math.round(300 * k); i += 8) {
+    const s = world.samples[i];
+    const road = world.roadOf(i);
+    if (!road || road.kind !== 'highway') continue;
+    const side = (Math.floor(i / 8) % 2) ? 1 : -1;
+    const x = s.p.x + s.n.x * side * (s.hw + 1.8), z = s.p.z + s.n.z * side * (s.hw + 1.8);
+    if (inCity(x, z)) continue;
+    rails.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
+  }
+  place('guardrail', rails);
+  // Billboards along the highways, faces toward the road.
+  const boards = [];
+  for (let i = 0; i < world.count && boards.length < Math.round(6 * k); i += 400) {
+    const s = world.samples[i];
+    const road = world.roadOf(i);
+    if (!road || road.kind !== 'highway') continue;
+    const x = s.p.x + s.n.x * (s.hw + 8), z = s.p.z + s.n.z * (s.hw + 8);
+    if (inCity(x, z)) continue;
+    boards.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
+  }
+  place('billboard', boards);
+  // Street signs along the roads, alternating sides.
+  const signs = [];
+  for (let i = 0; i < world.count && signs.length < Math.round(24 * k); i += 150) {
+    const s = world.samples[i];
+    const side = (Math.floor(i / 150) % 2) ? 1 : -1;
+    const x = s.p.x + s.n.x * side * (s.hw + 1.2), z = s.p.z + s.n.z * side * (s.hw + 1.2);
+    if (inCity(x, z)) continue;
+    signs.push({ x, z, rot: s.heading + Math.PI, s: 1, y: hAt(x, z) });
+  }
+  place('streetSign', signs);
   return n;
 }

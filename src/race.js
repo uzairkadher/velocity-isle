@@ -90,10 +90,11 @@ export class Race {
     const p = this.players[0];
     if (this.state === 'countdown' || p.lap < 1 || p.finished) { this.ghost.visible = false; return; }
     const t = this.time - p.lapStart;
-    // record current lap at 20 Hz
+    // record current lap at 5 Hz, coordinates rounded: a 90 s lap is ~450
+    // samples / ~9 KB, so the local ghost store stays far inside its budget.
     if (this.recording) {
       const need = Math.floor(t / this.recording.step);
-      while (this.recording.samples.length <= need) this.recording.samples.push([+p.pos.x.toFixed(2), +p.pos.z.toFixed(2), +p.heading.toFixed(3)]);
+      while (this.recording.samples.length <= need) this.recording.samples.push([+p.pos.x.toFixed(1), +p.pos.z.toFixed(1), +p.heading.toFixed(2)]);
     }
     const g = this.ghostData;
     if (!g || !g.samples.length) { this.ghost.visible = false; return; }
@@ -211,7 +212,7 @@ export class Race {
         if (n <= 0) {
           this.hud.showCountdown('GO!', true); this.audio.countdown(0); this.track.setStartLights(0, true); this.state = 'racing'; this.time = 0;
           for (const c of this.cars) c.lapStart = 0;
-          if (this.ghost && this.track.open) this.recording = { step: 0.05, samples: [], lapTime: null };
+          if (this.ghost && this.track.open) this.recording = { step: 0.2, samples: [], lapTime: null };
         }
       }
     } else {
@@ -359,7 +360,7 @@ export class Race {
       car.lap++;
       car.lapStart = this.time;
       car.nextSector = 1;
-      if (this.ghost && car.playerIndex === 0 && !car.finished) this.recording = { step: 0.05, samples: [], lapTime: null };
+      if (this.ghost && car.playerIndex === 0 && !car.finished) this.recording = { step: 0.2, samples: [], lapTime: null };
       if (this.ghost && car.playerIndex === 0 && car.lap > this.config.laps) this.recording = null;
       if (car.lap > this.config.laps) {
         car.finished = true;

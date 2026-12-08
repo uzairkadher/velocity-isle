@@ -36,6 +36,14 @@ const SPEC = {
   v12: { m: 1230, hl: 2.24, hw: 0.99 },
   raiden: { m: 1500, hl: 2.26, hw: 0.905 },
   centro: { m: 1140, hl: 2.15, hw: 0.91 },
+  // Traffic vehicles (Polyfork + Kenney): the bus and truck are much heavier.
+  townCar: { m: 1600, hl: 2.3, hw: 0.95 },
+  yellowCab: { m: 1600, hl: 2.3, hw: 0.95 },
+  police: { m: 1750, hl: 2.4, hw: 0.98 },
+  cityBus: { m: 9000, hl: 5.5, hw: 1.1 },
+  deliveryTruck: { m: 4200, hl: 3.0, hw: 1.25 },
+  suvLuxury: { m: 2100, hl: 2.35, hw: 0.95 },
+  van: { m: 2200, hl: 2.5, hw: 1.0 },
 };
 const DEFAULT = { m: 1350, hl: 2.2, hw: 0.93 };
 const MU = 0.35;            // body panel on body panel

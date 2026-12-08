@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { THEMES } from './tracks.js';
+import { roadTextures, roadTexturesReady } from './roadtex.js';
 
 const SPACING = 2; // metres between samples along the centreline
 const ROAD_SCALE = 1.4; // track widths in tracks.js are scaled by this: wide arcade roads
@@ -383,6 +384,14 @@ export class Track {
     roadTex.wrapS = THREE.ClampToEdgeWrapping;
     const road = this._strip(N, HW, NHW, 0.12, (i, side) => [side === 0 ? 0 : 1, (i * SPACING) / 12]);
     const roadMat = new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.85, metalness: 0.02, color: 0xffffff });
+    // Photo asphalt relief: the bump/rough maps share the road UVs (v repeats
+    // every 12 m, same as the canvas texture), so they tile identically.
+    if (roadTexturesReady) {
+      roadMat.bumpMap = roadTextures.bump;
+      roadMat.bumpScale = 0.03;
+      roadMat.roughnessMap = roadTextures.rough;
+      roadMat.roughness = 1.0;
+    }
     const roadMesh = new THREE.Mesh(road, roadMat);
     roadMesh.receiveShadow = true;
     this.group.add(roadMesh);
@@ -568,9 +577,23 @@ function makeRoadTexture(theme, lanes = 3) {
   const c = document.createElement('canvas');
   c.width = W; c.height = H;
   const ctx = c.getContext('2d');
-  const base = new THREE.Color(theme.road).offsetHSL(0, 0.02, 0.02);
-  ctx.fillStyle = `rgb(${base.r * 255 | 0},${base.g * 255 | 0},${base.b * 255 | 0})`;
-  ctx.fillRect(0, 0, W, H);
+  if (roadTexturesReady && roadTextures.diff?.image) {
+    // Photo asphalt base (Poly Haven asphalt_03, CC0, 512 px): drawn once per
+    // 12 m repeat, then tinted toward the theme road colour with a multiply
+    // pass so each track keeps its own asphalt tone (night stays dark).
+    // The 512x512 image is squeezed into 512x256 because the canvas spans
+    // ~13 m of road width but only 12 m of length: texels stay ~square.
+    ctx.drawImage(roadTextures.diff.image, 0, 0, W, H);
+    ctx.globalCompositeOperation = 'multiply';
+    const tint = new THREE.Color(theme.road).offsetHSL(0, 0, 0.35);
+    ctx.fillStyle = `rgb(${tint.r * 255 | 0},${tint.g * 255 | 0},${tint.b * 255 | 0})`;
+    ctx.fillRect(0, 0, W, H);
+    ctx.globalCompositeOperation = 'source-over';
+  } else {
+    const base = new THREE.Color(theme.road).offsetHSL(0, 0.02, 0.02);
+    ctx.fillStyle = `rgb(${base.r * 255 | 0},${base.g * 255 | 0},${base.b * 255 | 0})`;
+    ctx.fillRect(0, 0, W, H);
+  }
   // just a trace of grain so the surface doesn't look like plastic
   const img = ctx.getImageData(0, 0, W, H);
   for (let i = 0; i < img.data.length; i += 4) {

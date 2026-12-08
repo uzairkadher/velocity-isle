@@ -1,4 +1,26 @@
 // Keyboard + gamepad + touch input. Two keyboard schemes so two players can share a keyboard.
+import { platform } from './platform/index.js';
+
+/**
+ * Touch-device detection. On CrazyGames the SDK's own device info decides:
+ * a touchscreen laptop reports a desktop device there, so it is not treated
+ * as a phone. On plain web a coarse pointer (finger) on a phone/tablet-sized
+ * screen decides; maxTouchPoints alone is not enough, because touchscreen
+ * laptops have touch points but a fine pointer and must stay desktop.
+ */
+function computeIsTouch() {
+  try {
+    const t = platform.deviceType?.();
+    if (t) return t === 'mobile' || t === 'tablet';
+  } catch { /* fall through to the web check */ }
+  if (typeof matchMedia === 'function') {
+    const coarse = matchMedia('(pointer: coarse)').matches;
+    const small = Math.min(window.screen?.width || 0, window.screen?.height || 0) < 1100;
+    if (coarse && small) return true;
+    if (!coarse) return false;
+  }
+  return ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+}
 
 export const SCHEMES = {
   wasd: { name: 'WASD', up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'], hb: ['ShiftLeft', 'Space'], reset: ['KeyR'] },
@@ -99,9 +121,15 @@ export class Input {
       if (sig !== this._padSig) { this._padSig = sig; announce(); }
     }, 1500);
     this.touch = { throttle: 0, brake: 0, steer: 0, handbrake: false, reset: false, pause: false };
-    this.isTouchDevice = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+    this._isTouch = computeIsTouch();
     this._buildTouch();
   }
+
+  /** Whether this device gets touch controls (see computeIsTouch). */
+  get isTouchDevice() { return this._isTouch; }
+
+  /** Recompute touch-device detection (after platform.init, on resize/rotate). */
+  refreshDevice() { this._isTouch = computeIsTouch(); }
 
   /** Call once per frame after consuming. */
   endFrame() { this.pressed.clear(); this.touch.reset = false; this.touch.pause = false; }

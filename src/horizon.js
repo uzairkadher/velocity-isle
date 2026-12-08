@@ -14,6 +14,7 @@ import { HorizonHUD } from './horizonhud.js';
 import { Traffic } from './traffic.js';
 import { PropKit, mergeByMaterial } from './props.js';
 import { addMintSceneryForWorld } from './mintscenery.js';
+import { roadTextures, roadTexturesReady } from './roadtex.js';
 import { Batcher } from './batcher.js';
 import { getCar, getSeries, PLAYER_COLORS } from './data.js';
 import { getTrack } from './tracks.js';
@@ -1126,8 +1127,18 @@ function makeWorldRoadTexture(kind, width) {
   c.width = 256; c.height = 256;
   const ctx = c.getContext('2d');
   const base = new THREE.Color(ROAD_COLORS[kind] || 0x3a3a40);
-  ctx.fillStyle = `rgb(${base.r * 255 | 0},${base.g * 255 | 0},${base.b * 255 | 0})`;
-  ctx.fillRect(0, 0, 256, 256);
+  if (kind !== 'dirt' && kind !== 'pad' && roadTexturesReady && roadTextures.diff?.image) {
+    // Photo asphalt base, same treatment as the race tracks (see track.js).
+    ctx.drawImage(roadTextures.diff.image, 0, 0, 256, 256);
+    ctx.globalCompositeOperation = 'multiply';
+    const tint = base.clone().offsetHSL(0, 0, 0.35);
+    ctx.fillStyle = `rgb(${tint.r * 255 | 0},${tint.g * 255 | 0},${tint.b * 255 | 0})`;
+    ctx.fillRect(0, 0, 256, 256);
+    ctx.globalCompositeOperation = 'source-over';
+  } else {
+    ctx.fillStyle = `rgb(${base.r * 255 | 0},${base.g * 255 | 0},${base.b * 255 | 0})`;
+    ctx.fillRect(0, 0, 256, 256);
+  }
   const img = ctx.getImageData(0, 0, 256, 256);
   for (let i = 0; i < img.data.length; i += 4) { const n = (Math.random() - 0.5) * (kind === 'dirt' ? 40 : 6); img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n; }
   ctx.putImageData(img, 0, 0);

@@ -16,7 +16,7 @@
 //   mamba   (Mamba GTS)    <- low-poly-supercar.glb      (supercar.glb)
 //   kaze    (Kaze R1)      <- low-poly-sports-car.glb    (sports.glb)
 //   fiamma  (Fiamma V12)   <- low-poly-red-sports-car.glb (red-sports.glb)
-//   formula (Velocity F1)     <- low-poly-formula-race-car.glb (formula-mint.glb)
+//   formula (Velocity GP)     <- low-poly-formula-race-car.glb (formula-mint.glb)
 //
 // Why this file exists: buildCarMesh() is synchronous everywhere it is used
 // (race, garage, showroom, traffic, idle menu), so GLBs are preloaded once at
@@ -58,6 +58,7 @@
 //         '- spin (tag 'spin': rotation.x = wheel spin)
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { PIVOT } from './carkit.js';
 
 /** Target wheel size: Velocity Isle's WHEEL_R is 0.36 m; 0.34 m keeps the GLB wheels in proportion. */
@@ -85,8 +86,8 @@ export const GLB_CARS = {
  * Mint cars: single mesh, centred on the origin (geometry Y is symmetric
  * about 0, so the mesh must be lifted by half the target height to sit on
  * the ground). glb W/H/L are the measured POSITION bounds. Target heights
- * for classic/muscle/groupb are not in carmodels.js, so E-Type 1.22 m,
- * Mustang fastback 1.35 m and quattro 1.35 m are used.
+ * for classic/muscle/groupb are not in carmodels.js, so the roadster 1.22 m,
+ * fastback 1.35 m and rally car 1.35 m are used.
  * Front direction: verified in Blender renders 8 Dec (camera on the +Z
  * side sees the front in all seven: headlights/grille/front wing forward),
  * so no rotation flip is needed, same as the Kenney cars.
@@ -187,6 +188,7 @@ function buildTemplate(scene, cfg, isStatic = false) {
 export function preloadGlbCars() {
   if (preloadPromise) return preloadPromise;
   const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
   const all = [
     ...Object.entries(GLB_CARS).map(([shape, cfg]) => [shape, cfg, false]),
     ...Object.entries(MINT_CARS).map(([shape, cfg]) => [shape, cfg, true]),
@@ -561,6 +563,221 @@ export function buildGlbCarMesh(shape, color) {
     if (tag === 'steer') frontWheels.push(o);
   });
   applyGlbPaint(g, color);
+  g.userData = { wheels, frontWheels, body, brakeLights: [] };
+  return g;
+}
+
+// ---------------------------------------------------------------------------
+// Traffic vehicles (Polyfork + Kenney, CC0). Separate wheels + steer nodes,
+// so they drive like the roster Kenney cars: wheels spin and steer.
+// Files: assets/traffic/*.glb, shrunk with the same meshopt + quantize
+// pipeline as the Mint scenery (Polyfork 5 vehicles 1.16 MB -> 0.41 MB,
+// Kenney 2 -> 0.12 MB). Unlike the roster cars these keep their baked
+// liveries (cab yellow, police black-and-white): no paint classification,
+// no repaint — traffic.js passes a colour but it is ignored here.
+//
+// Why the builder is generic (not buildTemplate): Polyfork nodes carry a
+// `matrix` (not translation) on the steer/wheel groups, the left/right
+// wheels are mirrored vs Kenney (Polyfork fl is at -x), the shrunk files
+// dedup the 4 wheels into 1 shared mesh, and the shrunk geometries are
+// KHR-quantized (positions read back in normalized [-1, 1] space, not
+// metres). So every measurement is taken in world space, where three.js
+// has already composed the node transforms:
+//   axle  = the wheel mesh's world position (node transforms included),
+//   wheel size = Box3.setFromObject(wheel mesh) (true metres),
+//   body size   = union of Box3.setFromObject(body mesh) (true metres).
+// The body geometry is baked (matrixWorld applied to a dequantized clone,
+// same dequantize as mintscenery.js) so the template is in model space;
+// the wheel meshes keep their own geometry and are only re-centred and
+// re-scaled, so the shared deduped wheel geometry stays shared.
+// Front direction: front axle at +Z on every traffic model (measured 8 Dec),
+// same as the roster cars, so no rotation flip is needed.
+// ---------------------------------------------------------------------------
+
+/** file: under assets/traffic/. target: real-world size (metres). wheelR: target wheel radius. speed: cruise factor vs a normal car. */
+export const TRAFFIC_CARS = {
+  townCar: { file: 'town-car.glb', target: { L: 4.6, W: 1.85, H: 1.5 }, wheelR: 0.34, speed: 1.0 },
+  yellowCab: { file: 'yellow-cab.glb', target: { L: 4.6, W: 1.85, H: 1.5 }, wheelR: 0.34, speed: 1.0 },
+  police: { file: 'police-cruiser.glb', target: { L: 4.8, W: 1.95, H: 1.55 }, wheelR: 0.34, speed: 1.05 },
+  cityBus: { file: 'city-bus.glb', target: { L: 11.0, W: 2.5, H: 3.2 }, wheelR: 0.5, speed: 0.7 },
+  deliveryTruck: { file: 'delivery-truck.glb', target: { L: 6.0, W: 2.5, H: 3.0 }, wheelR: 0.45, speed: 0.8 },
+  suvLuxury: { file: 'suv-luxury.glb', target: { L: 4.7, W: 1.9, H: 1.75 }, wheelR: 0.34, speed: 1.0 },
+  van: { file: 'van.glb', target: { L: 5.0, W: 2.0, H: 2.1 }, wheelR: 0.34, speed: 0.9 },
+};
+
+export const isTrafficShape = (shape) => Object.prototype.hasOwnProperty.call(TRAFFIC_CARS, shape);
+export const trafficSpeedFactor = (shape) => TRAFFIC_CARS[shape]?.speed ?? 1;
+
+const TRAFFIC_TEMPLATES = new Map();
+let trafficPreloadPromise = null;
+
+/** Dequantize a geometry's attributes to float (same as mintscenery.js): the shrunk GLBs are KHR-quantized, and their bounds/matrix math is only meaningful after decoding. Mutates the geometry in place. */
+function dequantizeTrafficGeometry(geo) {
+  for (const name of Object.keys(geo.attributes)) {
+    const attr = geo.attributes[name];
+    if (attr.array instanceof Float32Array) continue;
+    const out = new Float32Array(attr.count * attr.itemSize);
+    for (let i = 0; i < attr.count; i++) {
+      for (let k = 0; k < attr.itemSize; k++) out[i * attr.itemSize + k] = attr.getComponent(i, k);
+    }
+    geo.setAttribute(name, new THREE.BufferAttribute(out, attr.itemSize));
+  }
+  return geo;
+}
+
+/** True if the mesh is a wheel (itself or any ancestor is named wheel- or steer-). */
+function isWheelMesh(mesh) {
+  let n = mesh;
+  while (n) {
+    const nm = (n.name || '').toLowerCase();
+    if (nm.includes('wheel') || nm.includes('steer')) return true;
+    n = n.parent;
+  }
+  return false;
+}
+
+/** True if the mesh is a FRONT wheel (name says front, or fl/fr). */
+function isFrontWheelMesh(mesh) {
+  let n = mesh;
+  while (n) {
+    const nm = (n.name || '').toLowerCase();
+    if (nm.includes('front') || nm.includes('steer-f') || /[-_]f[lr]$/.test(nm)) return true;
+    n = n.parent;
+  }
+  return false;
+}
+
+/** Build one traffic template from a loaded GLTF scene. Same hierarchy as buildTemplate. */
+function buildTrafficTemplate(scene, cfg) {
+  scene.updateMatrixWorld(true);
+  const meshes = [];
+  scene.traverse((o) => { if (o.isMesh) meshes.push(o); });
+  const wheels = meshes.filter(isWheelMesh);
+  const bodies = meshes.filter((m) => !isWheelMesh(m));
+
+  // Body size in true metres, from the world-space bounds of the body meshes.
+  const bodyBox = new THREE.Box3();
+  for (const m of bodies) bodyBox.expandByObject(m);
+  if (bodyBox.isEmpty()) return null;
+  const bodySize = new THREE.Vector3();
+  bodyBox.getSize(bodySize);
+  const sx = cfg.target.W / bodySize.x;
+  const sy = cfg.target.H / bodyBox.max.y;   // height above ground, not bbox height (bus floor sits at 0.34 m)
+  const sz = cfg.target.L / bodySize.z;
+
+  const root = new THREE.Group();
+  const body = new THREE.Group();
+  body.userData.tag = 'body';
+  body.position.y = PIVOT;
+  root.add(body);
+  const shell = new THREE.Group();
+  shell.position.y = -PIVOT;
+  body.add(shell);
+
+  // Body meshes: bake the world transform into a dequantized clone, then
+  // scale to the target car. The baked geometry is in model space (ground
+  // at y=0), so position 0 + scale is all the mesh needs.
+  for (const m of bodies) {
+    const geo = dequantizeTrafficGeometry(m.geometry.clone());
+    geo.applyMatrix4(m.matrixWorld);
+    geo.computeBoundingSphere();
+    m.geometry = geo;
+    m.castShadow = true;
+    m.receiveShadow = true;
+    m.position.set(0, 0, 0);
+    m.rotation.set(0, 0, 0);
+    m.scale.set(sx, sy, sz);
+    m.matrixAutoUpdate = true;
+    shell.add(m);
+  }
+
+  // Wheels: axle = world position; size = world-space box; the geometry's
+  // own bounds are in its (possibly normalized) local space, so the node
+  // scale from the mesh's local matrix converts between the two.
+  for (const m of wheels) {
+    const axle = new THREE.Vector3();
+    m.getWorldPosition(axle);
+    const wbox = new THREE.Box3().setFromObject(m);
+    const wsize = new THREE.Vector3();
+    wbox.getSize(wsize);
+    const rTrue = Math.max(wsize.y, wsize.z) / 2;
+    const wTrue = wsize.x;
+    const ls = new THREE.Vector3();
+    m.matrix.decompose(new THREE.Vector3(), new THREE.Quaternion(), ls);
+    const rLocal = rTrue / Math.max(Math.abs(ls.y), Math.abs(ls.z), 1e-6);
+    const wLocal = wTrue / Math.max(Math.abs(ls.x), 1e-6);
+    m.geometry.computeBoundingBox();
+    const gb = m.geometry.boundingBox;
+    const c = new THREE.Vector3();
+    gb.getCenter(c);
+    const wsx = WHEEL_W / Math.max(wLocal, 1e-6);
+    const wsy = cfg.wheelR / Math.max(rLocal, 1e-6);
+    const wsz = cfg.wheelR / Math.max(rLocal, 1e-6);
+    const sign = axle.x >= 0 ? 1 : -1;   // side from the measured axle, not the name (Polyfork mirrors Kenney)
+    const pivot = new THREE.Group();
+    pivot.position.set(sign * (cfg.target.W / 2 - WHEEL_W / 2 + 0.02), cfg.wheelR, axle.z * sz);
+    if (isFrontWheelMesh(m)) pivot.userData.tag = 'steer';
+    const spin = new THREE.Group();
+    spin.userData.tag = 'spin';
+    pivot.add(spin);
+    m.castShadow = true;
+    m.receiveShadow = true;
+    m.position.set(-c.x * wsx, -c.y * wsy, -c.z * wsz);
+    m.rotation.set(0, 0, 0);
+    m.scale.set(wsx, wsy, wsz);
+    m.matrixAutoUpdate = true;
+    spin.add(m);
+    root.add(pivot);
+  }
+  return root;
+}
+
+/**
+ * Load all seven traffic GLBs and build their templates. Same idempotent
+ * pattern as preloadGlbCars. A failed file logs a warning and leaves that
+ * shape out of the traffic pool instead of breaking the game.
+ */
+export function preloadTrafficCars() {
+  if (trafficPreloadPromise) return trafficPreloadPromise;
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  trafficPreloadPromise = (async () => {
+    await Promise.all(Object.entries(TRAFFIC_CARS).map(async ([shape, cfg]) => {
+      if (TRAFFIC_TEMPLATES.has(shape)) return;
+      try {
+        const gltf = await loader.loadAsync(`./assets/traffic/${cfg.file}`);
+        const t = buildTrafficTemplate(gltf.scene, cfg);
+        if (t) TRAFFIC_TEMPLATES.set(shape, t);
+        else console.warn(`[glbcars] ${cfg.file}: no body meshes, ${shape} stays out of traffic`);
+      } catch (e) {
+        console.warn(`[glbcars] ${cfg.file} failed to load, ${shape} stays out of traffic:`, e);
+      }
+    }));
+    return TRAFFIC_TEMPLATES;
+  })();
+  return trafficPreloadPromise;
+}
+
+/** True once a traffic shape's template is loaded and ready to clone. */
+export const trafficReady = (shape) => TRAFFIC_TEMPLATES.has(shape);
+
+/**
+ * Clone a loaded traffic vehicle, same userData contract as buildGlbCarMesh().
+ * `color` is ignored: traffic keeps its baked livery. Returns null if not
+ * loaded (the caller picks a procedural shape instead).
+ */
+export function buildTrafficCarMesh(shape) {
+  const template = TRAFFIC_TEMPLATES.get(shape);
+  if (!template) return null;
+  const g = template.clone(true);
+  const wheels = [], frontWheels = [];
+  let body = null;
+  g.traverse((o) => {
+    const tag = o.userData.tag;
+    if (tag === 'body') body = o;
+    else if (tag === 'spin') wheels.push(o);
+    if (tag === 'steer') frontWheels.push(o);
+  });
   g.userData = { wheels, frontWheels, body, brakeLights: [] };
   return g;
 }
