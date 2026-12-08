@@ -35,10 +35,20 @@
 // so a plain material.color multiply cannot repaint them: several baked
 // bodies are near-black (the vintage car is black), and multiplying black by
 // any colour stays black — that is why tapping a paint swatch visibly did
-// nothing. Instead applyGlbPaint() below re-tints the body in the shader
-// (a luminance repaint: the texture's shading stays, the hue becomes the
-// chosen paint), so every swatch visibly changes the car. No liveries or
-// brake lights on GLB cars, unlike the procedural cars.
+// nothing. Instead applyGlbPaint() below re-tints the car in the shader.
+//
+// Part separation (paint v2): a plain luminance repaint tinted EVERYTHING —
+// windows, tyres, lights and rims all turned the paint colour. The texture
+// alone cannot tell the parts apart (the Mint wheels even sample body-colour
+// texels), so each template mesh is classified once at preload, per vertex,
+// into a part attribute `aPart` (0 paint, 1 keep original, 2 white, 3 tyre,
+// 4 glass), using the vertex's own texel colour, position and normal, plus
+// the car's measured body hue and (Mint) wheel-axle positions. The shader
+// then paints only part 0, forces part 2 white (lights, rims), lifts part 4
+// to blue-grey glass, and leaves parts 1/3 alone (trim, stripes, tyres).
+// Body hue, axles and the classification are all measured from the loaded
+// GLB itself (see classifyGlbParts), so no per-car hand tuning is needed.
+// No liveries or brake lights on GLB cars, unlike the procedural cars.
 //
 // Hierarchy built here mirrors carkit.js, so car.js works unchanged:
 //   root
@@ -122,6 +132,10 @@ function buildTemplate(scene, cfg, isStatic = false) {
       node.position.set(0, cfg.target.H / 2, 0);
       node.rotation.set(0, 0, 0);
       node.scale.set(sx, sy, sz);
+      // Part-separate the single mesh once (body/wheels/lights/glass are all
+      // one mesh here): the attribute lives on the shared template geometry,
+      // so every clone of this car inherits it.
+      classifyGlbParts(node.geometry, node.material, 'mint');
       shell.add(node);
     }
     return root;
@@ -134,6 +148,8 @@ function buildTemplate(scene, cfg, isStatic = false) {
     node.castShadow = true;
     node.receiveShadow = true;
     const name = (node.name || '').toLowerCase();
+    // Part-separate once, on the shared template geometry (see above).
+    classifyGlbParts(node.geometry, node.material, name.startsWith('wheel-') ? 'wheel' : 'body');
     if (name.startsWith('wheel-')) {
       const front = name.includes('front');
       const sign = name.includes('left') ? 1 : -1; // left wheels sit at +x in these files
@@ -193,17 +209,288 @@ export function preloadGlbCars() {
 /** True once a shape's GLB template is loaded and ready to clone. */
 export const glbReady = (shape) => TEMPLATES.has(shape);
 
+// ---------------------------------------------------------------------------
+// Part classification (paint v2). Runs once per template mesh at preload and
+// writes a per-vertex `aPart` attribute (same pattern as the procedural cars'
+// `aRole` in carmodels.js): 0 = body paint, 1 = keep original texel, 2 = white
+// (lights, rims), 3 = tyre (keep original dark rubber), 4 = glass.
+// A vertex is classified from its own texel colour (sRGB), its geometry-space
+// position/normal, the mesh's measured body hue, and (Mint single-mesh cars)
+// the wheel-axle cylinders. Measured from the GLBs on 8 Dec 2026:
+//   Kenney palette: windows near-white, front indicator yellow, trim dark
+//     grey, body saturated, wheels tyre dark-grey strip + light rim strip.
+//   Mint atlas: windows light blue (vintage/kaze) or dark grey (muscle,
+//     fiamma, mamba), headlights tiny near-white spots at the front, rims
+//     sample body-colour texels (so colour alone cannot find them — the
+//     axle-distance rule does), tyres near-black, stripes/trim dark.
+// ---------------------------------------------------------------------------
+
+/** sRGB texel helpers (0-255 inputs). */
+function srgbLum(r, g, b) { return 0.299 * r + 0.587 * g + 0.114 * b; }
+function srgbSat(r, g, b) { const mx = Math.max(r, g, b); return mx > 0 ? (mx - Math.min(r, g, b)) / mx : 0; }
+function srgbHue(r, g, b) {
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+  if (mx === mn) return -1;   // achromatic: no hue
+  const d = mx - mn;
+  let h;
+  if (mx === r) h = ((g - b) / d) % 6;
+  else if (mx === g) h = (b - r) / d + 2;
+  else h = (r - g) / d + 4;
+  h *= 60;
+  return h < 0 ? h + 360 : h;
+}
+function hueDiff(a, b) {
+  if (a < 0 || b < 0) return 180;
+  const d = Math.abs(a - b) % 360;
+  return d > 180 ? 360 - d : d;
+}
+
+/** Texel pixels of a material's base-colour map, read once and cached. */
+const TEXEL_CACHE = new WeakMap();
+function getTexelData(mat) {
+  if (!mat || !mat.map || !mat.map.image) return null;
+  if (TEXEL_CACHE.has(mat)) return TEXEL_CACHE.get(mat);
+  const img = mat.map.image;
+  const w = img.width || img.videoWidth, h = img.height || img.videoHeight;
+  if (!w || !h) return null;
+  try {
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    const cx = cv.getContext('2d', { willReadFrequently: true });
+    cx.drawImage(img, 0, 0);
+    const data = cx.getImageData(0, 0, w, h).data;
+    const out = { data, w, h };
+    TEXEL_CACHE.set(mat, out);
+    return out;
+  } catch (e) {
+    console.warn('[glbcars] could not read texture pixels for part classification:', e);
+    return null;
+  }
+}
+function texelAt(td, u, v) {
+  // glTF UVs have v=0 at the top of the image (GLTFLoader keeps flipY=false).
+  const x = Math.min(td.w - 1, Math.max(0, Math.floor(u * td.w)));
+  const y = Math.min(td.h - 1, Math.max(0, Math.floor(v * td.h)));
+  const i = (y * td.w + x) * 4;
+  return [td.data[i], td.data[i + 1], td.data[i + 2]];
+}
+
 /**
- * Re-tint one body material to a paint colour, in the shader. The baked
- * texture is kept (so panel gaps, shading and details survive) but its hue
- * becomes the paint: each texel is repainted as the paint colour scaled by
- * the texel's luminance, with a floor so near-black texels still read as the
- * paint instead of staying black. Near-white, low-saturation texels
- * (headlights, plates) are left alone. The material is cloned per car, so
- * one car's paint never leaks into another car sharing the template; the
- * clone is tagged `glb-paint` so disposeCarMesh() frees it (the template's
- * own material is never touched). Only body meshes get this: Kenney wheels
- * are separate meshes and are left alone.
+ * Measure one mesh: geometry bounds, dominant saturated body hue (area
+ * weighted, from triangle-centroid texels; null when the body is achromatic,
+ * e.g. the black vintage car), and — for single-mesh Mint cars — the four
+ * wheel-axle cylinders (centre + tyre radius in the y/z plane, per corner).
+ */
+function measureMesh(geometry, td, isMint) {
+  const pos = geometry.attributes.position;
+  const uv = geometry.attributes.TEXCOORD_0 || geometry.attributes.uv;
+  const idx = geometry.index;
+  const n = idx ? idx.count : pos.count;
+  let hx = 0, hy = 0, hz = 0;
+  for (let i = 0; i < pos.count; i++) {
+    hx = Math.max(hx, Math.abs(pos.getX(i)));
+    hy = Math.max(hy, Math.abs(pos.getY(i)));
+    hz = Math.max(hz, Math.abs(pos.getZ(i)));
+  }
+  const hueBins = new Float32Array(24);   // 15-degree bins
+  let satArea = 0, totalArea = 0;
+  const quad = { '1,1': [], '1,-1': [], '-1,1': [], '-1,-1': [] };
+  const tri = (a, b, c) => {
+    const ax = pos.getX(a), ay = pos.getY(a), az = pos.getZ(a);
+    const bx = pos.getX(b), by = pos.getY(b), bz = pos.getZ(b);
+    const cx = pos.getX(c), cy = pos.getY(c), cz = pos.getZ(c);
+    const ux = bx - ax, uy = by - ay, uz = bz - az;
+    const vx = cx - ax, vy = cy - ay, vz = cz - az;
+    const crx = uy * vz - uz * vy, cry = uz * vx - ux * vz, crz = ux * vy - uy * vx;
+    return 0.5 * Math.hypot(crx, cry, crz);
+  };
+  for (let t = 0; t + 2 < n; t += 3) {
+    const a = idx ? idx.getX(t) : t, b = idx ? idx.getX(t + 1) : t + 1, c = idx ? idx.getX(t + 2) : t + 2;
+    const area = tri(a, b, c);
+    if (area <= 0) continue;
+    totalArea += area;
+    if (td && uv) {
+      const mu = (uv.getX(a) + uv.getX(b) + uv.getX(c)) / 3;
+      const mv = (uv.getY(a) + uv.getY(b) + uv.getY(c)) / 3;
+      const [r, g, bl] = texelAt(td, mu, mv);
+      const sat = srgbSat(r, g, bl);
+      if (sat > 0.3 && srgbLum(r, g, bl) > 20) {
+        const h = srgbHue(r, g, bl);
+        if (h >= 0) { hueBins[Math.floor(h / 15) % 24] += area; satArea += area; }
+      }
+    }
+    if (isMint) {
+      const cy = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3;
+      const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
+      const cx = (pos.getX(a) + pos.getX(b) + pos.getX(c)) / 3;
+      if (cy < 0.1 * hy && Math.abs(cx) > 0.5 * hx && Math.abs(cz) > 0.45 * hz) {
+        quad[`${Math.sign(cx)},${Math.sign(cz)}`].push([cy, cz]);
+      }
+    }
+  }
+  let bodyHue = null;
+  if (satArea > 0.05 * totalArea) {
+    let best = 0;
+    for (let i = 1; i < 24; i++) if (hueBins[i] > hueBins[best]) best = i;
+    bodyHue = best * 15 + 7.5;
+  }
+  const axles = [];
+  if (isMint) {
+    // Robust axle fit: the corner cluster mixes wheel vertices with fender
+    // arch vertices (the arch wraps the tyre at ~1.05-1.2x the tyre radius),
+    // so a mean centre + max radius overestimates the tyre and the wheel
+    // cylinder swallows the fenders (they then keep their baked colour
+    // instead of the paint). Median centre + percentile radius, refiltered
+    // twice, converges on the tyre itself: the tread ring is the densest
+    // distance in the cluster, the fender is a thin outlier shell.
+    const med = (arr) => { const s = [...arr].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
+    for (const key of Object.keys(quad)) {
+      let pts = quad[key];
+      if (pts.length < 3) continue;
+      let ay = med(pts.map((p) => p[0])), az = med(pts.map((p) => p[1]));
+      let R = 0;
+      for (let iter = 0; iter < 2; iter++) {
+        const ds = pts.map(([y, z]) => Math.hypot(y - ay, z - az)).sort((a, b) => a - b);
+        R = ds[Math.floor(0.85 * (ds.length - 1))];
+        if (R <= 0.02) break;
+        const kept = pts.filter(([y, z]) => Math.hypot(y - ay, z - az) < 1.1 * R);
+        if (kept.length < 3) break;
+        pts = kept;
+        ay = med(pts.map((p) => p[0])); az = med(pts.map((p) => p[1]));
+      }
+      const ds = pts.map(([y, z]) => Math.hypot(y - ay, z - az)).sort((a, b) => a - b);
+      R = ds[Math.floor(0.9 * (ds.length - 1))];
+      if (R > 0.02) axles.push({ ay, az, R });
+    }
+  }
+  return { hx, hy, hz, bodyHue, bodyIsDark: bodyHue === null, axles };
+}
+
+/** Classify one vertex of a body mesh (Kenney body/spoiler, or a Mint single mesh). */
+function classifyBodyVertex(r, g, b, x, y, z, nx, ny, nz, m) {
+  const lum = srgbLum(r, g, b);
+  const sat = srgbSat(r, g, b);
+  const hue = srgbHue(r, g, b);
+  // 1. Mint wheel cylinders: rim disc near the axle, tyre outside it. The
+  //    rim face samples body-colour texels, so distance — not colour — splits
+  //    them. In the tyre band a vertex is tyre only if it is near-black
+  //    achromatic AND shaped like a wheel: the sidewall faces sideways
+  //    (|nx| large) in the lower half, or the tread sits on the outer ring
+  //    (d > 0.85R). The fender arch wraps the top of the wheel (y above the
+  //    axle, d < 0.85R) and the bumper sits in front of it, both with the
+  //    same dark texels as the tyre — without the shape test they stay baked
+  //    black instead of taking the paint. In the upper arc the arch covers
+  //    the sidewall from outside, so even side-facing surfaces there are the
+  //    arch, not the visible tyre; they fall through to the paint rules.
+  if (m.axles.length) {
+    for (const a of m.axles) {
+      const d = Math.hypot(y - a.ay, z - a.az);
+      // Cylinder fits the tyre tightly (0.98R): the fender arch clears the
+      // tyre at ~1.05R+, so it falls through to the body rules and is painted.
+      if (d < 0.98 * a.R && Math.abs(x) > 0.45 * m.hx) {
+        if (d < 0.6 * a.R) return 2;   // rim disc -> white
+        const upperArch = y > a.ay + 0.3 * a.R && d < 0.85 * a.R;
+        // Alloy rim face (spokes): medium-grey, flat, faces sideways. The
+        // low-profile supercar wheels' spokes reach past 0.6R, and their
+        // grey texels would otherwise read as tyre and stay dark — the
+        // fiamma's rims rendered dark until this rule. White, like the disc.
+        if (lum >= 60 && lum <= 170 && sat < 0.25 && Math.abs(nx) > 0.7) return 2;
+        if (lum < 90 && sat < 0.25 && !upperArch && (Math.abs(nx) > 0.6 || d > 0.85 * a.R)) return 3;
+        break;                          // arch/bumper texels -> paint rules
+      }
+    }
+  }
+  // 2. Near-white: headlights (front face) and plates -> white. Restricted
+  //    to the front face: white BODY panels (the groupb's white fender
+  //    flares and white rear panel) are near-white too, and making them
+  //    white left a big white blob around the front wheel. They fall through
+  //    to rule 7, which paints them. Kenney windows are near-white on the
+  //    sides: they fall through to rule 8 and keep their white texel, so
+  //    they still render white.
+  if (lum > 190 && sat < 0.2 && (z > 0.7 * m.hz || lum > 245)) return 2;
+  // 3. Bright warm-yellow front indicators -> white. Restricted to the front
+  //    face and to hues away from the body colour: on the yellow kaze the
+  //    light-yellow body texels matched this rule and turned half the car
+  //    white (49%). Its indicators share the body hue, so they are painted
+  //    with the body instead — a tiny area, not half the car.
+  if (lum > 170 && hue >= 38 && hue <= 58 && sat > 0.5
+      && z > 0.75 * m.hz && hueDiff(hue, m.bodyHue) > 25) return 2;
+  // 4. Red/orange lamp texels at the extreme front/rear faces, on cars whose
+  //    body is not red — taillights on red cars stay red (same texel as body).
+  if (hue >= 0 && hue <= 38 && sat > 0.45 && lum >= 60 && lum <= 200
+      && Math.abs(z) > 0.8 * m.hz && hueDiff(hue, m.bodyHue) > 40) return 2;
+  // 5. Light-blue glass (vintage/kaze windows). Excluded when the texel is
+  //    the body hue itself (blue cars: groupb, race-future).
+  if (b - r > 35 && lum > 100 && (m.bodyIsDark || hueDiff(hue, m.bodyHue) > 40)) return 4;
+  // 6. Dark glass in the cabin (Mint cars with dark-tinted windows). Skipped
+  //    for dark-bodied cars, whose dark cabin texels are body panels, and
+  //    for Kenney cars, whose windows are near-white (rule 2). The roof
+  //    (up-facing) is never glass.
+  if (m.isMint && !m.bodyIsDark && lum < 95 && sat < 0.18
+      && y > 0.15 * m.hy && Math.abs(x) < 0.85 * m.hx && Math.abs(z) < 0.75 * m.hz && ny < 0.75) return 4;
+  // 7. Body paint: texels in the body-hue family; or, for achromatic bodies
+  //    (black vintage), any dark texel outside the wheel cylinders. No
+  //    saturation test here: the black paint's shading in the AI texture is
+  //    dark blue-teal (sat up to 1.0), and requiring achromatic left 17% of
+  //    the car — fenders, rocker, grille — unpainted black. Real glass is
+  //    already excluded above (rule 5, light blue) and the wheels (rule 1).
+  //    Mint cars only: near-white texels away from the front face are white
+  //    body panels (groupb flares/rear panel), not lights — paint them.
+  //    Kenney cars are excluded: their near-white side texels are windows.
+  if (!m.bodyIsDark) {
+    if (sat > 0.2 && hueDiff(hue, m.bodyHue) < 40) return 0;
+    if (m.isMint && lum > 190 && sat < 0.2 && z <= 0.7 * m.hz) return 0;
+  } else if (lum < 115) {
+    return 0;
+  }
+  // 8. Everything else (trim, stripes, grey lower panels, plates) stays as baked.
+  return 1;
+}
+
+/** Classify one vertex of a Kenney wheel mesh: light strip = rim, dark = tyre. */
+function classifyWheelVertex(r, g, b) {
+  return srgbLum(r, g, b) > 120 ? 2 : 3;
+}
+
+/**
+ * Write the `aPart` attribute on one template-mesh geometry. `kind` is
+ * 'wheel' (Kenney wheel mesh), 'body' (Kenney body/spoiler) or 'mint'
+ * (Mint single mesh). A missing map/UVs leaves the geometry unclassified
+ * (the shader then treats every vertex as paint, the old behaviour).
+ */
+function classifyGlbParts(geometry, mat, kind) {
+  const td = getTexelData(mat);
+  const pos = geometry.attributes.position;
+  const nor = geometry.attributes.normal;
+  const uv = geometry.attributes.TEXCOORD_0 || geometry.attributes.uv;
+  if (!td || !pos || !uv) return;
+  const isMint = kind === 'mint';
+  const m = measureMesh(geometry, td, isMint);
+  m.isMint = isMint;
+  const parts = new Float32Array(pos.count);
+  for (let i = 0; i < pos.count; i++) {
+    const [r, g, b] = texelAt(td, uv.getX(i), uv.getY(i));
+    if (kind === 'wheel') {
+      parts[i] = classifyWheelVertex(r, g, b);
+    } else {
+      parts[i] = classifyBodyVertex(r, g, b,
+        pos.getX(i), pos.getY(i), pos.getZ(i),
+        nor ? nor.getX(i) : 0, nor ? nor.getY(i) : 0, nor ? nor.getZ(i) : 0, m);
+    }
+  }
+  geometry.setAttribute('aPart', new THREE.BufferAttribute(parts, 1));
+}
+
+/**
+ * Re-tint one GLB material to a paint colour, in the shader — but only the
+ * body panels (part 0). The per-vertex `aPart` attribute (see
+ * classifyGlbParts) keeps the rest honest: lights and rims (part 2) go
+ * white, glass (part 4) is lifted to blue-grey, trim/stripes/tyres (parts
+ * 1/3) keep their baked texel. The material is cloned per car, so one car's
+ * paint never leaks into another car sharing the template; the clone is
+ * tagged `glb-paint` so disposeCarMesh() frees it (the template's own
+ * material is never touched). Wheels get the same material: their parts are
+ * only 2/3, so the paint uniform never touches them.
  */
 function paintMaterial(mat, color) {
   const m = mat.clone();
@@ -211,27 +498,41 @@ function paintMaterial(mat, color) {
   const paint = new THREE.Color(color);   // sRGB hex -> linear working space, matching the decoded map texel
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uPaint = { value: paint };
+    sh.vertexShader = 'attribute float aPart;\nvarying float vPart;\n' + sh.vertexShader
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vPart = aPart;');
+    // NOTE: uPaint/vPart are declared exactly once, after <common> — declaring
+    // them twice (e.g. also as a prefix) fails shader compilation and the car
+    // renders invisible (only its shadow shows).
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uPaint;')
+      .replace('#include <common>', '#include <common>\nuniform vec3 uPaint;\nvarying float vPart;')
       .replace('#include <map_fragment>', `#include <map_fragment>
       {
         vec3 tex = diffuseColor.rgb;
-        float lum = dot(tex, vec3(0.299, 0.587, 0.114));
-        vec3 repainted = uPaint * (0.45 + 0.55 * smoothstep(0.0, 0.55, lum));
-        float sat = max(tex.r, max(tex.g, tex.b)) - min(tex.r, min(tex.g, tex.b));
-        float keepWhite = smoothstep(0.75, 0.95, lum) * (1.0 - smoothstep(0.0, 0.25, sat));
-        diffuseColor.rgb = mix(repainted, tex, keepWhite);
+        if (vPart < 0.5) {
+          // Body panels: paint colour scaled by the texel's luminance, with a
+          // floor so near-black texels still read as the paint.
+          float lum = dot(tex, vec3(0.299, 0.587, 0.114));
+          diffuseColor.rgb = uPaint * (0.45 + 0.55 * smoothstep(0.0, 0.55, lum));
+        } else if (vPart > 1.5 && vPart < 2.5) {
+          // Lights and rims: white in every paint colour.
+          diffuseColor.rgb = vec3(0.96);
+        } else if (vPart > 3.5) {
+          // Glass: lift the texel towards blue-grey so windows read as glass
+          // instead of solid black, in every paint colour.
+          diffuseColor.rgb = tex * 0.35 + vec3(0.30, 0.42, 0.52) * 0.65;
+        }
+        // Parts 1 (trim/stripes/plates) and 3 (tyres) keep the baked texel.
       }`);
   };
-  m.customProgramCacheKey = () => 'glb-paint';
+  m.customProgramCacheKey = () => 'glb-paint-v2';
   return m;
 }
 
-/** Paint every body mesh of a cloned GLB car (the meshes under the 'body' group). */
-function applyGlbPaint(root, body, color) {
-  if (!body || color === undefined || color === null) return;
+/** Paint every mesh of a cloned GLB car (body + wheels) to `color`. */
+function applyGlbPaint(root, color) {
+  if (!root || color === undefined || color === null) return;
   const painted = new Map();   // template material -> painted clone (shared parts stay shared)
-  body.traverse((o) => {
+  root.traverse((o) => {
     if (!o.isMesh) return;
     const src = o.material;
     if (!src) return;
@@ -259,7 +560,7 @@ export function buildGlbCarMesh(shape, color) {
     else if (tag === 'spin') wheels.push(o);
     if (tag === 'steer') frontWheels.push(o);
   });
-  applyGlbPaint(g, body, color);
+  applyGlbPaint(g, color);
   g.userData = { wheels, frontWheels, body, brakeLights: [] };
   return g;
 }
