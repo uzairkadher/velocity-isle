@@ -32,8 +32,13 @@
 // growing cartoon wheels. The Mint models are ~1.9 m long, centred on the
 // origin, and are scaled the same way, then lifted by half their target
 // height so they sit on the ground. Paint is baked into each GLB's texture,
-// so the `color` argument is ignored for all twelve GLB cars: no 12-colour
-// repaint, livery or brake lights, unlike the procedural cars.
+// so a plain material.color multiply cannot repaint them: several baked
+// bodies are near-black (the vintage car is black), and multiplying black by
+// any colour stays black — that is why tapping a paint swatch visibly did
+// nothing. Instead applyGlbPaint() below re-tints the body in the shader
+// (a luminance repaint: the texture's shading stays, the hue becomes the
+// chosen paint), so every swatch visibly changes the car. No liveries or
+// brake lights on GLB cars, unlike the procedural cars.
 //
 // Hierarchy built here mirrors carkit.js, so car.js works unchanged:
 //   root
@@ -189,12 +194,60 @@ export function preloadGlbCars() {
 export const glbReady = (shape) => TEMPLATES.has(shape);
 
 /**
+ * Re-tint one body material to a paint colour, in the shader. The baked
+ * texture is kept (so panel gaps, shading and details survive) but its hue
+ * becomes the paint: each texel is repainted as the paint colour scaled by
+ * the texel's luminance, with a floor so near-black texels still read as the
+ * paint instead of staying black. Near-white, low-saturation texels
+ * (headlights, plates) are left alone. The material is cloned per car, so
+ * one car's paint never leaks into another car sharing the template; the
+ * clone is tagged `glb-paint` so disposeCarMesh() frees it (the template's
+ * own material is never touched). Only body meshes get this: Kenney wheels
+ * are separate meshes and are left alone.
+ */
+function paintMaterial(mat, color) {
+  const m = mat.clone();
+  m.userData.role = 'glb-paint';
+  const paint = new THREE.Color(color);   // sRGB hex -> linear working space, matching the decoded map texel
+  m.onBeforeCompile = (sh) => {
+    sh.uniforms.uPaint = { value: paint };
+    sh.fragmentShader = sh.fragmentShader
+      .replace('#include <common>', '#include <common>\nuniform vec3 uPaint;')
+      .replace('#include <map_fragment>', `#include <map_fragment>
+      {
+        vec3 tex = diffuseColor.rgb;
+        float lum = dot(tex, vec3(0.299, 0.587, 0.114));
+        vec3 repainted = uPaint * (0.45 + 0.55 * smoothstep(0.0, 0.55, lum));
+        float sat = max(tex.r, max(tex.g, tex.b)) - min(tex.r, min(tex.g, tex.b));
+        float keepWhite = smoothstep(0.75, 0.95, lum) * (1.0 - smoothstep(0.0, 0.25, sat));
+        diffuseColor.rgb = mix(repainted, tex, keepWhite);
+      }`);
+  };
+  m.customProgramCacheKey = () => 'glb-paint';
+  return m;
+}
+
+/** Paint every body mesh of a cloned GLB car (the meshes under the 'body' group). */
+function applyGlbPaint(root, body, color) {
+  if (!body || color === undefined || color === null) return;
+  const painted = new Map();   // template material -> painted clone (shared parts stay shared)
+  body.traverse((o) => {
+    if (!o.isMesh) return;
+    const src = o.material;
+    if (!src) return;
+    if (!painted.has(src)) painted.set(src, paintMaterial(src, color));
+    o.material = painted.get(src);
+  });
+}
+
+/**
  * Clone a loaded GLB car, with the same userData contract as buildCarMesh():
  * { wheels, frontWheels, body, brakeLights: [] }. Returns null if not loaded
- * (the caller falls back to the procedural car). Paint is baked in, so `color`
- * is ignored. Clones share geometry/materials with the template.
+ * (the caller falls back to the procedural car). `color` is the paint
+ * (0xRRGGBB): the body is re-tinted to it, see paintMaterial(). Clones share
+ * geometry with the template; body materials are cloned per car for paint.
  */
-export function buildGlbCarMesh(shape) {
+export function buildGlbCarMesh(shape, color) {
   const template = TEMPLATES.get(shape);
   if (!template) return null;
   const g = template.clone(true);
@@ -206,6 +259,7 @@ export function buildGlbCarMesh(shape) {
     else if (tag === 'spin') wheels.push(o);
     if (tag === 'steer') frontWheels.push(o);
   });
+  applyGlbPaint(g, body, color);
   g.userData = { wheels, frontWheels, body, brakeLights: [] };
   return g;
 }

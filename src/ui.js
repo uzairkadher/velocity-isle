@@ -56,14 +56,12 @@ export class UI {
     if (!about) return;
     about.classList.add('hidden');
     const panel = about.querySelector('.about-panel');
+    // One way back, at the top: the bottom "Back to the menu" button did the
+    // same thing and only pushed the panel taller on phones.
     const back = document.createElement('button');
     back.type = 'button'; back.className = 'small ghost about-back'; back.textContent = '← Back';
-    const done = document.createElement('div');
-    done.className = 'row end about-done';
-    done.innerHTML = '<button type="button" class="primary">Back to the menu</button>';
     panel.prepend(back);
-    panel.append(done);
-    for (const b of [back, done.firstElementChild]) b.addEventListener('click', () => { this.app.audio.click(); this.closeAbout(); });
+    back.addEventListener('click', () => { this.app.audio.click(); this.closeAbout(); });
     about.addEventListener('click', (e) => { if (e.target === about) this.closeAbout(); });
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.aboutOpen) { e.preventDefault(); this.closeAbout(); } });
   }
@@ -187,9 +185,9 @@ export class UI {
       this.show(`
         <div class="panel">
           <div class="row between"><h2>${title}</h2><button class="small ghost" data-back>← Back</button></div>
-          ${this._trackSection('Real-world circuits', 'Layouts inspired by famous tracks, with their elevation changes', TRACKS.filter(t => t.kind === 'real'), st.trackId)}
-          ${this._trackSection('Original circuits', 'Fictional tracks designed for this game', TRACKS.filter(t => t.kind === 'original'), st.trackId)}
-          ${this._trackSection('Point-to-point stages', 'Long one-way runs: start to finish, no laps', TRACKS.filter(t => t.kind === 'stage'), st.trackId)}
+          <div class="field"><label>Track</label><select data-tracksel>
+            ${[['real', 'Real-world circuits'], ['original', 'Original circuits'], ['stage', 'Point-to-point stages']].map(([kind, label]) => `<optgroup label="${label}">${TRACKS.filter(t => t.kind === kind).map(t => `<option value="${t.id}" ${t.id === st.trackId ? 'selected' : ''}>${t.name}</option>`).join('')}</optgroup>`).join('')}
+          </select><div class="meta" style="margin-top:6px">${tr.desc} · ${'★'.repeat(tr.difficulty)}${'☆'.repeat(4 - tr.difficulty)} · ${tr.theme}${tr.lengthKm ? ' · ' + tr.lengthKm + ' km' : ''}</div></div>
           <div class="grid-2" style="margin-top:16px">
             ${tr.open ? `<div class="field"><label>Stage</label><div>Single run, start to finish · ${tr.lengthKm ? tr.lengthKm + ' km' : 'long'}</div></div>` : `<div class="field"><label>Laps: <b id="lapsv">${st.laps}</b></label><input type="range" min="1" max="10" value="${st.laps}" data-field="laps"></div>`}
             ${mode !== 'timetrial' ? `
@@ -212,7 +210,7 @@ export class UI {
           <div class="row end" style="margin-top:18px"><button class="primary" data-start style="min-width:220px">Start Race</button></div>
         </div>`, { title: MODE_TITLES[mode] });
       this.on('[data-back]', 'click', () => this.mainMenu());
-      this.on('[data-track]', 'click', (e, el) => { st.trackId = el.dataset.track; render(); });
+      this.on('[data-tracksel]', 'change', (e, el) => { st.trackId = el.value; render(); });
       this.on('[data-field]', 'input', (e, el) => { st[el.dataset.field] = parseInt(el.value, 10); const v = document.getElementById(el.dataset.field === 'laps' ? 'lapsv' : 'aiv'); if (v) v.textContent = el.value; });
       this.on('[data-diff]', 'click', (e, el) => { st.difficulty = parseInt(el.dataset.diff, 10); render(); });
       this.on('[data-name]', 'input', (e, el) => { st.players[+el.dataset.name].name = el.value.trim() || `Player ${+el.dataset.name + 1}`; });
@@ -231,15 +229,6 @@ export class UI {
       this.rerender = render;
     };
     render();
-  }
-
-  _trackSection(title, sub, tracks, selectedId) {
-    return `<h3>${title} <span class="meta" style="text-transform:none;letter-spacing:0;font-weight:400">· ${sub}</span></h3>
-      <div class="grid-3">
-        ${tracks.map(t => `<div class="card ${t.id === selectedId ? 'selected' : ''}" data-track="${t.id}" style="cursor:pointer">
-          <h4>${t.name}</h4><div class="meta">${t.desc}</div>
-          <div class="meta" style="margin-top:6px">${'★'.repeat(t.difficulty)}${'☆'.repeat(4 - t.difficulty)} · ${t.theme}${t.lengthKm ? ' · ' + t.lengthKm + ' km' : ''}${t.kind === 'real' ? ' · <span class="badge">real</span>' : t.kind === 'stage' ? ' · <span class="badge done">stage</span>' : ' · <span class="badge" style="opacity:.7">original</span>'}</div></div>`).join('')}
-      </div>`;
   }
 
   _controlChips(current, attr, playerIndex = 0) {
@@ -372,13 +361,13 @@ export class UI {
              <button class="primary gx-buy" data-buy="${car.id}" ${p.money < car.price ? 'disabled' : ''}>Buy · ${money(car.price)}</button>
              ${p.money < car.price ? `<div class="gx-note">You need ${money(car.price - p.money)} more. Win events and championships to earn it.</div>` : ''}`;
       } else if (mode === 'hq') {
-        const trying = paint !== paintOf(p, car.id);
+        const tryingPaint = paint !== paintOf(p, car.id);
         section = `${driving ? '' : `<button class="primary gx-buy" data-select="${car.id}">Drive this one</button>`}
-          <h3>Paint · <span class="gx-pname">${PAINT_NAMES[paint]}</span>${trying ? '<span class="gx-cost">preview</span>' : `<span class="gx-cost">respray ${money(PAINT_COST)}</span>`}</h3>${chips(paint, 'data-paint')}
-          ${trying ? `<div class="gx-respray">
+          <h3>Paint · <span class="gx-pname">${PAINT_NAMES[paint]}</span>${tryingPaint ? '<span class="gx-cost">preview</span>' : `<span class="gx-cost">respray ${money(PAINT_COST)}</span>`}</h3>${chips(paint, 'data-paint')}
+          ${tryingPaint ? `<div class="gx-respray">
               <button class="primary" data-respray ${p.money < PAINT_COST ? 'disabled' : ''}>Respray · ${money(PAINT_COST)}</button>
               <button class="ghost" data-unpaint>Cancel</button></div>
-            <div class="gx-note">${p.money < PAINT_COST ? `You need ${money(PAINT_COST - p.money)} more for a respray.` : `Now ${PAINT_NAMES[paintOf(p, car.id)]}. Pick a colour to try it, then respray to keep it.`}</div>` : ''}
+            ${p.money < PAINT_COST ? `<div class="gx-note">You need ${money(PAINT_COST - p.money)} more for a respray.</div>` : ''}` : ''}
           ${upgrades(car)}`;
       } else {
         section = upgrades(car);
@@ -391,13 +380,16 @@ export class UI {
             return `<button class="gx-car ${c.id === car.id ? 'on' : ''}" data-car="${c.id}"><b>${c.name}</b><span>${sub}</span></button>`;
           }).join('')}</div>
           <button class="small gx-arrow" data-step="1" aria-label="Next car">›</button></div>` : '';
+      // a paint is being tried when the turntable colour differs from the saved
+      // one (Festival HQ only); the sheet grows so Respray/Cancel stay on screen
+      const trying = mode === 'hq' && paint !== paintOf(p, car.id);
       this.show(`
         <div class="gx gx-${mode}">
           <div class="gx-top">
             <div><div class="meta eyebrow">${eyebrow}</div><h2>${opts.name || 'Festival HQ'}</h2></div>
             <div class="gx-wallet"><div class="money">${money(p.money)}</div><div class="meta">your wallet</div></div>
           </div>
-          <div class="gx-side">
+          <div class="gx-side${trying ? ' trying' : ''}">
             <div class="row between gx-head"><h1>${car.name}</h1>${badge}</div>
             <div class="gx-info"><p class="gx-desc">${car.desc}</p>
             ${this._statBars(effectiveStats(car, p.upgrades[car.id] || {}))}</div>
@@ -466,6 +458,10 @@ export class UI {
   // ------------------------------------------------------------ Settings
   settings() {
     const app = this.app, s = app.profile.settings;
+    // A phone has no room for the desktop-only bits: Player 2 controls (split
+    // screen isn't offered on phones) and the gamepad diagnostics go away, and
+    // the fullscreen toggle only shows where fullscreen actually works.
+    const phone = app.input.isTouchDevice && Math.min(screen.width, screen.height) < 500;
     const keyRow = (label, keys) => `<tr><td>${label}</td><td>${keys.map(k => `<kbd>${k}</kbd>`).join(' ')}</td></tr>`;
     this.show(`
       <div class="panel">
@@ -480,8 +476,7 @@ export class UI {
               <div class="chip ${s.sound ? 'active' : ''}" data-sound="1">On</div><div class="chip ${!s.sound ? 'active' : ''}" data-sound="0">Off</div></div></div>
             <div class="field"><label>Volume</label><input type="range" min="0" max="1" step="0.05" value="${s.volume}" data-vol></div>
             <div class="field"><label>Player 1 controls (default)</label>${this._controlChips(s.p1Control || 'wasd', 'data-ctl="p1Control"', 0)}</div>
-            <div class="field"><label>Player 2 controls (default)</label>${this._controlChips(s.p2Control || 'arrows', 'data-ctl="p2Control"', 1)}</div>
-            <button class="small" data-fullscreen>Toggle fullscreen</button>
+            ${phone ? '' : `<div class="field"><label>Player 2 controls (default)</label>${this._controlChips(s.p2Control || 'arrows', 'data-ctl="p2Control"', 1)}</div>`}
           </div>
           <div>
             <div class="kbd-only"><h3>Controls</h3>
@@ -494,11 +489,12 @@ export class UI {
               ${keyRow('Pause', ['Esc', 'Pad: Start'])}
             </table></div>
             <p>Gamepad 1 drives Player 1, gamepad 2 drives Player 2. Keyboard always works too.</p>
-            <h3>Controller test</h3>
-            <div id="pad-diag" class="card" style="font-size:13px"></div>
-            <h3>Save data</h3>
-            <button class="small" data-reset style="border-color:var(--bad);color:var(--bad)">Reset career progress</button>
+            ${phone ? '' : `<h3>Controller test</h3><div id="pad-diag" class="card" style="font-size:13px"></div>`}
           </div>
+        </div>
+        <div class="row end" style="margin-top:14px">
+          <button class="small ghost" data-reset style="border-color:var(--bad);color:var(--bad)">Reset career progress</button>
+          ${app.fullscreenSupported() ? '<button class="small" data-fullscreen>Toggle fullscreen</button>' : ''}
         </div>
       </div>`, { title: 'Settings' });
     this.rerender = () => this.settings();
@@ -545,21 +541,22 @@ export class UI {
       thumbs: 'Hold the left side to turn left, the right side to turn right. Push the lever up to D once and the car drives itself: you only steer. BRAKE drops the lever back to N; keep holding it at a stop to reverse. Pull the lever down to R to back up. DRIFT is the handbrake.',
     }[t.steer];
     const pedalLayout = t.steer !== 'thumbs';
-    return `
+    return `<div class="touch-fields">
       <div class="field"><label>Control layout</label>
         <div class="layout-cards">${layouts.map(([id, name, sub]) => `<button type="button" class="layout-card ${t.steer === id ? 'active' : ''}" data-touch="steer" data-val="${id}">${this._layoutIcon(id)}<b>${name}</b><span>${sub}</span></button>`).join('')}</div>
-        <div class="meta" style="margin-top:8px">${help}</div></div>
-      ${t.steer !== 'thumbs' ? `<div class="field"><label>Steering sensitivity: <b id="tsens">${Math.round(t.sens * 100)}%</b></label><input type="range" min="0.6" max="1.6" step="0.1" value="${t.sens}" data-trange="sens"></div>` : ''}
-      ${pedalLayout ? `<div class="field"><label>Accelerator</label><div class="chips">${chip('autoGas', false, 'Hold GAS')}${chip('autoGas', true, 'Automatic')}</div>
-        ${t.autoGas ? '<div class="meta" style="margin-top:6px">The car accelerates by itself; your right thumb only brakes and drifts.</div>' : ''}</div>` : ''}
-      <div class="field"><label>Control size: <b id="tsize">${Math.round(t.size * 100)}%</b></label><input type="range" min="0.8" max="1.3" step="0.05" value="${t.size}" data-trange="size"></div>
+        <div class="meta layout-help" style="margin-top:8px">${help}</div></div>
       <div class="field"><label>Position</label>
         <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="small" data-tmove>✥ Move controls</button>${t.pos ? '<button type="button" class="small ghost" data-tposreset>Reset positions</button>' : ''}</div>
-        <div class="meta" style="margin-top:6px">${t.steer === 'thumbs' ? 'Drag the gear lever and the brake / drift buttons wherever you like.' : 'Drag the steering and the pedals wherever your thumbs rest, either side of the screen.'}</div></div>
+        <div class="meta hide-narrow" style="margin-top:6px">${t.steer === 'thumbs' ? 'Drag the gear lever and the brake / drift buttons wherever you like.' : 'Drag the steering and the pedals wherever your thumbs rest, either side of the screen.'}</div></div>
+      ${t.steer !== 'thumbs' ? `<div class="field"><label>Steering sensitivity: <b id="tsens">${Math.round(t.sens * 100)}%</b></label><input type="range" min="0.6" max="1.6" step="0.1" value="${t.sens}" data-trange="sens"></div>` : ''}
+      ${pedalLayout ? `<div class="field"><label>Accelerator</label><div class="chips">${chip('autoGas', false, 'Hold GAS')}${chip('autoGas', true, 'Automatic')}</div>
+        ${t.autoGas ? '<div class="meta hide-narrow" style="margin-top:6px">The car accelerates by itself; your right thumb only brakes and drifts.</div>' : ''}</div>` : ''}
+      <div class="field"><label>Control size: <b id="tsize">${Math.round(t.size * 100)}%</b></label><input type="range" min="0.8" max="1.3" step="0.05" value="${t.size}" data-trange="size"></div>
       ${pedalLayout ? `<div class="field"><label>Sides</label><div class="chips">${chip('swap', false, t.steer === 'tilt' ? 'Brake left · pedals right' : 'Steer left · pedals right')}${chip('swap', true, t.steer === 'tilt' ? 'Brake right · pedals left' : 'Steer right · pedals left')}</div></div>` : ''}
       <div class="field"><label>Full screen</label><div class="chips">${chip('fullscreen', true, 'When I start driving')}${chip('fullscreen', false, 'Off')}</div>
         ${this.app.fullscreenSupported() ? '' : '<div class="meta" style="margin-top:6px">iPhone browsers can’t go full screen from a page: tap Share → “Add to Home Screen” and start Velocity Isle from there.</div>'}</div>
-      ${navigator.vibrate ? `<div class="field"><label>Vibration</label><div class="chips">${chip('haptics', true, 'On')}${chip('haptics', false, 'Off')}</div></div>` : ''}`;
+      ${navigator.vibrate ? `<div class="field"><label>Vibration</label><div class="chips">${chip('haptics', true, 'On')}${chip('haptics', false, 'Off')}</div></div>` : ''}
+    </div>`;
   }
 
   _bindTouchFields(rerender) {
@@ -663,7 +660,7 @@ export class UI {
     this.show(`
       <div class="panel">
         <div class="row between"><h2>Velocity Isle</h2><button class="small ghost" data-back>← Back</button></div>
-        <p>Your career is the island. Race drive-up events, take on the four championships at their venues, hunt speed traps, drift zones and bonus boards,
+        <p class="hz-intro">Your career is the island. Race drive-up events, take on the four championships at their venues, hunt speed traps, drift zones and bonus boards,
         and spend what you win on new cars at Velocity Motors in Velocity City and on upgrades at Festival HQ or the tuning shops.</p>
         ${this._walletBar()}
         <div class="grid-2">
@@ -683,7 +680,7 @@ export class UI {
               return `<div class="row between" style="padding:3px 0">${s.name}${tag}</div>`;
             }).join('')}
             <div class="meta" style="margin-top:6px">Level ${lv.level} · ${(hz.xp || 0).toLocaleString()} XP · ${(hz.discovered || []).length} places discovered · ${((hz.stats || {}).distance || 0).toFixed(1)} km driven</div>
-            <div class="field" style="margin-top:10px"><label>Controls</label>${this._controlChips(p.settings.p1Control || 'wasd', 'data-ctl="1"', 0)}</div>
+            <div class="field kbd-only" style="margin-top:10px"><label>Controls</label>${this._controlChips(p.settings.p1Control || 'wasd', 'data-ctl="1"', 0)}</div>
             <div class="meta kbd-only"><kbd>M</kbd> map · <kbd>Enter</kbd> at a marker · <kbd>R</kbd> back to the road · <kbd>Esc</kbd> pause</div>
           </div>
         </div>

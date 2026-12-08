@@ -1188,13 +1188,13 @@ function shadowOnlyMaterial() {
  * stand-in rides on the body, so its shadow rolls and pitches with it; it draws nothing on screen.
  */
 export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = false } = {}) {
-  // Five shapes are real GLB models (see glbcars.js): use the loaded template
+  // Twelve shapes are real GLB models (see glbcars.js): use the loaded template
   // when it is ready, and fall through to the procedural car when it is not
-  // (preload still running, or the file failed to load). GLB paint is baked
-  // in, so `color` is ignored for those five; their meshes already cast
-  // shadows, so no shadow proxy is needed.
+  // (preload still running, or the file failed to load). The GLB body is
+  // re-tinted to `color` in the shader (see applyGlbPaint in glbcars.js);
+  // their meshes already cast shadows, so no shadow proxy is needed.
   if (isGlbShape(shape)) {
-    const glb = buildGlbCarMesh(shape);
+    const glb = buildGlbCarMesh(shape, color);
     if (glb) return glb;
   }
   const g = template(shape, quality).clone(true);
@@ -1238,7 +1238,7 @@ export function buildCarLOD(shape, color, quality = 'high', { liteShadow = false
   // A GLB car is only 5 meshes, so no LOD switching: the procedural lite
   // version would visibly pop in at 45 m. Return the GLB mesh directly.
   if (isGlbShape(shape) && glbReady(shape)) {
-    const glb = buildGlbCarMesh(shape);
+    const glb = buildGlbCarMesh(shape, color);
     glb.traverse((o) => { if (o.isMesh) o.castShadow = liteShadow; });
     return glb;
   }
