@@ -14,8 +14,8 @@ website, so it is hosted directly on GitHub Pages (or any static host).
 **Highlights**
 
 - Open-world free roam: a 6 km island with a city, villages, highways and gravel trails
-- 16 circuits (including Silverstone-, Monza- and Spa-inspired layouts) and 4 point-to-point stages
-- 12 cars, from a 1960s roadster, a 90s Japanese GT and V8 muscle to supercars, a hypercar and an F1 car, with upgrades and paint. All twelve are real GLB models in `assets/models/` (CC0): five Kenney Car Kit (Gravel King, Raiden RZ, Centro GT, Vortex S9, Hornet SS, separate wheels that spin/steer) and seven Mint (the rest, single-mesh, wheels baked in so they do not spin). Their paint is baked into the model, so the colour picker does not recolour them.
+- 16 original circuits with elevation and 4 point-to-point stages
+- 12 cars, from a 1960s roadster, a 90s GT coupe and V8 muscle to supercars, a hypercar and an open-wheel car, with upgrades and paint. All twelve are real GLB models in `assets/models/` (CC0): five Kenney Car Kit (Gravel King, Raiden RZ, Centro GT, Vortex S9, Hornet SS, separate wheels that spin/steer) and seven Mint (the rest, single-mesh, wheels baked in so they do not spin). Their paint is baked into the model, so the colour picker does not recolour them.
 - Split-screen 2-player racing on one keyboard or two gamepads
 - Drifting, crash physics, dynamic AI, championships and a time trial ghost car
 - Plays in the browser on PC and mobile; progress saves locally
@@ -63,18 +63,17 @@ website, so it is hosted directly on GitHub Pages (or any static host).
   Quick Race, Split Screen and Time Trial are the **Arcade: all cars unlocked, no rewards**.
 
 - Sixteen circuits with elevation: eight original themed tracks (club circuit, coast, harbour,
-  desert, canyon, alpine, forest, neon night city) and eight layouts inspired by real-world
-  circuits: Silverstone, Monza, Spa-Francorchamps, Interlagos, Red Bull Ring, Bahrain, Circuit
-  of the Americas and Zandvoort. Real circuits carry hand-authored height profiles (Eau Rouge
-  climbs, the Red Bull Ring hillside, the Senna S plunge); originals get rolling terrain.
+  desert, canyon, alpine, forest, neon night city) and eight grand circuits (meadow, pinewood,
+  misty ridge, lakeside, summit ring, dune night, stateside, dune coast). The grand circuits
+  carry hand-authored height profiles (steep climbs, hillside rings, plunging first sectors);
+  originals get rolling terrain.
 - Four point-to-point stages (6–10 km): a 390 m mountain hillclimb, a coastal highway run, a
   desert dune crossing and a narrow forest rally stage. Single run from start to finish, with
   elevation, varying width, a finish gantry and barriers at both ends.
-- Twelve cars, each modelled on a real car's dimensions and signature details: a Jaguar
-  E-Type-style roadster (the starter), a Supra Mk4-style 90s GT, a '67 Mustang-style fastback, a
-  Camaro SS-style pony car, a GR Yaris Rally1-style gravel car, an Audi quattro S1-style Group B
-  car, a Viper GTS-style V10 coupe, a Huracán-style supercar, an NSX-style mid-engine coupe, an
-  F50-style V12 supercar, a McLaren F1-style central-seat hypercar and a 2022-rules F1 car. Bodies
+- Twelve cars, each an original Velocity Isle design with its own dimensions and signature details: a
+  1960s-style roadster (the starter), a 90s GT coupe, a late-60s style fastback, a modern V8 pony
+  car, a gravel rally car, a 1980s Group B rally car, a V10 coupe, a V10 supercar, a mid-engine V6
+  coupe, a V12 targa, a central-seat V12 hypercar and a ground-effect open-wheel car. Bodies
   are smooth procedural lofts with real wheel-arch openings, surface-hugging lights, glass and
   liveries, and wheels with brake discs and calipers. Race cars carry per-car numbers and livery
   colours. Open `showroom.html` to inspect every car up close.
