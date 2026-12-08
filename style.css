@@ -1,0 +1,727 @@
+:root {
+  /* Velocity Isle design system (Google Stitch): deep navy + electric teal, flat, 1px outlines */
+  --accent: #14b8a6;
+  --accent-hover: #2dd4bf;
+  --on-accent: #042f2e;
+  --accent-2: #f59e0b;
+  --bg: #0b1120;
+  --panel: rgba(22, 34, 59, 0.92);
+  --panel-border: #2c3e5a;
+  --outline: #475e80;
+  --surface-low: #111a2e;
+  --surface-high: #1e2d4d;
+  --text: #ffffff;
+  --muted: #cbd5e1;
+  --good: #22c55e;
+  --bad: #ef4444;
+  --scrim: #040812;
+  font-family: "Instrument Sans", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); }
+canvas#game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+.hidden { display: none !important; }
+
+/* ---------- Loading ---------- */
+#loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--bg); z-index: 50; transition: opacity .4s; }
+#loading .sub { color: var(--muted); margin-top: 12px; letter-spacing: .2em; text-transform: uppercase; font-size: 12px; }
+.logo { font-family: "Lexend", "Instrument Sans", sans-serif; font-size: clamp(42px, 8vw, 96px); font-weight: 800; letter-spacing: -1px; font-style: italic; line-height: 1; margin: 0; }
+.logo span { color: var(--accent); }
+#loading .tagline { margin: 16px 0 0; padding: 0 16px; text-align: center; }
+/* indeterminate progress bar (transform-only, so it keeps moving while the main thread is busy) */
+#loading .bar { position: relative; width: min(220px, 60vw); height: 3px; margin-top: 22px; border-radius: 2px; background: rgba(255,255,255,.08); overflow: hidden; }
+#loading .bar::before { content: ''; position: absolute; inset: 0; width: 40%; background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: loadbar 1.3s ease-in-out infinite; }
+@keyframes loadbar { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+@media (prefers-reduced-motion: reduce) { #loading .bar::before { animation: none; width: 100%; opacity: .45; } }
+
+/* ---------- UI Layer ---------- */
+#ui-layer { position: fixed; inset: 0; z-index: 20; pointer-events: none; }
+.screen { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: auto; overflow: auto; padding: 24px; }
+.screen.transparent { background: transparent; }
+.screen:not(.transparent) { background: radial-gradient(ellipse at 30% 20%, rgba(20,184,166,.14), transparent 50%), radial-gradient(ellipse at 80% 80%, rgba(20,184,166,.08), transparent 50%), rgba(4, 8, 18, .5); }
+.screen.empty { display: none; }
+
+.panel { background: var(--panel); border: 1px solid var(--panel-border); border-radius: 16px; padding: 28px 32px; width: min(920px, 100%); max-height: calc(100vh - 48px); overflow: auto; box-shadow: none; backdrop-filter: blur(10px); }
+.panel.narrow { width: min(560px, 100%); }
+.panel h1 { margin: 0 0 6px; font-family: "Lexend", "Instrument Sans", sans-serif; font-size: 40px; font-style: italic; font-weight: 800; letter-spacing: -.75px; }
+.panel h2 { margin: 0 0 18px; font-family: "Lexend", "Instrument Sans", sans-serif; font-size: 26px; font-weight: 700; letter-spacing: -.25px; }
+.panel h3 { margin: 18px 0 8px; font-size: 15px; text-transform: uppercase; letter-spacing: .15em; color: var(--muted); }
+.panel p { color: var(--muted); line-height: 1.5; }
+.tagline { color: var(--muted); margin-bottom: 24px; letter-spacing: .25em; text-transform: uppercase; font-size: 12px; }
+
+.menu { display: flex; flex-direction: column; gap: 10px; }
+button { font: inherit; color: var(--text); background: var(--surface-low); border: 1px solid var(--outline); border-radius: 12px; padding: 14px 18px; min-height: 48px; font-size: 17px; font-weight: 700; cursor: pointer; text-align: left; transition: transform .1s ease-out, background .1s ease-out, border-color .1s ease-out; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+button:hover:not(:disabled) { background: var(--surface-high); border-color: var(--outline); transform: none; }
+button:active:not(:disabled) { transform: scale(.98); }
+button:disabled { opacity: .45; cursor: not-allowed; }
+button.primary { background: var(--accent); border: 1px solid var(--accent); color: var(--on-accent); text-align: center; justify-content: center; text-transform: uppercase; letter-spacing: .1em; }
+button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); transform: none; }
+button.small { padding: 8px 12px; min-height: 48px; font-size: 13px; border-radius: 8px; }
+button.ghost { background: transparent; }
+button .hint { color: var(--muted); font-weight: 400; font-size: 13px; }
+.row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+.row.between { justify-content: space-between; }
+.row.end { justify-content: flex-end; }
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+@media (max-width: 720px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } .panel { padding: 20px; } .panel h1 { font-size: 30px; } }
+
+.field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
+.field label { font-size: 12px; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); }
+select, input[type=text], input[type=range] { font: inherit; color: var(--text); background: rgba(255,255,255,.06); border: 1px solid var(--panel-border); border-radius: 10px; padding: 10px 12px; font-size: 15px; }
+select option { color: #111; }
+input[type=range] { padding: 0; accent-color: var(--accent); }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip { padding: 8px 12px; border-radius: 999px; border: 1px solid var(--panel-border); background: rgba(255,255,255,.04); font-size: 14px; font-weight: 600; cursor: pointer; }
+.chip.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.chip.disabled { opacity: .4; cursor: not-allowed; }
+.swatch { width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+.swatch.active { border-color: #fff; box-shadow: 0 0 0 2px var(--accent); }
+
+.card { background: var(--surface-low); border: 1px solid var(--panel-border); border-radius: 16px; padding: 16px; }
+.card.selected { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.card h4 { margin: 0 0 6px; font-size: 17px; }
+.card .meta { color: var(--muted); font-size: 13px; }
+.stat-bar { height: 6px; background: rgba(255,255,255,.08); border-radius: 3px; overflow: hidden; margin: 4px 0 8px; }
+.stat-bar i { display: block; height: 100%; background: var(--accent); }
+.stat-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; }
+
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--panel-border); }
+th { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .1em; }
+tr.you td { color: var(--accent-2); font-weight: 700; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+.money { color: var(--good); font-weight: 800; }
+.badge { display: inline-block; padding: 3px 8px; border-radius: 6px; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: .1em; background: rgba(255,255,255,.1); }
+.badge.gold { background: #d4a017; color: #111; }
+.badge.locked { background: rgba(239,68,68,.2); color: var(--bad); }
+.badge.done { background: rgba(34,197,94,.2); color: var(--good); }
+kbd { font-family: "Red Hat Mono", ui-monospace, Menlo, monospace; background: rgba(255,255,255,.1); border: 1px solid rgba(255,255,255,.2); border-bottom-width: 3px; border-radius: 6px; padding: 2px 7px; font-size: 12px; }
+.controls-table td:first-child { color: var(--muted); }
+.notice { background: rgba(245,158,11,.12); border: 1px solid rgba(245,158,11,.4); border-radius: 10px; padding: 10px 14px; font-size: 14px; }
+
+/* ---------- HUD ---------- */
+#hud-layer { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
+.hud { position: absolute; top: 0; bottom: 0; left: 0; width: 100%; }
+.hud.half-left { width: 50%; left: 0; }
+.hud.half-right { width: 50%; left: 50%; }
+.hud.half-top { height: 50%; bottom: auto; }
+.hud.half-bottom { top: 50%; height: 50%; }
+#hud-divider { position: absolute; background: #000; z-index: 11; }
+#hud-divider.vertical { top: 0; bottom: 0; left: calc(50% - 2px); width: 4px; }
+#hud-divider.horizontal { left: 0; right: 0; top: calc(50% - 2px); height: 4px; }
+
+.hud .top-left { position: absolute; top: 16px; left: 16px; display: flex; flex-direction: column; gap: 6px; }
+.hud .top-right { position: absolute; top: 16px; right: 16px; text-align: right; }
+.hud .bottom-right { position: absolute; bottom: 20px; right: 20px; text-align: right; }
+.hud .bottom-left { position: absolute; bottom: 20px; left: 20px; }
+.hud .pos { font-family: "Lexend", "Instrument Sans", sans-serif; font-size: 56px; font-weight: 800; font-style: italic; line-height: 1; text-shadow: 0 4px 16px rgba(0,0,0,.6); }
+.hud .pos .of { font-size: 18px; font-weight: 600; font-style: normal; color: rgba(255,255,255,.7); margin-left: 8px; vertical-align: baseline; }
+.hud .lap { font-size: 18px; font-weight: 700; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+.hud .lap span { color: rgba(255,255,255,.75); font-weight: 400; }
+.hud .time { font-family: "Red Hat Mono", ui-monospace, monospace; font-size: 15px; font-variant-numeric: tabular-nums; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+.hud .time span { color: rgba(255,255,255,.75); }
+.hud .speed { font-family: "Lexend", "Instrument Sans", sans-serif; font-size: 60px; font-weight: 800; font-style: italic; line-height: 1; text-shadow: 0 4px 16px rgba(0,0,0,.6); }
+.hud .speed small { font-size: 16px; font-weight: 600; margin-left: 4px; color: rgba(255,255,255,.85); }
+.hud .gear-bar { height: 8px; width: 200px; background: rgba(0,0,0,.4); border-radius: 4px; overflow: hidden; margin-top: 8px; margin-left: auto; }
+.hud .gear-bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--good), var(--accent-2), var(--bad)); transition: width .05s; }
+.hud .name { font-size: 12px; text-transform: uppercase; letter-spacing: .2em; color: rgba(255,255,255,.8); text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+.hud .msg { position: absolute; left: 50%; top: 72px; transform: translateX(-50%); font-size: 28px; font-weight: 900; font-style: italic; text-shadow: 0 4px 16px rgba(0,0,0,.7); white-space: nowrap; opacity: 0; transition: opacity .3s; text-align: center; }
+.hud .msg.show { opacity: 1; }
+.hud .msg .sub { display: block; font-size: 14px; font-weight: 600; color: var(--accent); font-style: normal; letter-spacing: .1em; }
+.hud .wrong { position: absolute; left: 50%; top: 40%; transform: translateX(-50%); color: var(--bad); font-weight: 900; font-size: 28px; text-shadow: 0 2px 10px #000; }
+.hud .minimap { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); width: 150px; height: 150px; opacity: .85; }
+.hud.half-left .minimap, .hud.half-right .minimap { width: 110px; height: 110px; }
+.hud.half-top .minimap, .hud.half-bottom .minimap { width: 110px; height: 110px; left: 20px; bottom: 16px; transform: none; }
+.hud.half-top .bottom-left, .hud.half-bottom .bottom-left { left: 140px; }
+.hud .standings { position: absolute; top: 16px; right: 16px; font-size: 13px; background: rgba(0,0,0,.35); border-radius: 8px; padding: 6px 10px; font-variant-numeric: tabular-nums; }
+.hud .standings div { display: flex; gap: 8px; }
+.hud .standings div.me { color: var(--accent-2); font-weight: 700; }
+.hud .standings div span:first-child { width: 20px; text-align: right; color: var(--muted); }
+
+#hud-center { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; }
+#hud-center .count { font-family: "Lexend", "Instrument Sans", sans-serif; font-size: clamp(80px, 18vw, 200px); font-weight: 800; font-style: italic; color: var(--accent); text-shadow: 0 0 40px rgba(20,184,166,.6), 0 8px 24px rgba(0,0,0,.6); animation: pop .9s ease-out; }
+#hud-center .count.go { color: var(--good); text-shadow: 0 0 40px rgba(34,197,94,.6); }
+@keyframes pop { 0% { transform: scale(1.6); opacity: 0; } 20% { transform: scale(1); opacity: 1; } 100% { transform: scale(.9); opacity: .9; } }
+
+/* Results */
+.podium { display: flex; gap: 12px; align-items: flex-end; justify-content: center; margin: 12px 0 22px; }
+.podium .step { width: 120px; text-align: center; border-radius: 12px 12px 0 0; padding: 12px 8px; background: rgba(255,255,255,.06); font-weight: 800; }
+.podium .step.p1 { height: 130px; background: linear-gradient(180deg, #d4a017, rgba(212,160,23,.2)); order: 2; }
+.podium .step.p2 { height: 105px; background: linear-gradient(180deg, #b0b7c3, rgba(176,183,195,.2)); order: 1; }
+.podium .step.p3 { height: 85px; background: linear-gradient(180deg, #b5652a, rgba(181,101,42,.2)); order: 3; }
+.podium .step .n { font-size: 30px; }
+.podium .step .who { font-size: 13px; color: #fff; }
+
+.progress { height: 10px; background: rgba(255,255,255,.08); border-radius: 5px; overflow: hidden; }
+.progress i { display: block; height: 100%; background: var(--accent); }
+.toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--panel-border); padding: 12px 18px; border-radius: 12px; z-index: 40; font-weight: 600; animation: fadein .3s; }
+@keyframes fadein { from { opacity: 0; transform: translate(-50%, 10px); } to { opacity: 1; transform: translate(-50%, 0); } }
+.footer-note { color: var(--muted); font-size: 12px; margin-top: 16px; display: flex; flex-direction: column; gap: 6px; }
+.footer-note a { color: var(--accent-2); font-size: 13px; font-weight: 600; text-decoration: none; align-self: flex-start; padding: 4px 0; }
+.footer-note a:hover, .footer-note a:focus-visible { color: #fff; text-decoration: underline; }
+.keys-row { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; line-height: 1.6; }
+.keys-row > span:first-child { width: 58px; text-transform: uppercase; letter-spacing: .1em; font-size: 10px; color: var(--muted); }
+kbd { display: inline-block; line-height: 1.3; margin: 0; }
+.chip .badge { font-size: 9px; padding: 2px 5px; margin-left: 4px; vertical-align: middle; }
+
+/* ---------- Touch controls ----------
+   Landscape phone held in two hands: each thumb pivots from low on the short edge, so controls
+   sit in an arc a few cm in from the edges (not in the corners, not up top). See input.js. */
+#touch-controls { position: fixed; inset: 0; z-index: 15; pointer-events: none; --s: 1; --edge: max(16px, env(safe-area-inset-right, 0px)); --edge-l: max(16px, env(safe-area-inset-left, 0px)); user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; color: #fff; }
+#touch-controls b, #touch-controls small { pointer-events: none; }
+
+/* which parts each layout uses */
+.tc-wheel, .tc-sw, .tc-tiltbrake, .tc-turn, .tc-gear, .tc-mbtns { display: none; }
+.mode-drag .tc-wheel, .mode-wheel .tc-sw, .mode-tilt .tc-tiltbrake { display: flex; }
+.mode-thumbs .tc-steer, .mode-thumbs .tc-pedals { display: none; }
+.mode-thumbs .tc-turn, .mode-thumbs .tc-gear, .mode-thumbs .tc-mbtns { display: flex; }
+
+/* steering zone for the left thumb (right thumb when swapped) */
+.tc-steer { position: absolute; left: 0; bottom: 0; width: 42%; height: 60%; pointer-events: auto; touch-action: none; }
+#touch-controls.swap .tc-steer { left: auto; right: 0; }
+.tc-wheel, .tc-sw, .tc-tiltbrake { position: absolute; transform: translate(-50%, -50%); pointer-events: none; }
+/* slide */
+.tc-wheel { flex-direction: column; align-items: center; gap: 6px; }
+.tc-track { position: relative; width: calc(var(--range) * 2 + 64px * var(--s)); height: calc(64px * var(--s)); border-radius: 999px; background: rgba(0,0,0,.28); border: 2px solid rgba(255,255,255,.28); display: flex; align-items: center; justify-content: space-between; padding: 0 14px; box-sizing: border-box; font-size: calc(16px * var(--s)); color: rgba(255,255,255,.55); backdrop-filter: blur(3px); transition: opacity .2s; }
+.tc-knob { position: absolute; left: 50%; top: 50%; width: calc(58px * var(--s)); height: calc(58px * var(--s)); border-radius: 50%; background: rgba(255,255,255,.3); border: 2px solid rgba(255,255,255,.75); transform: translate(-50%, -50%); box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+.tc-label { font-size: 10px; font-weight: 800; letter-spacing: .2em; text-transform: uppercase; color: rgba(255,255,255,.6); text-shadow: 0 1px 4px rgba(0,0,0,.7); }
+.tc-wheel:not(.active) .tc-track { opacity: .6; }
+.tc-wheel.active .tc-label { visibility: hidden; }
+.tc-wheel.active .tc-knob { background: rgba(255,255,255,.55); }
+/* steering wheel */
+.tc-sw { width: calc(150px * var(--s)); height: calc(150px * var(--s)); }
+.tc-sw svg { width: 100%; height: 100%; transition: transform .25s ease-out; filter: drop-shadow(0 4px 10px rgba(0,0,0,.45)); }
+.tc-sw.active svg { transition: none; }
+.tc-sw .rim { fill: rgba(0,0,0,.18); stroke: rgba(255,255,255,.7); stroke-width: 9; }
+.tc-sw .spokes line { stroke: rgba(255,255,255,.55); stroke-width: 7; stroke-linecap: round; }
+.tc-sw .hub { fill: rgba(30,32,40,.85); stroke: rgba(255,255,255,.6); stroke-width: 2; }
+.tc-sw .mark { fill: var(--accent); }
+.tc-sw.active .rim { stroke: #fff; }
+/* tilt: the left thumb brakes */
+.tc-tiltbrake { width: calc(124px * var(--s)); height: calc(124px * var(--s)); border-radius: 26px; flex-direction: column; align-items: center; justify-content: center; gap: 4px; background: rgba(255,72,72,.22); border: 2px solid rgba(255,90,90,.65); backdrop-filter: blur(4px); }
+.tc-tiltbrake b { font-size: calc(17px * var(--s)); font-weight: 900; letter-spacing: .06em; }
+.tc-tiltbrake small { font-size: 9px; font-weight: 700; text-align: center; color: rgba(255,255,255,.7); padding: 0 8px; }
+.tc-tiltbrake.on { background: rgba(255,72,72,.55); }
+
+/* pedals: one surface for the right thumb. GAS sits where the thumb rests, BRAKE is a slide
+   inward, DRIFT a roll up and inward along the thumb's arc. */
+.tc-pedals { position: absolute; right: var(--edge); bottom: 14px; width: 194px; height: 172px; transform: scale(var(--s)); transform-origin: 100% 100%; pointer-events: auto; touch-action: none; }
+#touch-controls.swap .tc-pedals { right: auto; left: var(--edge-l); transform-origin: 0 100%; }
+.tc-pedal { position: absolute; bottom: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border-radius: 20px; border: 2px solid rgba(255,255,255,.35); background: rgba(0,0,0,.32); backdrop-filter: blur(4px); transition: background .08s, transform .08s; }
+.tc-pedal b { font-size: 17px; font-weight: 900; letter-spacing: .06em; }
+.tc-pedal.gas { right: 0; width: 96px; height: 150px; background: rgba(34,197,94,.24); border-color: rgba(34,197,94,.75); }
+.tc-pedal.brake { right: 106px; width: 88px; height: 104px; background: rgba(239,68,68,.2); border-color: rgba(239,68,68,.7); }
+.tc-pedal.drift { right: 106px; bottom: 114px; height: 58px; width: 88px; border-radius: 16px; background: rgba(245,158,11,.24); border-color: rgba(245,158,11,.75); }
+.tc-pedal.drift b { font-size: 14px; }
+#touch-controls.swap .tc-pedal.gas { right: auto; left: 0; }
+#touch-controls.swap .tc-pedal.brake, #touch-controls.swap .tc-pedal.drift { right: auto; left: 106px; }
+.tc-pedal.gas.on { background: rgba(34,197,94,.6); transform: scale(.97); }
+.tc-pedal.brake.on { background: rgba(239,68,68,.6); transform: scale(.97); }
+.tc-pedal.drift.on { background: rgba(245,158,11,.7); transform: scale(.97); }
+/* auto accelerate: no gas pedal, brake moves to where the thumb rests */
+.autogas .tc-pedal.gas { display: none; }
+.autogas .tc-pedal.brake { right: 0; width: 96px; height: 130px; }
+.autogas .tc-pedal.drift { right: 106px; bottom: 0; width: 88px; height: 100px; }
+#touch-controls.swap.autogas .tc-pedal.brake { right: auto; left: 0; }
+#touch-controls.swap.autogas .tc-pedal.drift { right: auto; left: 106px; }
+
+/* two thumbs: left half turns left, right half turns right; gear lever and brake in the
+   middle, either side of the car so it stays in view */
+.tc-turn { position: absolute; bottom: 0; width: calc(50% - 140px); height: 66%; pointer-events: auto; touch-action: none; }
+.tc-turn.left { left: 0; }
+.tc-turn.right { right: 0; }
+.tc-pad { position: absolute; bottom: calc(20px * var(--s)); width: calc(104px * var(--s)); height: calc(104px * var(--s)); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: calc(38px * var(--s)); background: rgba(0,0,0,.3); border: 2px solid rgba(255,255,255,.4); backdrop-filter: blur(4px); color: rgba(255,255,255,.9); pointer-events: none; transition: background .08s, transform .08s; }
+.tc-turn.left .tc-pad { left: max(var(--edge-l), 7%); }
+.tc-turn.right .tc-pad { right: max(var(--edge), 7%); }
+.tc-turn.on .tc-pad { background: rgba(255,255,255,.4); transform: scale(.95); }
+.tc-gear { position: absolute; bottom: 14px; right: calc(50% + 62px); width: calc(58px * var(--s)); height: calc(150px * var(--s)); flex-direction: column; justify-content: space-around; align-items: center; border-radius: 16px; background: rgba(0,0,0,.4); border: 2px solid rgba(255,255,255,.3); backdrop-filter: blur(4px); pointer-events: auto; touch-action: none; }
+.tc-gear span { font-size: 12px; font-weight: 900; color: rgba(255,255,255,.45); pointer-events: none; }
+.tc-gknob { position: absolute; left: 50%; top: 50%; width: calc(48px * var(--s)); height: calc(44px * var(--s)); transform: translate(-50%, -50%); border-radius: 12px; display: flex; align-items: center; justify-content: center; font-style: normal; font-weight: 900; font-size: calc(20px * var(--s)); background: #3a3f4c; border: 2px solid rgba(255,255,255,.7); box-shadow: 0 4px 12px rgba(0,0,0,.45); pointer-events: none; transition: top .12s ease-out, background .12s; }
+.tc-gear.active .tc-gknob { transition: background .12s; }
+.tc-gear[data-gear="D"] .tc-gknob { background: #16a34a; }
+.tc-gear[data-gear="R"] .tc-gknob { background: #dc2626; }
+.tc-mbtns { position: absolute; bottom: 14px; left: calc(50% + 62px); flex-direction: column; gap: 10px; }
+.tc-mbtns .tc-pedal { position: relative; pointer-events: auto; touch-action: none; right: auto; bottom: auto; width: calc(80px * var(--s)); }
+.tc-mbtns .tc-pedal.brake { height: calc(92px * var(--s)); }
+.tc-mbtns .tc-pedal.drift { height: calc(48px * var(--s)); }
+
+/* reset / pause / full screen: small and out of the thumbs' reach so they are never hit by
+   accident. Races: either side of the minimap at the top. Free roam: in a row with MAP. */
+.tc-sys { position: absolute; top: 8px; left: calc(50% + 66px); display: flex; gap: 8px; pointer-events: auto; }
+.tc-fs { position: absolute; top: 8px; right: calc(50% + 66px); pointer-events: auto; }
+#touch-controls.roam .tc-sys { left: auto; top: 46px; right: calc(var(--edge) + 72px); }
+#touch-controls.roam .tc-fs { top: 46px; right: calc(var(--edge) + 176px); }
+.tc-btn { width: 44px; height: 40px; padding: 0; justify-content: center; border-radius: 10px; font-size: 16px; background: rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.3); touch-action: none; }
+.tc-btn.on { background: rgba(255,255,255,.4); }
+.tc-btn:hover { transform: none; }
+
+/* "Move controls": drag the controls to where you like them */
+#touch-controls.editing { background: rgba(6,8,12,.55); z-index: 42; }
+#touch-controls.editing .tc-sys, #touch-controls.editing .tc-fs { display: none; }
+.tc-edit { position: absolute; inset: 0; pointer-events: auto; touch-action: none; }
+.tc-editbar { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); width: max-content; max-width: calc(100% - 32px); display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 14px; border-radius: 12px; background: var(--panel); border: 1px solid var(--panel-border); font-size: 13px; font-weight: 600; }
+.tc-editbar span { color: var(--text); line-height: 1.25; }
+.tc-editbar button { min-height: 40px; padding: 0 16px; }
+#touch-controls.editing .tc-movable { outline: 2px dashed rgba(20,184,166,.9); outline-offset: 6px; border-radius: 18px; }
+#touch-controls.editing .tc-movable.grabbed { outline-style: solid; outline-color: #fff; }
+#touch-controls.editing .tc-wheel .tc-track { opacity: 1; }
+
+/* HUD while touch controls are up: nothing important under a thumb, the middle of the screen
+   clear for the road. Corners: radar + caption + turn-by-turn top left; level and wallet in one
+   pill top right with the buttons under it; speed bottom centre between the thumbs. */
+body.touch-ui { --hud-l: max(12px, env(safe-area-inset-left, 0px)); --hud-r: max(16px, env(safe-area-inset-right, 0px)); }
+body.touch-ui .hud .bottom-right { right: auto; left: 50%; bottom: 8px; transform: translateX(-50%); text-align: center; }
+body.touch-ui .hud .speed { font-size: 40px; }
+body.touch-ui .hud .speed small { font-size: 13px; }
+body.touch-ui .hud .gear-bar { width: 150px; margin: 6px auto 0; height: 6px; }
+body.touch-ui.tc-thumbs .hud .speed { font-size: 30px; }
+body.touch-ui.tc-thumbs .hud .gear-bar { width: 96px; }
+body.touch-ui .hud .minimap { bottom: auto; top: 6px; width: 110px; height: 110px; }
+body.touch-ui .hud .msg { top: 122px; font-size: 20px; }   /* races: under the track map */
+body.touch-ui .hud .msg .sub { font-size: 11px; }
+body.touch-ui .hud.hz .msg { top: 44px; }                   /* free roam: under the zone pill */
+body.touch-ui .hud .wrong { font-size: 22px; }
+/* races: compact position / lap block, standings cut to the top three and you */
+body.touch-ui .hud .top-left { top: 8px; left: var(--hud-l); gap: 2px; }
+body.touch-ui .hud .pos { font-size: 34px; }
+body.touch-ui .hud .pos .of { font-size: 13px; margin-left: 4px; }
+body.touch-ui .hud .lap { font-size: 13px; }
+body.touch-ui .hud .time { font-size: 11px; }
+body.touch-ui .hud .name { font-size: 9px; }
+body.touch-ui .hud .standings { top: 8px; right: var(--hud-r); font-size: 11px; padding: 4px 8px; }
+body.touch-ui .hud .standings div:nth-child(n+4):not(.me) { display: none; }
+/* free roam */
+body.touch-ui .hz-hint, body.touch-ui .hz-top-left { display: none; }
+body.touch-ui .hz-radarbox { bottom: auto; top: 8px; left: var(--hud-l); }
+body.touch-ui .hz-radar { width: 148px; height: 148px; }
+body.touch-ui .hz-radarcap { display: flex; align-items: baseline; gap: 6px; width: 200px; margin-top: 3px; padding: 0 4px; white-space: nowrap; overflow: hidden; text-shadow: 0 1px 4px rgba(0,0,0,.85); }
+.hz-radarcap b { flex: none; font-size: 12px; font-weight: 900; font-style: italic; }
+.hz-radarcap span { min-width: 0; font-size: 11px; color: rgba(255,255,255,.78); overflow: hidden; text-overflow: ellipsis; }
+body.touch-ui .hz-waypoint { bottom: auto; top: 182px; left: var(--hud-l); min-width: 0; max-width: 230px; padding: 5px 9px; gap: 8px; }
+body.touch-ui .hz-waypoint .turn { font-size: 22px; width: 22px; }
+body.touch-ui .hz-waypoint .instr { font-size: 12px; }
+body.touch-ui .hz-waypoint .info { font-size: 11px; }
+body.touch-ui .hz-top-right { top: 8px; right: var(--hud-r); display: flex; align-items: center; gap: 8px; padding: 3px 3px 3px 12px; border-radius: 999px; background: rgba(0,0,0,.4); }
+body.touch-ui .hz-level { font-size: 10px; letter-spacing: .12em; white-space: nowrap; }
+body.touch-ui .hz-level b { font-size: 15px; }
+body.touch-ui .hz-xpbar { width: 56px; height: 5px; margin: 0; }
+body.touch-ui .hz-xptext { display: none; }
+body.touch-ui .hz-wallet { border-radius: 999px; padding: 3px 10px; }
+body.touch-ui .hz-wallet span { display: none; }
+body.touch-ui .hz-money { font-size: 14px; }
+body.touch-ui .hz-mapbtn { top: 46px; right: var(--hud-r); height: 40px; width: 64px; padding: 0; justify-content: center; }
+body.touch-ui .hz-toasts { top: 94px; right: var(--hud-r); }
+body.touch-ui .hz-toast { font-size: 12px; padding: 5px 9px; }
+body.touch-ui .hz-live { top: 8px; padding: 3px 12px; gap: 8px; }
+body.touch-ui .hz-live .label { font-size: 9px; }
+body.touch-ui .hz-live .score { font-size: 17px; }
+/* while the tutorial card is up, the pill and banners sit under it (narrow phones put the card lower instead) */
+@media (min-width: 701px) {
+  body.touch-ui .hz-guide:not(.hidden) ~ .hz-live { top: 86px; }
+  body.touch-ui .hz-guide:not(.hidden) ~ .msg { top: 120px; }
+}
+/* the event prompt is a button on a touch screen: above the car, wrapping instead of running under the pedals */
+body.touch-ui .hz-prompt { bottom: auto; top: 34%; transform: translate(-50%, -50%); width: max-content; max-width: max(260px, calc(100% - 300px)); white-space: normal; text-align: center; font-size: 13px; line-height: 1.35; padding: 9px 14px; animation: none; }
+body.touch-ui.tc-thumbs .hz-prompt { bottom: auto; }
+.hz-prompt kbd.tap { font-family: inherit; font-weight: 900; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; background: var(--accent); border-color: rgba(255,255,255,.35); color: var(--on-accent); }
+/* the tutorial card: in the gap between the radar and the wallet pill, below them on a narrow phone */
+body.touch-ui .hz-guide { top: 8px; left: calc(var(--hud-l) + 164px); right: calc(var(--hud-r) + 232px); width: auto; max-width: 440px; margin: 0 auto; transform: none; padding: 7px 10px; gap: 8px; animation: none; }
+body.touch-ui .hz-guide > div { font-size: 11.5px; line-height: 1.3; }
+body.touch-ui .hz-guide b { font-size: 13px; }
+@media (max-width: 700px) { body.touch-ui .hz-guide { top: 96px; left: calc(var(--hud-l) + 204px); right: var(--hud-r); } }
+/* a narrow phone has room for one card over the road: the prompt (the button) and zone text win over the tour tip */
+@media (max-width: 700px) { body.touch-ui .has-prompt .hz-guide, body.touch-ui .has-zone .hz-guide { display: none; } }
+/* narrow phones: no room beside the level pill, so the zone pill and banners drop a row */
+@media (max-width: 700px) { body.touch-ui .hz-live { top: 50px; } body.touch-ui .hud.hz .msg { top: 84px; } }
+/* tablets: the same thumb-safe arrangement at desktop sizes */
+@media (min-height: 600px) {
+  body.touch-ui .hz-radar { width: 200px; height: 200px; }
+  body.touch-ui .hz-radarbox { top: 16px; }
+  body.touch-ui .hz-radarcap { width: 320px; margin-top: 6px; }
+  body.touch-ui .hz-radarcap b { font-size: 20px; }
+  body.touch-ui .hz-radarcap span { font-size: 15px; }
+  body.touch-ui .hz-waypoint { top: 260px; max-width: 340px; padding: 8px 12px; }
+  body.touch-ui .hz-waypoint .turn { font-size: 30px; width: 30px; }
+  body.touch-ui .hz-waypoint .instr { font-size: 15px; }
+  body.touch-ui .hz-waypoint .info { font-size: 12px; }
+  body.touch-ui .hz-top-right { top: 16px; padding: 5px 5px 5px 16px; gap: 12px; }
+  body.touch-ui .hz-level { font-size: 13px; }
+  body.touch-ui .hz-level b { font-size: 21px; }
+  body.touch-ui .hz-xpbar { width: 110px; height: 7px; }
+  body.touch-ui .hz-money { font-size: 19px; }
+  body.touch-ui .hz-wallet { padding: 5px 14px; }
+  body.touch-ui .hz-mapbtn, body.touch-ui #touch-controls.roam .tc-sys, body.touch-ui #touch-controls.roam .tc-fs { top: 64px; }
+  body.touch-ui .hz-toasts { top: 116px; }
+  body.touch-ui .hz-toast { font-size: 14px; }
+  body.touch-ui .hud .speed { font-size: 56px; }
+  body.touch-ui .hud .speed small { font-size: 16px; }
+  body.touch-ui .hud .gear-bar { width: 200px; height: 8px; }
+  body.touch-ui .hz-prompt { font-size: 16px; padding: 11px 18px; }
+  body.touch-ui .hz-guide { left: calc(var(--hud-l) + 220px); right: calc(var(--hud-r) + 330px); top: 16px; }
+  body.touch-ui .hz-guide > div { font-size: 13px; }
+  body.touch-ui .hz-guide b { font-size: 15px; }
+  body.touch-ui .hz-live { top: 16px; padding: 5px 16px; }
+  body.touch-ui .hz-live .label { font-size: 11px; }
+  body.touch-ui .hz-live .score { font-size: 24px; }
+  body.touch-ui .hud.hz .msg { top: 66px; }
+  body.touch-ui .hz-guide:not(.hidden) ~ .hz-live { top: 110px; }
+  body.touch-ui .hz-guide:not(.hidden) ~ .msg { top: 158px; }
+  body.touch-ui .hud .top-left { top: 16px; gap: 4px; }
+  body.touch-ui .hud .pos { font-size: 52px; }
+  body.touch-ui .hud .pos .of { font-size: 18px; }
+  body.touch-ui .hud .lap { font-size: 18px; }
+  body.touch-ui .hud .time { font-size: 15px; }
+  body.touch-ui .hud .standings { top: 16px; font-size: 13px; }
+  body.touch-ui .hud .standings div:nth-child(n+4):not(.me) { display: flex; }
+  body.touch-ui .hud .minimap { width: 150px; height: 150px; }
+  body.touch-ui .hud .msg { font-size: 28px; top: 172px; }
+  body.touch-ui .hud .msg .sub { font-size: 14px; }
+}
+
+/* ---------- Portrait (vertical) play ----------
+   The road is narrower, so the camera widens its FOV (see fitFov in
+   scenekit.js) and the touch controls stack at the bottom: steering
+   bottom-left, pedals bottom-right, speed above them, minimap / radar
+   shrunk at the top. Landscape rules above are untouched. */
+@media (orientation: portrait) {
+  .tc-steer { width: 50%; height: 42%; }
+  .tc-turn { width: 50%; height: 42%; }
+  .tc-turn.left .tc-pad { left: 12px; }
+  .tc-turn.right .tc-pad { right: 12px; }
+  .tc-pedals { bottom: 18px; }
+  .tc-gear { bottom: 190px; right: 12px; }
+  .tc-mbtns { bottom: 190px; left: 12px; }
+  .tc-sys { top: 118px; left: auto; right: var(--edge); }
+  .tc-fs { top: 168px; right: var(--edge); }
+  #touch-controls.roam .tc-sys { top: 210px; right: calc(var(--edge) + 72px); }
+  #touch-controls.roam .tc-fs { top: 210px; right: calc(var(--edge) + 176px); }
+  body.touch-ui .hud .bottom-right { bottom: 196px; }
+  body.touch-ui .hud .speed { font-size: 34px; }
+  body.touch-ui .hud .gear-bar { width: 120px; }
+  body.touch-ui .hud .minimap { width: 96px; height: 96px; top: 8px; }
+  body.touch-ui .hud .msg { top: 112px; font-size: 18px; }
+  body.touch-ui .hud .standings div:nth-child(n+4):not(.me) { display: none; }
+  body.touch-ui .hz-radar { width: 112px; height: 112px; }
+  body.touch-ui .hz-radarcap { width: 150px; }
+  body.touch-ui .hz-waypoint { top: 140px; max-width: 200px; }
+  body.touch-ui .hz-guide { top: 8px; left: calc(var(--hud-l) + 128px); right: calc(var(--hud-r) + 8px); }
+  body.touch-ui .hz-prompt { max-width: calc(100% - 32px); top: 30%; }
+  body.touch-ui .hud.hz .msg { top: 84px; }
+  body.touch-ui .hz-top-right { padding: 3px 3px 3px 10px; }
+  body.touch-ui .hz-mapbtn { top: 52px; }
+  body.touch-ui .hz-toasts { top: 100px; }
+  /* split screen in portrait stacks top/bottom: each half is short, so the
+     minimap and standings stay out of the driving view */
+  .hud.half-top .minimap, .hud.half-bottom .minimap { width: 84px; height: 84px; left: auto; right: 8px; bottom: auto; top: 8px; transform: none; }
+  .hud.half-top .bottom-right, .hud.half-bottom .bottom-right { bottom: 8px; }
+}
+
+/* Layout chooser (Settings, pause menu, first drive on a touch screen) */
+.layout-cards { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 560px) { .layout-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.layout-card { display: flex; flex-direction: column; align-items: stretch; gap: 6px; padding: 10px; border-radius: 12px; text-align: left; }
+.layout-card svg { width: 100%; height: auto; display: block; }
+.layout-card b { font-size: 14px; }
+.layout-card span { font-size: 11px; color: var(--muted); font-weight: 600; line-height: 1.3; }
+.layout-card.active { border-color: var(--accent); background: rgba(20,184,166,.14); box-shadow: 0 0 0 1px var(--accent) inset; }
+
+/* ---------- Free Roam ---------- */
+button.roam { border-color: rgba(20,184,166,.35); }
+.hz-top-left { position: absolute; top: 16px; left: 16px; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+.hz-mode { font-size: 11px; letter-spacing: .25em; text-transform: uppercase; color: rgba(255,255,255,.75); }
+.hz-region { font-size: 30px; font-weight: 900; font-style: italic; line-height: 1.1; }
+.hz-road { font-size: 14px; color: rgba(255,255,255,.8); min-height: 18px; }
+.hz-top-right { position: absolute; top: 16px; right: 16px; text-align: right; text-shadow: 0 2px 8px rgba(0,0,0,.6); transition: opacity .6s; }
+.hz-top-right.quiet { opacity: .4; }
+.hz-level { font-size: 14px; letter-spacing: .15em; font-weight: 800; }
+.hz-level b { font-size: 22px; color: var(--accent-2); }
+.hz-xpbar { height: 6px; width: 160px; background: rgba(0,0,0,.4); border-radius: 3px; overflow: hidden; margin: 6px 0 6px auto; }
+.hz-xpbar i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
+.hz-wallet { position: relative; display: inline-flex; align-items: baseline; gap: 6px; background: rgba(0,0,0,.35); border-radius: 8px; padding: 3px 9px; }
+.hz-wallet span { font-size: 10px; letter-spacing: .2em; color: rgba(255,255,255,.7); font-weight: 700; }
+.hz-money { color: var(--good); font-weight: 800; font-size: 17px; }
+.hz-gain { position: absolute; right: 4px; top: 100%; margin-top: 2px; font-style: normal; font-weight: 800; font-size: 14px; color: var(--good); opacity: 0; white-space: nowrap; }
+.hz-gain.pop { animation: gainpop 1.8s ease-out; }
+@keyframes gainpop { 0% { opacity: 0; transform: translateY(-4px); } 12% { opacity: 1; transform: translateY(0); } 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(8px); } }
+.hz-guide { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); width: min(560px, calc(100% - 32px)); display: flex; gap: 12px; align-items: center; background: rgba(10,12,18,.82); border: 1px solid rgba(20,184,166,.55); border-left: 4px solid var(--accent); border-radius: 12px; padding: 10px 14px; pointer-events: auto; animation: fadein .3s; text-shadow: none; }
+.hz-guide > div { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: rgba(255,255,255,.85); }
+.hz-guide b { font-size: 15px; color: #fff; }
+.hz-guide button { flex: none; font-size: 11px; padding: 5px 9px; }
+.hz-guide.hidden { display: none; }
+@media (max-width: 1100px) { body:not(.touch-ui) .hz-guide { top: 120px; } }
+.hz-radarbox { position: absolute; bottom: 20px; left: 20px; }
+.hz-radar { display: block; width: 210px; height: 210px; filter: drop-shadow(0 6px 16px rgba(0,0,0,.45)); }
+/* region · road caption under the radar: phones only (on big screens it is the title top left) */
+.hz-radarcap { display: none; }
+.hz-waypoint { position: absolute; bottom: 244px; left: 20px; min-width: 240px; max-width: 340px; background: rgba(10,12,18,.74); border-left: 4px solid #c45bff; border-radius: 10px; padding: 8px 12px; display: flex; gap: 10px; align-items: center; text-shadow: 0 1px 4px rgba(0,0,0,.6); }
+.hz-waypoint .turn { flex: none; width: 30px; font-size: 30px; font-weight: 900; line-height: 1; text-align: center; color: #e3b6ff; }
+.hz-waypoint .turn.t-back { color: var(--bad); }
+.hz-waypoint .instr { font-size: 15px; font-weight: 800; }
+.hz-waypoint .info { font-size: 12px; color: rgba(255,255,255,.75); }
+.hz-waypoint .info b { color: #fff; }
+@media (max-width: 760px) { .hz-radar { width: 170px; height: 170px; } .hz-waypoint { bottom: 204px; min-width: 0; } }
+.hz-prompt { position: absolute; bottom: 110px; left: 50%; transform: translateX(-50%); background: rgba(0,0,0,.55); border: 1px solid rgba(255,179,71,.6); border-radius: 12px; padding: 10px 16px; font-size: 16px; white-space: nowrap; animation: fadein .3s; }
+.hz-live { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); display: flex; align-items: baseline; gap: 10px; padding: 4px 16px; border-radius: 999px; background: rgba(10,12,18,.72); border: 1px solid rgba(255,179,71,.45); white-space: nowrap; }
+.hz-live.hidden { display: none; }
+.hz-live .label { font-size: 11px; letter-spacing: .25em; color: var(--accent-2); font-weight: 800; }
+.hz-live .score { font-size: 24px; font-weight: 900; font-style: italic; font-variant-numeric: tabular-nums; }
+/* desktop: with the tutorial card up at the top centre, the pill and banners go under it */
+@media (min-width: 1101px) {
+  body:not(.touch-ui) .hz-guide:not(.hidden) ~ .hz-live { top: 104px; }
+  body:not(.touch-ui) .hz-guide:not(.hidden) ~ .msg { top: 152px; }
+}
+.hz-toasts { position: absolute; right: 16px; top: 166px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
+.hz-toast { background: rgba(0,0,0,.5); border-radius: 8px; padding: 6px 10px; font-size: 14px; font-weight: 700; animation: fadein .25s; transition: opacity .5s; }
+.hz-toast.out { opacity: 0; }
+.hz-hint { position: absolute; bottom: 14px; right: 20px; font-size: 11px; color: rgba(255,255,255,.55); }
+.hz-prompt { pointer-events: auto; cursor: pointer; }
+.hz-mapbtn { position: absolute; top: 124px; right: 16px; pointer-events: auto; padding: 6px 12px; font-size: 12px; letter-spacing: .15em; border-radius: 8px; background: rgba(0,0,0,.45); }
+.hz-hint kbd { font-size: 10px; padding: 1px 5px; }
+.hud .hz-br { bottom: 48px; }
+.hz-stats div { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--panel-border); font-size: 14px; }
+.hz-stats div:last-child { border-bottom: none; }
+.hz-stats b .meta { font-weight: 400; }
+.hz-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 10px; }
+.hz-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: middle; }
+@media (max-width: 720px) { .hz-region { font-size: 22px; } .hz-hint { display: none; } }
+
+/* ---------- Free Roam full-screen map ---------- */
+.screen.fullbleed { padding: 0; overflow: hidden; display: block; }
+.hzmap { position: absolute; inset: 0; background: #0b1424; overflow: hidden; user-select: none; -webkit-user-select: none; }
+.hzmap-canvas { position: absolute; inset: 0; touch-action: none; cursor: grab; }
+.hzmap kbd { font-size: 10px; padding: 1px 5px; margin-left: 4px; }
+.hzmap-top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; gap: 18px; padding: 14px 20px 26px; background: linear-gradient(rgba(8,10,16,.88), rgba(8,10,16,0)); pointer-events: none; }
+.hzmap-top > * { pointer-events: auto; }
+.hzmap-title { display: flex; align-items: baseline; gap: 14px; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+.hzmap-title b { font-size: 26px; font-weight: 900; font-style: italic; letter-spacing: .08em; }
+.hzmap-where { color: rgba(255,255,255,.75); font-size: 13px; letter-spacing: .18em; text-transform: uppercase; }
+.hzmap-stats { margin-left: auto; display: flex; align-items: baseline; gap: 16px; font-size: 14px; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+.hzmap-stats b { color: var(--accent-2); font-size: 18px; }
+.hzmap-stats .money { color: var(--good); font-weight: 800; }
+.hzmap-side { position: absolute; top: 70px; right: 16px; width: 250px; display: flex; flex-direction: column; gap: 6px; }
+.hzmap-card { background: rgba(12,15,22,.86); border: 1px solid rgba(255,255,255,.1); border-radius: 10px; padding: 9px 12px; backdrop-filter: blur(8px); box-shadow: 0 6px 18px rgba(0,0,0,.35); font-size: 13px; }
+.hzmap-card .meta { font-size: 12px; line-height: 1.35; }
+.hzmap-card .hzmap-hint { color: rgba(255,255,255,.72); }
+.hzmap-card h4 { margin: 0; font-size: 16px; }
+.hzmap-card button.small { padding: 6px 10px; font-size: 12px; }
+.hzmap-sel-head { display: flex; gap: 12px; align-items: center; }
+.hzmap-sel-head canvas { width: 28px; height: 28px; flex: none; }
+.hzmap-dist { margin-top: 8px; display: flex; gap: 10px; align-items: baseline; }
+.hzmap-dist b { font-size: 19px; color: #e3b6ff; }
+.hzmap-dist span { color: var(--muted); font-size: 13px; }
+.hzmap-best { margin-top: 6px; font-size: 14px; color: var(--accent-2); }
+.hzmap-progress { padding: 6px 12px; }
+.hzmap-progress summary { cursor: pointer; font-weight: 800; letter-spacing: .15em; text-transform: uppercase; font-size: 11px; color: var(--muted); }
+.hzmap-progress .hz-stats { margin-top: 6px; padding: 0; background: none; border: 0; font-size: 12px; }
+.hzmap-progress .hz-stats div { font-size: 12px; padding: 2px 0; }
+.hzmap-legend { position: absolute; left: 50%; transform: translateX(-50%); bottom: 40px; display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; max-width: calc(100% - 180px); }
+.hzmap-chip { display: flex; align-items: center; gap: 6px; padding: 5px 11px 5px 6px; font-size: 13px; border-radius: 999px; background: rgba(12,15,22,.88); border: 1px solid rgba(255,255,255,.12); opacity: .45; }
+.hzmap-chip.on { opacity: 1; border-color: rgba(255,255,255,.35); }
+.hzmap-chip canvas { width: 22px; height: 22px; }
+.hzmap-zoom { position: absolute; right: 16px; bottom: 40px; display: flex; flex-direction: column; gap: 6px; }
+.hzmap-zoom button { width: 40px; height: 40px; padding: 0; border-radius: 10px; background: rgba(12,15,22,.88); justify-content: center; align-items: center; text-align: center; line-height: 0; }
+.hzmap-zoom button:hover:not(:disabled) { transform: none; }
+.hzmap-zoom button svg { display: block; flex: none; }
+.hzmap-scale { position: absolute; left: 20px; bottom: 44px; font-size: 12px; font-weight: 700; color: #fff; text-shadow: 0 1px 3px #000; }
+.hzmap-scale i { display: block; height: 6px; border: 2px solid #fff; border-top: none; margin-bottom: 4px; box-shadow: 0 1px 2px rgba(0,0,0,.6); }
+.hzmap-hints { position: absolute; left: 0; right: 0; bottom: 12px; text-align: center; font-size: 12px; color: rgba(255,255,255,.7); text-shadow: 0 1px 3px #000; pointer-events: none; }
+.hzmap-tip { position: absolute; left: 0; top: 0; pointer-events: none; background: rgba(10,12,18,.94); border: 1px solid rgba(255,255,255,.15); border-radius: 10px; padding: 8px 12px; max-width: 250px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; box-shadow: 0 8px 20px rgba(0,0,0,.4); }
+.hzmap-tip b { font-size: 15px; }
+.hzmap-tip span { color: var(--muted); }
+.hzmap-tip em { font-style: normal; color: var(--accent-2); }
+.hzmap-tip.hidden { display: none; }
+@media (max-width: 760px) {
+  .hzmap-side { top: auto; bottom: 96px; left: 12px; right: 12px; width: auto; }
+  .hzmap-progress, .hzmap-hints, .hzmap-where, .hzmap-extra { display: none; }
+  .hzmap-stats span:not(.money) { display: none; }
+  .hzmap-legend { bottom: 12px; max-width: calc(100% - 70px); left: 12px; transform: none; justify-content: flex-start; }
+  .hzmap-chip { font-size: 0; padding: 4px; gap: 0; }
+  .hzmap-zoom { bottom: 12px; right: 12px; }
+  .hzmap-scale { display: none; }
+}
+.hz-stats b span { font-weight: 400; color: var(--muted); }
+
+/* ---------- One wallet (main menu, Play screen) ---------- */
+.wallet-bar { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 16px 0; }
+.wallet-bar > div { background: rgba(255,255,255,.05); border: 1px solid var(--panel-border); border-radius: 10px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; }
+.wallet-bar span { font-size: 10px; letter-spacing: .2em; text-transform: uppercase; color: var(--muted); }
+.wallet-bar b { font-size: 18px; font-weight: 800; }
+.wallet-bar small { font-size: 12px; color: var(--muted); font-weight: 500; }
+.menu-label { margin: 8px 2px -2px; font-size: 11px; letter-spacing: .2em; text-transform: uppercase; color: var(--muted); font-weight: 700; }
+.menu-label span { letter-spacing: 0; text-transform: none; font-weight: 400; }
+.eyebrow { letter-spacing: .2em; text-transform: uppercase; font-size: 11px; }
+.round-row { padding: 4px 0; border-bottom: 1px solid var(--panel-border); }
+@media (max-width: 520px) { .wallet-bar { grid-template-columns: repeat(2, 1fr); } }
+.hz-xptext { font-size: 11px; color: rgba(255,255,255,.75); margin: -2px 0 6px; font-variant-numeric: tabular-nums; }
+
+/* ---------- About (static HTML in index.html; an overlay opened from the main menu) ---------- */
+#about { position: fixed; inset: 0; z-index: 30; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 24px 16px; background: radial-gradient(ellipse at 30% 20%, rgba(20,184,166,.14), transparent 50%), radial-gradient(ellipse at 80% 80%, rgba(20,184,166,.08), transparent 50%), rgba(4, 8, 18, .9); }
+#about .about-panel { max-width: 720px; margin: 0 auto; background: var(--panel); border: 1px solid var(--panel-border); border-radius: 16px; padding: 28px 32px; box-shadow: none; backdrop-filter: blur(10px); line-height: 1.6; }
+#about h2 { margin: 0 0 12px; font-family: "Lexend", "Instrument Sans", sans-serif; font-size: 32px; font-weight: 800; font-style: italic; letter-spacing: -.25px; }
+#about h3 { margin: 26px 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: .15em; color: var(--muted); }
+#about p, #about li { color: #c6ccd8; font-size: 16px; }
+#about p { margin: 0 0 12px; }
+#about ul { margin: 0; padding-left: 20px; }
+#about li { margin: 4px 0; }
+#about li::marker { color: var(--accent); }
+#about a { color: var(--accent-2); }
+#about a:hover { color: #fff; }
+#about .about-back { float: right; margin: 2px 0 0 12px; }
+#about .about-table { overflow-x: auto; margin: 0 0 12px; }
+#about table { font-size: 14px; min-width: 520px; }
+#about td { color: #c6ccd8; }
+#about td:first-child { color: var(--text); font-weight: 600; }
+#about details { border-bottom: 1px solid var(--panel-border); padding: 10px 0; }
+#about details:first-of-type { border-top: 1px solid var(--panel-border); }
+#about summary { cursor: pointer; font-weight: 700; font-size: 16px; }
+#about summary::marker { color: var(--accent); }
+#about details p { margin: 8px 0 2px; }
+#about .about-links { margin-top: 20px; font-size: 15px; }
+#about .about-done { margin-top: 18px; }
+#about .notice { color: var(--text); margin-bottom: 18px; }
+@media (max-width: 720px) { #about .about-panel { padding: 20px; } #about h2 { font-size: 26px; } }
+
+/* ---------- Garages: menus over the 3D room (src/garage3d.js) ---------- */
+body.in-garage #hud-layer { display: none; }
+.screen.garage3d { padding: 0; overflow: hidden; display: block; pointer-events: none; }
+.gx { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); grid-template-rows: auto 1fr auto; gap: 0 24px; padding: 18px 22px; }
+.gx > * { pointer-events: auto; }
+.gx-top { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: flex-start; pointer-events: none; text-shadow: 0 2px 10px rgba(0,0,0,.45); }
+.gx-top h2 { margin: 2px 0 0; font-size: 26px; font-weight: 800; }
+.gx-wallet { text-align: right; } .gx-wallet .money { font-size: 24px; }
+.gx-side { grid-column: 1; grid-row: 2 / 4; align-self: start; max-height: 100%; overflow: auto; scrollbar-width: thin; margin-top: 12px; background: var(--panel); border: 1px solid var(--panel-border); border-radius: 16px; padding: 18px 20px; box-shadow: none; backdrop-filter: blur(10px); }
+.gx-head h1 { margin: 0; font-size: 26px; font-style: italic; font-weight: 900; letter-spacing: .02em; }
+.gx-desc { margin: 6px 0 10px; color: var(--muted); line-height: 1.45; font-size: 14px; }
+.gx-side h3 { margin: 16px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .15em; color: var(--muted); }
+.gx-pname { color: var(--text); letter-spacing: .05em; }
+.gx-paint .swatch { width: 28px; height: 28px; }
+.gx-buy { width: 100%; margin-top: 14px; }
+.gx-note { margin-top: 10px; color: var(--muted); font-size: 13px; }
+.gx-else { margin-top: 14px; font-size: 12px; }
+.gx-ups { display: flex; flex-direction: column; gap: 8px; }
+.gx-up { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,.04); border: 1px solid var(--panel-border); }
+.gx-up .meta { font-size: 12px; }
+.gx-pips { display: inline-flex; gap: 3px; margin-left: 6px; vertical-align: middle; }
+.gx-pips i { width: 14px; height: 5px; border-radius: 2px; background: rgba(255,255,255,.15); }
+.gx-pips i.on { background: var(--accent); }
+/* the strip and actions sit beside the side panel, which runs the full height on the left */
+.gx-bottom { grid-column: 2; grid-row: 3; display: flex; flex-direction: column; gap: 10px; pointer-events: none; min-width: 0; }
+.gx-bottom > * { pointer-events: auto; }
+.gx-strip { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.gx-cars { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; flex: 1; min-width: 0; padding: 2px; }
+.gx-cars::-webkit-scrollbar { display: none; }
+.gx-car { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 12px; font-size: 13px; border-radius: 10px; background: rgba(16,19,27,.82); }
+.gx-car span { color: var(--muted); font-weight: 400; font-size: 12px; }
+.gx-car.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.gx-car.on span { color: rgba(4,47,46,.85); }
+.gx-car:hover:not(:disabled) { transform: translateY(-2px); }
+.gx-arrow { flex: none; font-size: 20px; padding: 6px 12px; background: rgba(16,19,27,.82); }
+.gx-actions { display: flex; justify-content: flex-end; align-items: center; gap: 16px; }
+.gx-hint { text-shadow: 0 1px 6px rgba(0,0,0,.6); }
+.gx-actions .primary { min-width: 260px; }
+/* Velocity Motors: same teal accent as the rest of Velocity Isle */
+.gx-dealer .gx-car.on { background: var(--accent); border-color: var(--accent); }
+.gx-dealer .gx-side { border-color: rgba(20,184,166,.25); }
+@media (max-width: 900px), (max-height: 520px) and (max-width: 1100px) {
+  .gx { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto auto; padding: 12px max(12px, env(safe-area-inset-right, 0px)) 12px max(12px, env(safe-area-inset-left, 0px)); }
+  .gx-top h2 { font-size: 20px; }
+  .gx-side { grid-row: 4; max-height: 38vh; margin-top: 8px; padding: 14px 16px; display: flex; flex-direction: column; }
+  /* on a phone the sheet is short: the action (buy, respray, drive this one, upgrades) comes straight under the name */
+  .gx-act { order: 1; } .gx-info { order: 2; } .gx-else { order: 3; }
+  .gx-act > :first-child { margin-top: 10px; }
+  .gx-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .gx-bottom { grid-column: 1; grid-row: 3; }
+  .gx-actions { justify-content: stretch; } .gx-actions .primary { flex: 1; min-width: 0; }
+  .gx-hint { display: none; }
+}
+.gx-paint .swatch:not(.active) { box-shadow: inset 0 0 0 1px rgba(255,255,255,.28); }
+/* short desktop screens (720p laptops): tighten the side panel so Festival HQ fits without scrolling */
+@media (max-height: 820px) and (min-width: 901px) {
+  .gx-side { padding: 14px 16px; }
+  .gx-desc { margin: 4px 0 6px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  .gx-side h3 { margin: 8px 0 5px; }
+  .gx-up { padding: 5px 10px; } .gx-up .meta { display: none; }
+  .gx-paint .swatch { width: 24px; height: 24px; }
+  .gx-else { display: none; }   /* where-else-to-go: the map says it too */
+  .gx-side .stat-bar { margin: 3px 0 5px; } .gx-side .stat-row { font-size: 11px; }
+}
+.gx-cost { float: right; letter-spacing: .05em; text-transform: none; color: var(--muted); font-weight: 400; }
+.gx-respray { display: flex; gap: 8px; margin-top: 12px; }
+.gx-respray .primary { flex: 1; }
+.gx-respray .ghost { flex: none; justify-content: center; }
+.grid-2 .layout-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.layout-card:hover:not(:disabled) { transform: none; }
+
+/* ---------- Phones held sideways (and other short screens) ----------
+   A landscape phone is ~320-430 px tall: menus lose their roomy desktop padding, the main menu
+   and pause menu go two-column so every button fits without scrolling, and the main action of a
+   screen (Drive, Start race, Start driving) stays pinned to the bottom of its panel. */
+@media (max-height: 500px) {
+  .screen { padding: 8px max(12px, env(safe-area-inset-right, 0px)) 8px max(12px, env(safe-area-inset-left, 0px)); }
+  .panel { padding: 14px 18px; border-radius: 14px; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); }
+  .panel h1 { font-size: 26px; }
+  .panel h2 { font-size: 20px; margin-bottom: 8px; }
+  .panel h3 { margin: 10px 0 6px; font-size: 12px; }
+  .panel p { font-size: 13px; line-height: 1.4; margin: 6px 0; }
+  .panel .row.between > h2 { margin: 0; }
+  button { padding: 10px 14px; font-size: 15px; border-radius: 10px; }
+  button .hint { font-size: 12px; }
+  .menu { gap: 6px; }
+  .field { margin-bottom: 8px; }
+  .card { padding: 10px 12px; }
+  .card h4 { font-size: 15px; margin-bottom: 4px; }
+  .card .meta { font-size: 12px; }
+  .wallet-bar { margin: 8px 0; gap: 6px; }
+  .wallet-bar > div { padding: 5px 8px; }
+  .wallet-bar b { font-size: 15px; }
+  .tagline { margin-bottom: 10px; }
+  .stat-bar { margin: 2px 0 4px; }
+  /* the main action is always on screen */
+  .panel > .row.end:last-child { position: sticky; bottom: -14px; z-index: 2; margin: 10px -18px -14px !important; padding: 10px 18px 12px; background: linear-gradient(rgba(16,19,27,0), rgba(16,19,27,.96) 30%); }
+  /* track cards: two lines of description are enough to pick */
+  .card[data-track] .meta:first-of-type { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  /* layout chooser: the four cards in one row, smaller pictures */
+  .layout-cards { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+  .layout-card { padding: 8px; gap: 4px; }
+  .layout-card svg { max-height: 54px; }
+  .layout-card span { font-size: 10px; }
+  /* pause: two columns, Resume across the top */
+  .menu.pause-menu { display: grid; grid-template-columns: 1fr 1fr; }
+  .menu.pause-menu .primary { grid-column: 1 / -1; }
+  .menu.pause-menu .hint { display: none; }
+}
+/* main menu on a landscape phone: logo and wallet on the left, the buttons on the right */
+@media (max-height: 500px) and (min-width: 560px) {
+  .panel.mainmenu { width: min(860px, 100%); }
+  .mainmenu .mm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); gap: 0 20px; align-items: center; }
+  .mainmenu .logo { font-size: 38px; }
+  .mainmenu .tagline { letter-spacing: .15em; font-size: 10px; }
+  .mainmenu .wallet-bar { grid-template-columns: repeat(2, 1fr); }
+  .mainmenu .footer-note { margin-top: 6px; }
+  .mainmenu .menu button { padding: 8px 14px; white-space: nowrap; min-width: 0; }
+  .mainmenu .menu .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .mainmenu .menu .primary .hint { text-transform: none; letter-spacing: 0; font-size: 12px; font-weight: 600; }
+  .mainmenu .menu-label { margin: 4px 2px 0; }
+  .mainmenu .menu { grid-column: 2; grid-row: 1 / span 2; }
+  .mainmenu .mm-head { align-self: end; }
+  .mainmenu .footer-note { align-self: start; }
+}
+/* the full-screen map on a landscape phone: the selection card on the right beside the zoom
+   buttons instead of across the middle, no help text over the map until something is picked */
+@media (max-height: 500px) {
+  .hzmap-top { padding: 8px max(14px, env(safe-area-inset-right, 0px)) 18px max(14px, env(safe-area-inset-left, 0px)); gap: 10px; }
+  .hzmap-title b { font-size: 20px; }
+  .hzmap-where, .hzmap-hints, .hzmap-progress, .hzmap-scale, .hzmap-extra { display: none; }
+  .hzmap-stats span:not(.money) { display: none; }
+  .hzmap-side { top: 52px; bottom: auto; left: auto; right: calc(max(12px, env(safe-area-inset-right, 0px)) + 52px); width: 240px; max-height: calc(100% - 110px); overflow: auto; }
+  .hzmap-card[data-sel].empty { display: none; }
+  .hzmap-legend { bottom: 10px; left: max(12px, env(safe-area-inset-left, 0px)); max-width: calc(100% - 90px); transform: none; justify-content: flex-start; }
+  .hzmap-chip { font-size: 0; padding: 4px; gap: 0; }
+  .hzmap-zoom { bottom: 10px; right: max(12px, env(safe-area-inset-right, 0px)); }
+}
+/* keyboard shortcuts mean nothing on a touch screen */
+@media (pointer: coarse) { .keys-row, .kbd-only, button kbd { display: none !important; } }
+/* the garage has its own Drive away button: no driving controls over it */
+body.in-garage #touch-controls { display: none; }
