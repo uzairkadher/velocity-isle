@@ -20,6 +20,11 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); }
+/* No text selection or callout anywhere in the game: on touch screens a
+ * long-press must not select UI text or open the magnifier. The only text
+ * field (driver names in race setup) is exempted below. */
+body { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+input[type="text"] { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
 canvas#game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 .hidden { display: none !important; }
 
@@ -170,6 +175,15 @@ kbd { font-family: "Red Hat Mono", ui-monospace, Menlo, monospace; background: r
 .progress { height: 10px; background: rgba(255,255,255,.08); border-radius: 5px; overflow: hidden; }
 .progress i { display: block; height: 100%; background: var(--accent); }
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--panel-border); padding: 12px 18px; border-radius: 12px; z-index: 40; font-weight: 600; animation: fadein .3s; }
+/* Ad-request veil: blocks the results screen while a midgame ad request is
+ * pending, so the player cannot click through while the platform decides.
+ * Above the panels (z 20) and the About overlay (z 30), below toasts (z 40). */
+.ad-veil { position: fixed; inset: 0; z-index: 35; display: flex; align-items: center; justify-content: center; background: rgba(4, 8, 18, .88); }
+.ad-veil-card { text-align: center; color: var(--text); }
+.ad-veil-spin { width: 44px; height: 44px; margin: 0 auto 16px; border-radius: 50%; border: 4px solid var(--outline); border-top-color: var(--accent); animation: adspin 0.9s linear infinite; }
+.ad-veil-title { font-family: var(--font-display); font-size: 20px; font-weight: 800; letter-spacing: .04em; }
+.ad-veil-sub { margin-top: 6px; color: var(--muted); font-size: 14px; }
+@keyframes adspin { to { transform: rotate(360deg); } }
 @keyframes fadein { from { opacity: 0; transform: translate(-50%, 10px); } to { opacity: 1; transform: translate(-50%, 0); } }
 .footer-note { color: var(--muted); font-size: 12px; margin-top: 16px; display: flex; flex-direction: column; gap: 6px; }
 .footer-note a { color: var(--accent-2); font-size: 13px; font-weight: 600; text-decoration: none; align-self: flex-start; padding: 4px 0; }
