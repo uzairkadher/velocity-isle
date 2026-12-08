@@ -41,11 +41,23 @@ export const platform = {
   get name() {
     return impl.name;
   },
+  /** True on CrazyGames (SDK active), false on the plain web build. */
+  get isCrazyGames() {
+    return impl.name === 'crazygames';
+  },
   get canShowAds() {
     return !!impl.canShowAds;
   },
   get storage() {
     return impl.storage ?? web.storage;
+  },
+  /** Last cloud-storage write failure ({ op, key, message, at }), or null. */
+  get storageError() {
+    return impl.storage?.lastError ?? null;
+  },
+  /** The portal's own device info ('mobile' | 'tablet' | 'desktop'), or null on plain web. */
+  deviceType() {
+    return impl.deviceType?.() ?? null;
   },
 
   /** Never throws. Falls back to the web platform when the SDK is missing, blocked or slow

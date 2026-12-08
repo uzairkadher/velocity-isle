@@ -11,8 +11,8 @@ export function safeStorage() {
     s.removeItem(probe);
     return {
       getItem: (k) => { try { return s.getItem(k); } catch { return null; } },
-      setItem: (k, v) => { try { s.setItem(k, String(v)); } catch { /* full or blocked */ } },
-      removeItem: (k) => { try { s.removeItem(k); } catch { /* ignore */ } },
+      setItem: (k, v) => { try { s.setItem(k, String(v)); return true; } catch { return false; } },
+      removeItem: (k) => { try { s.removeItem(k); return true; } catch { return false; } },
       keys(prefix = '') {
         const out = [];
         try {
@@ -25,8 +25,8 @@ export function safeStorage() {
     const mem = new Map();
     return {
       getItem: (k) => (mem.has(k) ? mem.get(k) : null),
-      setItem: (k, v) => mem.set(k, String(v)),
-      removeItem: (k) => mem.delete(k),
+      setItem: (k, v) => { mem.set(k, String(v)); return true; },
+      removeItem: (k) => { mem.delete(k); return true; },
       keys: (prefix = '') => [...mem.keys()].filter((k) => k.startsWith(prefix)),
     };
   }
