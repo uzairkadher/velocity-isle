@@ -58,6 +58,8 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
   const fallback = safeStorage();
   let sdk = null;
   let playing = false;
+  let loadingStarted = false;
+  let loadingStartElapsedMs = null;
   const guard = (fn) => {
     try {
       return fn();
@@ -82,6 +84,7 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
   const cloudTotal = (idx) => Object.values(idx).reduce((a, b) => a + (b || 0), 0);
   const storage = {
     lastError: null,
+    mode: 'cloud',
     getItem: (k) => {
       try {
         const v = sdk.data.getItem(k);
@@ -218,6 +221,10 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
         if (!sdk) return false;
         await withTimeout(sdk.init(), timeout);
         if (sdk.environment === 'disabled') return false;
+        // VEL-001: fire loadingStart the moment the SDK is usable — before the
+        // save migration, before the App, before any asset preload — so the
+        // platform's loading measurement covers startup, not just the menu.
+        api.loadingStart();
         migrate();
         api.canShowAds = !(await guard(() => sdk.ad.hasAdblock()));
         return true;
@@ -227,7 +234,21 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
       }
     },
 
-    loadingStart: () => guard(() => sdk.game.loadingStart()),
+    loadingStart() {
+      // VEL-001: the SDK only accepts one loadingStart; later calls (e.g. from
+      // main.js after platform.init()) are no-ops. The elapsed time is measured
+      // against the parse-time marker in index.html, so it covers startup.
+      if (loadingStarted) return;
+      loadingStarted = true;
+      const t0 = typeof window !== 'undefined' ? window.__viBootT0 : null;
+      loadingStartElapsedMs = typeof t0 === 'number' ? Math.round(performance.now() - t0) : null;
+      if (loadingStartElapsedMs !== null) console.info(`[platform] loadingStart ${loadingStartElapsedMs} ms after page parse`);
+      guard(() => sdk.game.loadingStart());
+    },
+    /** ms from page parse to loadingStart, or null before it fires. */
+    get loadingStartElapsedMs() {
+      return loadingStartElapsedMs;
+    },
     loadingStop: () => guard(() => sdk.game.loadingStop()),
     /** The SDK wants one start per play session: repeated calls are dropped here. */
     gameplayStart() {

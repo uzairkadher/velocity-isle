@@ -10,6 +10,7 @@ export function safeStorage() {
     s.setItem(probe, '1');
     s.removeItem(probe);
     return {
+      mode: 'local', // VEL-003: real browser storage — saves survive reload
       getItem: (k) => { try { return s.getItem(k); } catch { return null; } },
       setItem: (k, v) => { try { s.setItem(k, String(v)); return true; } catch { return false; } },
       removeItem: (k) => { try { s.removeItem(k); return true; } catch { return false; } },
@@ -24,6 +25,10 @@ export function safeStorage() {
   } catch {
     const mem = new Map();
     return {
+      // VEL-003: memory-only fallback — setItem lands in the Map, but the
+      // game must never claim the save is permanent: platform.storageMode
+      // reports 'memory' and the App warns the player on save.
+      mode: 'memory',
       getItem: (k) => (mem.has(k) ? mem.get(k) : null),
       setItem: (k, v) => { mem.set(k, String(v)); return true; },
       removeItem: (k) => { mem.delete(k); return true; },

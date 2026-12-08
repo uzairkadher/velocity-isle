@@ -51,6 +51,15 @@ export const platform = {
   get storage() {
     return impl.storage ?? web.storage;
   },
+  /** Where saves actually land: 'cloud' (CrazyGames), 'local' (browser storage)
+   * or 'memory' (storage blocked — progress is lost on reload, VEL-003). */
+  get storageMode() {
+    return impl.storage?.mode ?? web.storage?.mode ?? 'local';
+  },
+  /** ms from page parse to loadingStart (VEL-001), or null before it fires / on plain web. */
+  get loadingStartElapsedMs() {
+    return impl.loadingStartElapsedMs ?? null;
+  },
   /** Last cloud-storage write failure ({ op, key, message, at }), or null. */
   get storageError() {
     return impl.storage?.lastError ?? null;
