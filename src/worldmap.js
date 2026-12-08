@@ -136,12 +136,17 @@ export function strokeRoads(ctx, world, scale, opts = {}) {
       const st = ROAD_STYLE[kind];
       const roads = world.roads.filter(r => r.kind === kind);
       if (!roads.length) continue;
-      const wpx = Math.max(st.min, roads[0].width * scale * widthBoost);
-      ctx.lineWidth = (pass === 'casing' ? wpx + Math.max(1.6, wpx * 0.35) : wpx) / scale;
       ctx.strokeStyle = pass === 'casing' ? st.casing : st.fill;
-      ctx.beginPath();
-      for (const road of roads) traceRoad(ctx, world, road, stride, view);
-      ctx.stroke();
+      for (const road of roads) {
+        // Each road draws at its own width: same-kind roads differ (highways:
+        // ring 20 m, coast 18 m; lanes 10–11 m; dirt 9–10 m). The old code used
+        // roads[0].width for the whole kind, drawing both highways at 20 m.
+        const wpx = Math.max(st.min, road.width * scale * widthBoost);
+        ctx.lineWidth = (pass === 'casing' ? wpx + Math.max(1.6, wpx * 0.35) : wpx) / scale;
+        ctx.beginPath();
+        traceRoad(ctx, world, road, stride, view);
+        ctx.stroke();
+      }
     }
   }
 }

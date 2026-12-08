@@ -1,13 +1,13 @@
-// Road surface textures (Poly Haven, CC0): asphalt_03 and grass_ground,
-// downscaled 1024 -> 512 px JPEG (284 KB total for both sets). Loaded once
-// at startup; tracks and world roads draw the asphalt as their base when it
-// is loaded and fall back to the flat theme colour until then, so a slow or
-// failed load never breaks a race. The grass set is loaded but unused: the
-// terrain uses bandMaterial, whose flat mode replaces diffuseColor with band
-// colours, so a photo texture on the terrain would be overwritten — see
-// bands.js. The HDRI sky (kloppenheim_06_puresky) is not used either: the
-// sky is a custom shader dome (sky.js) and an HDRI would replace the whole
-// sky system and clash with the stylised art direction.
+// Road surface textures (Poly Haven, CC0): asphalt_03, downscaled 1024 -> 512 px
+// JPEG (115 KB total). Loaded once at startup; tracks and world roads draw the
+// asphalt as their base when it is loaded and fall back to the flat theme colour
+// until then, so a slow or failed load never breaks a race. The grass_ground set
+// was removed: it was loaded but unused, because the terrain uses bandMaterial,
+// whose flat mode replaces diffuseColor with band colours, so a photo texture on
+// the terrain would be overwritten — see bands.js. The HDRI sky
+// (kloppenheim_06_puresky) is not used either: the sky is a custom shader dome
+// (sky.js) and an HDRI would replace the whole sky system and clash with the
+// stylised art direction.
 import * as THREE from 'three';
 
 let promise = null;
