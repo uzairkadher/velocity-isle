@@ -1,0 +1,362 @@
+// Mint CC0 scenery (mintdotgg/free-3d-models): 12 low-poly models, optimized
+// with gltf-transform (textures 2048 -> 512 JPEG, meshopt + quantization):
+// 13.18 MB of originals -> 1.91 MB in assets/scenery/.
+//
+//   palm, redwood, jungle-tree, bush, rock, boulder, lamp, cone,
+//   traffic-light, fence, lighthouse, shop
+//
+// Why this file exists: buildScenery() and the Horizon are synchronous, so the
+// GLBs are preloaded once at startup into templates (same pattern as
+// glbcars.js). The placement functions below only add props when the templates
+// are ready; if a file fails to load the game simply has no Mint props, never
+// a broken race or world. All placement is deterministic (seeded mulberry32),
+// clear of the drivable road surface and checkpoints: nothing here blocks
+// driving or confuses the track.
+//
+// Each model is one mesh with one material, so each model type is drawn as
+// InstancedMeshes (one per 400 m spatial cell, so frustum culling still
+// works). One-off landmarks (lighthouse, shop) are single instances.
+//
+// Scale: every model is ~1.9 units tall in its file, centred on the origin,
+// so the geometry is normalised once at load (bottom on y=0, centred on x/z,
+// uniform scale to its real-world target height) and instance scale only
+// varies it a little after that.
+//
+// Orientation (measured from the geometry, 8 Dec): the traffic light's head
+// faces model +Z, so it is rotated to face oncoming traffic; the fence's long
+// axis is model X, so it is rotated to run along the track; the street lamp
+// is radially symmetric, any rotation works.
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { coastDist } from './world.js';
+import { SEA_LEVEL } from './worlddef.js';
+
+/** file: under assets/scenery/. height: real-world target height in metres. */
+export const MINT_SCENERY = {
+  palm: { file: 'palm.glb', height: 6.5, shadow: true },
+  redwood: { file: 'redwood.glb', height: 22, shadow: true },
+  jungleTree: { file: 'jungle-tree.glb', height: 8, shadow: true },
+  bush: { file: 'bush.glb', height: 1.5 },
+  rock: { file: 'rock.glb', height: 2 },
+  boulder: { file: 'boulder.glb', height: 2.4 },
+  lamp: { file: 'lamp.glb', height: 7, shadow: true },
+  cone: { file: 'cone.glb', height: 0.75 },
+  trafficLight: { file: 'traffic-light.glb', height: 5.5, shadow: true },
+  fence: { file: 'fence.glb', height: 1.0 },
+  lighthouse: { file: 'lighthouse.glb', height: 18, shadow: true },
+  shop: { file: 'shop.glb', height: 6.5, shadow: true },
+};
+
+const TEMPLATES = new Map();
+let preloadPromise = null;
+
+// Deterministic pseudo-random, same shape as scenery.js.
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Dequantize every non-float attribute to Float32. The optimized GLBs store
+ * positions/normals/UVs as normalized integers (KHR_mesh_quantization);
+ * three.js round-trips those through [-1, 1] when writing them back, so a
+ * transform that scales a model past 1 unit (a 6.5 m palm, an 18 m
+ * lighthouse) wraps its vertices into garbage. Models scaled to 2 m or less
+ * survived by luck, which is why the cone and fence looked right while the
+ * palm, lamp and lighthouse rendered as scrambled blobs. Float32 costs a
+ * little GPU memory; the download stays small.
+ */
+function dequantize(geo) {
+  for (const name of Object.keys(geo.attributes)) {
+    const attr = geo.attributes[name];
+    if (attr.array instanceof Float32Array) continue;
+    const out = new Float32Array(attr.count * attr.itemSize);
+    for (let i = 0; i < attr.count; i++) {
+      for (let k = 0; k < attr.itemSize; k++) out[i * attr.itemSize + k] = attr.getComponent(i, k);
+    }
+    geo.setAttribute(name, new THREE.BufferAttribute(out, attr.itemSize));
+  }
+  return geo;
+}
+
+/** Bake the model's world transform into its geometry, then normalise it: bottom on y=0, centred on x/z, scaled to `height` metres. */
+function normalizeGeometry(geo, height) {
+  geo.computeBoundingBox();
+  const bb = geo.boundingBox;
+  const h = bb.max.y - bb.min.y;
+  const s = height / h;
+  const m = new THREE.Matrix4().makeScale(s, s, s);
+  m.setPosition(-(bb.min.x + bb.max.x) / 2 * s, -bb.min.y * s, -(bb.min.z + bb.max.z) / 2 * s);
+  geo.applyMatrix4(m);
+  geo.computeBoundingSphere();
+  return geo;
+}
+
+/**
+ * Load all twelve GLBs and build their templates. Safe to call many times: the
+ * first call does the work, later calls return the same promise. A failed file
+ * logs a warning and leaves that model out instead of breaking the game.
+ */
+export function preloadMintScenery() {
+  if (preloadPromise) return preloadPromise;
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  preloadPromise = (async () => {
+    await Promise.all(Object.entries(MINT_SCENERY).map(async ([key, cfg]) => {
+      if (TEMPLATES.has(key)) return;
+      try {
+        const gltf = await loader.loadAsync(`./assets/scenery/${cfg.file}`);
+        const meshes = [];
+        gltf.scene.traverse((o) => { if (o.isMesh) meshes.push(o); });
+        if (!meshes.length) { console.warn(`[mintscenery] ${cfg.file} has no meshes, skipped`); return; }
+        if (meshes.length > 1) console.warn(`[mintscenery] ${cfg.file} has ${meshes.length} meshes, using the first`);
+        const mesh = meshes[0];
+        mesh.updateWorldMatrix(true, false);
+        const geo = mesh.geometry.clone();
+        geo.applyMatrix4(mesh.matrixWorld);
+        dequantize(geo);
+        normalizeGeometry(geo, cfg.height);
+        TEMPLATES.set(key, { geometry: geo, material: mesh.material });
+      } catch (e) {
+        console.warn(`[mintscenery] ${cfg.file} failed to load, skipped:`, e);
+      }
+    }));
+    return TEMPLATES;
+  })();
+  return preloadPromise;
+}
+
+/** True once a model's template is loaded and ready to instance. */
+export const mintReady = (key) => TEMPLATES.has(key);
+
+/** How many of the twelve templates are loaded (12 when preload finished). */
+export const mintLoadedCount = () => TEMPLATES.size;
+
+/** One placement: { x, y, z, rot, s } — ground point, Y rotation, uniform scale. */
+function addInstanced(group, key, placements, { shadow = false, cell = 400 } = {}) {
+  const tpl = TEMPLATES.get(key);
+  if (!tpl || !placements.length) return 0;
+  const cells = new Map();
+  for (const p of placements) {
+    const k = `${Math.floor(p.x / cell)},${Math.floor(p.z / cell)}`;
+    if (!cells.has(k)) cells.set(k, []);
+    cells.get(k).push(p);
+  }
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+  const up = new THREE.Vector3(0, 1, 0);
+  for (const list of cells.values()) {
+    const im = new THREE.InstancedMesh(tpl.geometry, tpl.material, list.length);
+    list.forEach((p, i) => {
+      q.setFromAxisAngle(up, p.rot || 0);
+      m.compose(v.set(p.x, p.y, p.z), q, sc.set(p.s || 1, p.s || 1, p.s || 1));
+      im.setMatrixAt(i, m);
+    });
+    im.instanceMatrix.needsUpdate = true;
+    im.computeBoundingSphere();
+    im.castShadow = shadow;
+    im.receiveShadow = false;
+    im.userData.mint = key;
+    group.add(im);
+  }
+  return placements.length;
+}
+
+/** Scatter `count` placements of one model over open ground, clear of the track. */
+function scatter(rand, count, cx, cz, span, margin, farFromTrack, hAt, isWater) {
+  const out = [];
+  let tries = 0;
+  while (out.length < count && tries < count * 30) {
+    tries++;
+    const x = cx + (rand() - 0.5) * span;
+    const z = cz + (rand() - 0.5) * span;
+    if (!farFromTrack(x, z, margin)) continue;
+    if (isWater && isWater(x, z)) continue;
+    out.push({ x, z, rot: rand() * Math.PI * 2, s: 0.85 + rand() * 0.45, y: hAt(x, z) });
+  }
+  return out;
+}
+
+/**
+ * Mint props for a race circuit or point-to-point stage. `track` is a Track
+ * (samples with p/n/heading/wall, bounds, theme, terrainHeight,
+ * nearestGlobal). Returns the number of instances added (0 when the
+ * templates are not loaded yet).
+ */
+export function addMintSceneryForTrack(group, track, quality = 'high') {
+  if (!TEMPLATES.size) return 0;
+  const highQ = quality !== 'low';
+  const k = highQ ? 1 : 0.5;
+  const th = track.theme;
+  const rand = mulberry32(track.def.id.length * 7919 + track.count + 101);
+  const b = track.bounds;
+  const cx = (b.minX + b.maxX) / 2, cz = (b.minZ + b.maxZ) / 2;
+  const extent = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
+  const hAt = (x, z) => track.terrainHeight(x, z);
+  const farFromTrack = (x, z, margin) => track.nearestGlobal(x, z).dist > margin;
+  const isWater = th.water !== null ? (x, z) => z > b.maxZ + 60 : null;
+  const wall = track.wallOffset;
+  let n = 0;
+  const place = (key, list) => { n += addInstanced(group, key, list, { shadow: !!MINT_SCENERY[key].shadow }); };
+
+  // Scattered trees, bushes and rocks, by biome.
+  const S = (key, count, margin) => place(key, scatter(rand, Math.round(count * k), cx, cz, extent + 400, margin, farFromTrack, hAt, isWater));
+  if (th.biome === 'coast') { S('palm', 16, wall + 7); S('jungleTree', 8, wall + 7); S('bush', 12, wall + 4); S('rock', 8, wall + 4); }
+  else if (th.biome === 'forest') { S('redwood', 14, wall + 7); S('jungleTree', 10, wall + 7); S('bush', 12, wall + 4); S('rock', 10, wall + 4); S('boulder', 6, wall + 4); }
+  else if (th.biome === 'meadow') { S('jungleTree', 12, wall + 7); S('bush', 14, wall + 4); S('rock', 8, wall + 4); S('boulder', 6, wall + 4); }
+  else if (th.biome === 'desert') { S('boulder', 12, wall + 4); S('rock', 12, wall + 4); S('bush', 8, wall + 4); }
+  else if (th.biome === 'alpine') { S('redwood', 10, wall + 7); S('rock', 12, wall + 4); S('boulder', 8, wall + 4); S('bush', 6, wall + 4); }
+  if (th.buildings) { S('shop', 3, wall + 18); S('bush', 6, wall + 4); }
+
+  // Lighthouse on the coastal tracks: on land near the sea, clear of the
+  // track, and above the waterline (the ground past the track rolls down
+  // below sea level, so a fixed offset seaward would sink it).
+  if (th.water !== null) {
+    let placed = false;
+    for (const zOff of [30, 60, 100, 140]) {
+      if (placed) break;
+      for (const dx of [0.3, -0.35, 0.45]) {
+        const x = cx + extent * dx, z = b.maxZ + zOff;
+        if (hAt(x, z) > track.seaLevel + 1 && farFromTrack(x, z, wall + 12)) {
+          place('lighthouse', [{ x, z, rot: rand() * Math.PI * 2, s: 1, y: hAt(x, z) }]);
+          placed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // Roadside: lamps, traffic lights, cones and fence, all outside the wall.
+  const roadside = (idx, side, off) => {
+    const s = track.samples[idx];
+    return { x: s.p.x + s.n.x * side * (s.wall + off), z: s.p.z + s.n.z * side * (s.wall + off), s };
+  };
+  if (!th.buildings) {
+    const lamps = [];
+    // Start 52 m down-track: sample 0 already has a traffic light on each side.
+    for (let i = 26; i < track.count && lamps.length < Math.round(16 * k); i += 26) {
+      const side = (Math.floor(i / 26) % 2) ? 1 : -1;
+      const { x, z, s } = roadside(i, side, 1.6);
+      if (track.nearestGlobal(x, z).dist < s.wall + 1) continue;
+      lamps.push({ x, z, rot: rand() * Math.PI * 2, s: 1, y: hAt(x, z) });
+    }
+    place('lamp', lamps);
+  }
+  // Traffic lights at the start line, facing the oncoming cars (head faces +Z).
+  const lights = [];
+  for (const side of [-1, 1]) {
+    const { x, z, s } = roadside(0, side, 2.0);
+    lights.push({ x, z, rot: s.heading + Math.PI, s: 1, y: hAt(x, z) });
+  }
+  place('trafficLight', lights);
+  // Cones in a row along the outside of the start straight.
+  const cones = [];
+  for (let i = 4; i < 36 && cones.length < Math.round(8 * k); i += 4) {
+    const { x, z, s } = roadside(i, 1, 1.2);
+    if (track.nearestGlobal(x, z).dist < s.wall + 0.6) continue;
+    cones.push({ x, z, rot: rand() * Math.PI * 2, s: 1, y: hAt(x, z) });
+  }
+  place('cone', cones);
+  // Wooden fence along one side after the start (one segment per 2 m sample,
+  // long axis X rotated to run along the track), rural themes only.
+  if (!th.buildings) {
+    const fence = [];
+    const start = Math.min(60, track.count - 30);
+    for (let i = 0; i < 24 && fence.length < Math.round(24 * k); i++) {
+      const idx = track.wrap ? track.wrap(start + i) : (start + i) % track.count;
+      const { x, z, s } = roadside(idx, -1, 2.2);
+      if (track.nearestGlobal(x, z).dist < s.wall + 1) continue;
+      fence.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
+    }
+    place('fence', fence);
+  }
+  return n;
+}
+
+/**
+ * Mint props for the open world (Horizon). `world` is a World (samples with
+ * p/n/hw/heading, terrainHeight, nearestGlobal). Same rules as the track
+ * version: deterministic, clear of roads, out of the sea and the city.
+ * CITY bounds come from worlddef.js, passed in by the caller.
+ */
+export function addMintSceneryForWorld(group, world, city, quality = 'high') {
+  if (!TEMPLATES.size) return 0;
+  const highQ = quality !== 'low';
+  const k = highQ ? 1 : 0.5;
+  const rand = mulberry32(31337);
+  const hAt = (x, z) => world.terrainHeight(x, z);
+  const inCity = (x, z) => x > city.x0 - 90 && x < city.x1 + 90 && z > city.z0 - 90 && z < city.z1 + 90;
+  const nearRoad = (x, z, gap) => {
+    const near = world.nearestGlobal(x, z, 2);
+    return near.idx >= 0 && near.dist - world.samples[near.idx].hw < gap;
+  };
+  let n = 0;
+  const place = (key, list) => { n += addInstanced(group, key, list, { shadow: !!MINT_SCENERY[key].shadow }); };
+
+  const scatterWorld = (key, count, gap, extra) => {
+    const list = [];
+    let tries = 0;
+    while (list.length < count && tries < count * 40) {
+      tries++;
+      const x = (rand() - 0.5) * 5600, z = (rand() - 0.5) * 5600;
+      if (coastDist(x, z) < 40) continue;   // in the sea or on the beach edge
+      if (inCity(x, z)) continue;
+      if (nearRoad(x, z, gap)) continue;
+      if (extra && !extra(x, z)) continue;
+      list.push({ x, z, rot: rand() * Math.PI * 2, s: 0.85 + rand() * 0.45, y: hAt(x, z) });
+    }
+    place(key, list);
+  };
+  // Palms only near the shore; redwoods in the north half.
+  scatterWorld('palm', Math.round(14 * k), 8, (x, z) => coastDist(x, z) < 130);
+  scatterWorld('jungleTree', Math.round(12 * k), 10);
+  scatterWorld('redwood', Math.round(8 * k), 10, (x, z) => z < 1200);
+  scatterWorld('bush', Math.round(14 * k), 6);
+  scatterWorld('rock', Math.round(10 * k), 6);
+  scatterWorld('boulder', Math.round(6 * k), 6);
+
+  // Lighthouse on the shore, on land: try a few angles round the island.
+  for (const th of [Math.PI / 2, Math.PI / 2 + 0.4, Math.PI / 2 - 0.4, Math.PI]) {
+    const r = 2500;
+    const x = Math.cos(th) * r, z = Math.sin(th) * r;
+    if (coastDist(x, z) > 35 && hAt(x, z) > SEA_LEVEL + 1 && !nearRoad(x, z, 15) && !inCity(x, z)) {
+      place('lighthouse', [{ x, z, rot: 0, s: 1, y: hAt(x, z) }]);
+      break;
+    }
+  }
+  // Two shops just outside the city.
+  place('shop', [
+    { x: city.x0 - 130, z: (city.z0 + city.z1) / 2, rot: Math.PI / 2, s: 1, y: hAt(city.x0 - 130, (city.z0 + city.z1) / 2) },
+    { x: (city.x0 + city.x1) / 2, z: city.z1 + 130, rot: 0, s: 1, y: hAt((city.x0 + city.x1) / 2, city.z1 + 130) },
+  ]);
+
+  // Roadside lamps along the roads, alternating sides.
+  const lamps = [];
+  for (let i = 0; i < world.count && lamps.length < Math.round(18 * k); i += 40) {
+    const s = world.samples[i];
+    const side = (Math.floor(i / 40) % 2) ? 1 : -1;
+    const x = s.p.x + s.n.x * side * (s.hw + 1.6), z = s.p.z + s.n.z * side * (s.hw + 1.6);
+    if (inCity(x, z)) continue;
+    lamps.push({ x, z, rot: rand() * Math.PI * 2, s: 1, y: hAt(x, z) });
+  }
+  place('lamp', lamps);
+  // Cones and a fence run near the Festival hub (world.garages[0] is the HQ).
+  const hub = world.garages && world.garages[0];
+  if (hub) {
+    const cones = [];
+    for (let i = 0; i < 6; i++) cones.push({ x: hub.x + 14 + i * 2.2, z: hub.z + 10, rot: 0, s: 1, y: hAt(hub.x + 14 + i * 2.2, hub.z + 10) });
+    place('cone', cones);
+    const fence = [];
+    for (let i = 0; i < 12; i++) fence.push({ x: hub.x - 20 + i * 2.1, z: hub.z + 16, rot: Math.PI / 2, s: 1, y: hAt(hub.x - 20 + i * 2.1, hub.z + 16) });
+    place('fence', fence);
+    place('trafficLight', [
+      { x: hub.x + 8, z: hub.z - 8, rot: Math.PI, s: 1, y: hAt(hub.x + 8, hub.z - 8) },
+      { x: hub.x - 8, z: hub.z - 8, rot: 0, s: 1, y: hAt(hub.x - 8, hub.z - 8) },
+    ]);
+  }
+  return n;
+}
