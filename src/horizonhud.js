@@ -29,7 +29,7 @@ export class HorizonHUD {
     this.el.innerHTML = `
       <div class="hz-top-left">
         <div class="hz-mode">VELOCITY ISLE</div>
-        <div class="hz-region">—</div>
+        <div class="hz-region">Velocity Isle</div>
         <div class="hz-road"></div>
       </div>
       <div class="hz-top-right">
@@ -154,7 +154,7 @@ export class HorizonHUD {
         : `${key} Open the garage at <b>${e.name}</b> · switch car, paint, upgrade`;
       else if (e.kind === 'series') {
         const st = hz.seriesStatus(e.series);
-        html = st.locked ? `🔒 <b>${e.name}</b> · ${st.text.replace('Locked: ', '')} <span class="meta">(${touch ? 'tap' : 'Enter'} for details)</span>`
+        html = st.locked ? `<b>${e.name}</b> · ${st.text.replace('Locked: ', '')} <span class="meta">(${touch ? 'tap' : 'Enter'} for details)</span>`
           : `${key} <b>${e.name}</b> · ${st.text}${st.next ? ` · next: ${st.nextName || ''}` : ''}`;
       } else html = `${key} Start <b>${e.name}</b> · ${e.track.kind === 'stage' ? 'point-to-point stage' : `${e.laps} laps`} · ${e.ai} rivals${hz.prog.events[e.id] ? ` · best P${hz.prog.events[e.id]}` : ''}`;
       if (q.prompt.innerHTML !== html) q.prompt.innerHTML = html;
