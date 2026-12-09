@@ -37,11 +37,11 @@
   <link rel="alternate icon" href="./assets/favicon.ico" sizes="16x16 32x32 48x48" />
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" sizes="180x180" />
   <link rel="manifest" href="./site.webmanifest" />
-  <meta name="theme-color" content="#ff5a1f" />
-  <!-- Velocity Isle design system fonts (Google Stitch): Lexend display, Instrument Sans UI, Red Hat Mono telemetry. Falls back to system fonts offline. -->
+  <meta name="theme-color" content="#ff6b1a" />
+  <!-- Velocity Isle fonts: Lexend Bold for titles, Instrument Sans for body. Falls back to system fonts offline. -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Lexend:wght@700;800&family=Instrument+Sans:wght@400;500;600;700&family=Red+Hat+Mono:wght@600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Lexend:wght@700;800&family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./style.css" />
   <!-- without JavaScript the loading screen would never clear: show the About section instead -->
   <noscript><style>#loading { display: none; }</style></noscript>
@@ -99,6 +99,12 @@
     <p class="tagline">Free 3D car racing game in your browser</p>
     <div class="bar" aria-hidden="true"></div>
     <div class="sub" role="status">Loading engine…</div>
+    <div class="skel-wrap" aria-hidden="true">
+      <div class="skel row"><span class="skel"></span><span class="skel"></span></div>
+      <div class="skel btn"></div>
+      <div class="skel btn"></div>
+      <div class="skel line short"></div>
+    </div>
   </div>
 
   <!-- About the game: plain HTML so it works without JavaScript; the game moves it behind the
@@ -171,7 +177,9 @@
       </details>
 
       <p class="about-links">Velocity Isle is open source: <a href="https://github.com/uzairkadher/velocity-isle">view the code on GitHub</a> ·
-      <a href="./showroom.html">Open the car showroom</a></p>
+      <a href="./showroom.html">Open the car showroom</a> ·
+      <a href="#" data-legal="tos">Terms of Service</a> ·
+      <a href="#" data-legal="privacy">Privacy Policy</a></p>
     </div>
   </section>
 
