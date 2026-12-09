@@ -30,7 +30,7 @@ export class HUD {
         </div>
         <canvas class="minimap" width="220" height="220"></canvas>
         <div class="msg"><span class="main"></span><span class="sub"></span></div>
-        <div class="wrong hidden">⚠ WRONG WAY</div>`;
+        <div class="wrong hidden">WRONG WAY</div>`;
       const q = (sel) => el.querySelector(sel);
       this.panels.push({
         el, pos: q('.pos b'), lap: q('.lap b'), lapSpan: q('.lap span'), lapTime: q('.time:nth-of-type(4) b'), best: q('.time:nth-of-type(5) b'),
@@ -127,7 +127,7 @@ export class HUD {
         const list = race.ranking || race.cars;
         const top = list.slice(0, 5);
         if (!top.includes(car)) top.push(car);
-        p.standings.innerHTML = top.map(c => `<div class="${c === car ? 'me' : ''}"><span>${c.rank}</span><span>${c.name}</span>${c.finished ? '<span>🏁</span>' : ''}</div>`).join('');
+        p.standings.innerHTML = top.map(c => `<div class="${c === car ? 'me' : ''}"><span>${c.rank}</span><span>${c.name}</span>${c.finished ? '<span> · done</span>' : ''}</div>`).join('');
       }
     });
   }
