@@ -24,23 +24,28 @@
   <link rel="alternate icon" href="./assets/favicon.ico" sizes="16x16 32x32 48x48" />
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" sizes="180x180" />
   <link rel="manifest" href="./site.webmanifest" />
-  <meta name="theme-color" content="#ff5a1f" />
+  <meta name="theme-color" content="#ff6b1a" />
   <script type="importmap">
     { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
   </script>
   <style>
-    html, body { margin: 0; height: 100%; background: #0b0d12; color: #e8ecf4; font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
+    html, body { margin: 0; height: 100%; background: #0a141a; color: #e8ecf4; font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
     canvas { display: block; width: 100%; height: 100%; touch-action: none; }
-    #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; background: linear-gradient(transparent, rgba(0,0,0,.7)); }
-    #bar button { flex: none; background: #1b1f2a; color: #e8ecf4; border: 1px solid #2c3242; border-radius: 8px; padding: 8px 12px; cursor: pointer; font: inherit; }
-    #bar button.on { background: #ff5a1f; border-color: #ff5a1f; color: #fff; }
+    #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; background: rgba(10,20,26,.85); border-top: 1px solid #1f3d38; }
+    #bar button { flex: none; background: #0d1b1f; color: #e8ecf4; border: 1px solid #33514b; border-radius: 12px; padding: 8px 12px; cursor: pointer; font: inherit; }
+    #bar button.on { background: #ff6b1a; border-color: #ff6b1a; color: #0a141a; }
     #info { position: fixed; top: 14px; left: 16px; right: 16px; pointer-events: none; }
     #info h1 { margin: 0; font-size: 22px; }
     #info p { margin: 4px 0 0; max-width: 520px; color: #aab3c5; }
-    #info a { pointer-events: auto; display: inline-block; margin-bottom: 6px; color: #ffb347; font-weight: 600; text-decoration: none; }
+    #info a { pointer-events: auto; display: inline-block; margin-bottom: 6px; color: #00e5c7; font-weight: 600; text-decoration: none; }
     #info a:hover, #info a:focus-visible { color: #fff; text-decoration: underline; }
+    /* skeleton placeholders until the first car loads */
+    #info h1.skel, #info p.skel { background: rgba(255,255,255,.09); border-radius: 12px; color: transparent; animation: skelpulse 1.2s ease-in-out infinite; }
+    #info h1.skel { min-height: 26px; }
+    #info p.skel { min-height: 40px; }
+    @keyframes skelpulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
     #colors { position: fixed; top: 14px; right: 16px; display: flex; gap: 6px; }
-    #colors i { width: 22px; height: 22px; border-radius: 50%; cursor: pointer; border: 2px solid #0b0d12; box-shadow: 0 0 0 1px #3a4152; }
+    #colors i { width: 22px; height: 22px; border-radius: 50%; cursor: pointer; border: 2px solid #0a141a; outline: 1px solid #33514b; }
     body.shot #bar, body.shot #info, body.shot #colors { display: none; }
     /* narrow phone: the colour dots get their own row under the title (they
        used to overlap the description), and the car bar wraps into rows so
@@ -56,7 +61,7 @@
 </head>
 <body>
   <canvas id="c"></canvas>
-  <div id="info"><a href="./">← Back to Velocity Isle</a><h1></h1><p></p></div>
+  <div id="info"><a href="./">← Back to Velocity Isle</a><h1 class="skel"></h1><p class="skel"></p></div>
   <div id="colors"></div>
   <div id="bar"></div>
   <script type="module">
@@ -100,8 +105,10 @@
       mesh = buildCarMesh(CARS.find(c => c.id === carId)?.shape || carId, color);
       scene.add(mesh);
       const car = CARS.find(c => c.id === carId);
-      document.querySelector('#info h1').textContent = car ? car.name : carId;
-      document.querySelector('#info p').textContent = car ? car.desc : '';
+      const h1 = document.querySelector('#info h1'), p = document.querySelector('#info p');
+      h1.classList.remove('skel'); p.classList.remove('skel');
+      h1.textContent = car ? car.name : carId;
+      p.textContent = car ? car.desc : '';
       document.querySelectorAll('#bar button').forEach(b => b.classList.toggle('on', b.dataset.id === carId));
     }
     const bar = document.getElementById('bar');
