@@ -565,7 +565,11 @@ class App {
     platform.gameplayStop();
     const ctx = { ...this.raceCtx };
     const me = results.find(r => r.isPlayer && r.playerIndex === 0);
-    if (me && me.bestLap && ctx.carId && recordBestLap(this.profile, ctx.trackId, ctx.carId, me.bestLap)) ctx.newBest = me.bestLap;
+    if (me && me.bestLap && ctx.carId) {
+      const lap = recordBestLap(this.profile, ctx.trackId, ctx.carId, me.bestLap);
+      if (lap.newBest) ctx.newBest = me.bestLap;
+      if (!lap.cloudOk) this._reportSaveFailure(true); // VEL-AUD-001: best lap kept locally, cloud sync failed
+    }
     if (ctx.mode === 'timetrial' && this.race) {
       const g = this.race.ghostCandidate();
       const key = `${ctx.trackId}:${ctx.carId}`;
@@ -583,6 +587,7 @@ class App {
     }
     if (ctx.mode === 'career') {
       ctx.career = applyCareerResult(this.profile, ctx.seriesId, results);
+      if (!ctx.career.cloudOk) this._reportSaveFailure(true); // VEL-AUD-001: points/prize kept locally, cloud sync failed
       this._refreshIdleCars();
     }
     if (ctx.mode === 'horizon' && me && this.horizon) {
@@ -687,20 +692,23 @@ class App {
   }
 
   /** A failed cloud save must be visible, never silent: log it and tell the
-   * player (throttled to once a minute so autosaves cannot spam). The career
-   * data is still kept in the local fallback copy. */
-  _reportSaveFailure() {
+   * player. Autosaves are throttled to once a minute so they cannot spam;
+   * a purchase or race result is a transaction the player just made, so its
+   * warning always shows (force). The career data is still kept in the
+   * local fallback copy. */
+  _reportSaveFailure(force = false) {
     console.warn('[save] cloud save failed — progress kept on this device only', platform.storageError || '');
     const now = Date.now();
-    if (now - (this._lastSaveWarn || 0) > 60000) {
-      this._lastSaveWarn = now;
-      this.ui.toast('Cloud save failed — progress saved on this device only', 5000);
-    }
+    if (!force && now - (this._lastSaveWarn || 0) <= 60000) return;
+    this._lastSaveWarn = now;
+    this.ui.toast('Cloud save failed — progress saved on this device only', 5000);
   }
   resetProfile() { this.profile = resetProfile(); this.setup = null; this._refreshIdleCars(); this.input.setTouchPrefs(this.profile.settings.touch); }
-  buyCar(id, paint) { const ok = buyCar(this.profile, id, paint); if (ok) this._refreshIdleCars(); return ok; }
-  buyUpgrade(carId, upId) { return buyUpgrade(this.profile, carId, upId); }
-  restartSeries(id) { restartSeries(this.profile, id); }
+  // VEL-AUD-001: a purchase goes through locally even when the cloud save fails;
+  // the failure is reported at the moment of the transaction, never silently.
+  buyCar(id, paint) { const r = buyCar(this.profile, id, paint); if (r.ok) { this._refreshIdleCars(); if (!r.cloudOk) this._reportSaveFailure(true); } return r.ok; }
+  buyUpgrade(carId, upId) { const r = buyUpgrade(this.profile, carId, upId); if (r.ok && !r.cloudOk) this._reportSaveFailure(true); return r.ok; }
+  restartSeries(id) { if (!restartSeries(this.profile, id)) this._reportSaveFailure(true); }
 
   toggleFullscreen() {
     if (document.fullscreenElement) document.exitFullscreen?.();
@@ -738,12 +746,15 @@ try {
   platform.loadingStart();
   window.app = new App();
 } catch (err) {
-  // No WebGL (or another start-up failure): clear the loading screen and show the About page instead.
+  // No WebGL (or another start-up failure): close the loading lifecycle
+  // (VEL-AUD-002: exactly once, guarded in platform.loadingStop), clear the
+  // loading screen and show the About page instead.
   console.error(err);
+  try { platform.loadingStop(); } catch { /* loadingStop must never break the fallback */ }
   document.getElementById('loading')?.remove();
   const about = document.getElementById('about');
   if (about) {
-    about.querySelectorAll('.about-back, .about-done').forEach((b) => b.remove());
+    about.querySelectorAll('.about-backbar, .about-back, .about-done').forEach((b) => b.remove());
     about.querySelector('.about-panel')?.insertAdjacentHTML('afterbegin', '<p class="notice">Velocity Isle could not start: this browser or device does not seem to support WebGL. Try a current version of Chrome, Edge, Firefox or Safari, with hardware acceleration turned on.</p>');
     about.classList.remove('hidden');
   }
