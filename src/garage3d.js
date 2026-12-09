@@ -9,16 +9,16 @@ import { releaseShadowTextures } from './scenekit.js';
 
 const THEMES = {
   dealer: {   // night showroom: glossy dark floor, cool white light, the city through the glass
-    bg: 0x0a1020, fog: [26, 70], floor: 0x111827, floorRough: 0.28, floorMetal: 0.65, disc: 0x1e293b, accent: 0x38bdf8,
-    hemi: [0xbfd7ff, 0x0f172a, 1.35], key: 2.6, rimColor: 0x38bdf8, rim: 1.8, exposure: 1.05, envBg: 0x26334a,
+    bg: 0x0a141a, fog: [26, 70], floor: 0x111827, floorRough: 0.28, floorMetal: 0.65, disc: 0x1e293b, accent: 0x00e5c7,
+    hemi: [0xbfd7ff, 0x0f172a, 1.35], key: 2.6, rimColor: 0x00e5c7, rim: 1.8, exposure: 1.05, envBg: 0x26334a,
   },
   hq: {       // the festival garage: dark polished concrete, orange festival light
-    bg: 0x0b0d12, fog: [18, 46], floor: 0x14161c, floorRough: 0.35, floorMetal: 0.5, disc: 0x1f2230, accent: 0xff5a1f,
-    hemi: [0x8ab4ff, 0x1a1c24, 1.4], key: 2.6, rimColor: 0xff5a1f, rim: 2.2, exposure: 1.05, envBg: 0x2a3140,
+    bg: 0x0a141a, fog: [18, 46], floor: 0x14161c, floorRough: 0.35, floorMetal: 0.5, disc: 0x1f2230, accent: 0xff6b1a,
+    hemi: [0x8ab4ff, 0x1a1c24, 1.4], key: 2.6, rimColor: 0xff6b1a, rim: 2.2, exposure: 1.05, envBg: 0x2a3140,
   },
   tuning: {   // workshop: warm amber work lights, oily floor
-    bg: 0x17130f, fog: [16, 42], floor: 0x231e19, floorRough: 0.55, floorMetal: 0.3, disc: 0x2c2620, accent: 0xf97316,
-    hemi: [0xffd9b0, 0x1c1814, 1.3], key: 2.4, rimColor: 0xf97316, rim: 1.8, exposure: 1.05, envBg: 0x3a3028,
+    bg: 0x17130f, fog: [16, 42], floor: 0x231e19, floorRough: 0.55, floorMetal: 0.3, disc: 0x2c2620, accent: 0xff6b1a,
+    hemi: [0xffd9b0, 0x1c1814, 1.3], key: 2.4, rimColor: 0xff6b1a, rim: 1.8, exposure: 1.05, envBg: 0x3a3028,
   },
 };
 
