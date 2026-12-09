@@ -131,6 +131,9 @@ class App {
     this.ui = new UI(this);
     this.race = null;
     this.horizon = null;
+    this.demo = null;          // attract-mode race behind the main menu (or null)
+    this._demoIdx = 0;         // rotates the demo through a few circuits
+    this._demoFailures = 0;
     this.raceCtx = null;
     this.lastRaceConfig = null;
     this.paused = false;
@@ -208,17 +211,17 @@ class App {
   // A showroom with the player's current car, shown behind the menus.
   _buildIdleScene() {
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x0b0d12);
-    scene.fog = new THREE.Fog(0x0b0d12, 18, 45);
+    scene.background = new THREE.Color(0x0a141a);
+    scene.fog = new THREE.Fog(0x0a141a, 18, 45);
     scene.add(new THREE.HemisphereLight(0x8ab4ff, 0x1a1c24, 1.6));
     const key = new THREE.SpotLight(0xffffff, 260, 40, 0.42, 0.6, 1.6); key.position.set(2, 11, 4); key.castShadow = true; key.shadow.mapSize.set(1024, 1024); scene.add(key); scene.add(key.target);
-    const rim = new THREE.DirectionalLight(0xff5a1f, 2.5); rim.position.set(-6, 3, -6); scene.add(rim);
-    const fill = new THREE.DirectionalLight(0x4a7dff, 1.2); fill.position.set(6, 2, -4); scene.add(fill);
+    const rim = new THREE.DirectionalLight(0xff6b1a, 2.5); rim.position.set(-6, 3, -6); scene.add(rim);
+    const fill = new THREE.DirectionalLight(0x00e5c7, 1.2); fill.position.set(6, 2, -4); scene.add(fill);
     const floor = new THREE.Mesh(new THREE.CircleGeometry(30, 48), new THREE.MeshStandardMaterial({ color: 0x14161c, roughness: 0.35, metalness: 0.5 }));
     floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
     const disc = new THREE.Mesh(new THREE.CylinderGeometry(3.6, 3.8, 0.12, 48), new THREE.MeshStandardMaterial({ color: 0x1f2230, roughness: 0.3, metalness: 0.6 }));
     disc.position.y = 0.06; disc.receiveShadow = true; scene.add(disc);
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(3.7, 0.04, 8, 64), new THREE.MeshStandardMaterial({ color: 0xff5a1f, emissive: 0xff5a1f, emissiveIntensity: 2 }));
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(3.7, 0.04, 8, 64), new THREE.MeshStandardMaterial({ color: 0xff6b1a, emissive: 0xff6b1a, emissiveIntensity: 2 }));
     ring.rotation.x = Math.PI / 2; ring.position.y = 0.13; scene.add(ring);
     // simple reflections for the paint
     const pm = new THREE.PMREMGenerator(this.renderer);
@@ -260,6 +263,7 @@ class App {
     if (this.idle) { this.idle.camera.aspect = w / h; this.idle.camera.fov = fitFov(40, w / h); this.idle.camera.updateProjectionMatrix(); }
     if (this.race) this.race.resize();
     if (this.horizon) this.horizon.resize();
+    if (this.demo) this.demo.resize();
   }
 
   // ------------------------------------------------------------ Phones: portrait + landscape, full screen
@@ -299,7 +303,7 @@ class App {
     } catch (e) { /* refused */ }
   }
 
-  /** The ⛶ button: full screen where the browser allows it, otherwise how to get it (iPhone). */
+  /** The fullscreen button: full screen where the browser allows it, otherwise how to get it (iPhone). */
   fullscreenTap() {
     if (this.fullscreenSupported()) this.enterFullscreen();
     else this.ui.toast('For full screen on iPhone: tap Share, then “Add to Home Screen”, and open Velocity Isle from your home screen.', 7000);
@@ -342,6 +346,20 @@ class App {
         if (this.garage3d) { this.garage3d.update(dt); this.garage3d.render(); }   // inside a garage: its room instead of the island
         else this.horizon.render();
       }
+    } else if (this.demo) {
+      // Attract mode: a live AI race behind the menu. Any error here must
+      // never break the menu: after two bad frames the demo stops and the
+      // turntable showroom takes over.
+      try {
+        if (!this.paused) this.demo.update(dt);
+        // update() can finish the demo (onFinish stops it and restarts a new
+        // one): only render while a demo is still live.
+        if (this.demo) this.demo.render();
+      } catch (e) {
+        console.warn('[demo] frame failed, stopping demo', e);
+        this._demoFailures = (this._demoFailures || 0) + 1;
+        if (this._demoFailures >= 2) this._stopDemo();
+      }
     } else if (this.idle) {
       this.idle.t += dt;
       this.idle.pivot.rotation.y = this.idle.t * 0.35;
@@ -353,6 +371,59 @@ class App {
       this.renderer.render(this.idle.scene, this.idle.camera);
     }
     this.input.endFrame();
+  }
+
+  // ------------------------------------------------------------ Attract-mode demo
+  /** Circuits the menu demo rotates through (short, varied scenery). */
+  static DEMO_TRACKS = ['sunrise', 'coastal', 'monza', 'pinecrest'];
+
+  /** Start the live demo behind the main menu: an AI-driven race on a real
+   * circuit, chase camera, muted, looping. Safe to call any time: it starts
+   * only on the menu (no race, no world, no demo already running) and any
+   * failure leaves the turntable showroom in place, never a blank screen. */
+  async _startDemo() {
+    if (this.demo || this.race || this.horizon) return;
+    if (document.hidden) return;
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;   // keep the turntable
+    try {
+      // Let the menu paint first, then build the race world in the background.
+      await new Promise((r) => setTimeout(r, 400));
+      if (this.demo || this.race || this.horizon || document.hidden) return;
+      await this._mintReadySoon();
+      if (this.demo || this.race || this.horizon || document.hidden) return;
+      const track = getTrack(App.DEMO_TRACKS[this._demoIdx % App.DEMO_TRACKS.length]);
+      this._demoIdx++;
+      const car = getCar(this.profile.selected);
+      // The "player" car is AI-driven (autopilot, set by the Race when
+      // attract is true); the five AI opponents use the quick-race field.
+      const players = [this._playerEntry(
+        { name: 'Velocity', colorIndex: paintOf(this.profile), control: 'wasd' }, 0,
+        effectiveStats(car, { engine: 2, tires: 2, brakes: 2, aero: 2 }), car.shape)];
+      const ai = quickField(5, 0.8, car.id);
+      this.demo = new Race({
+        renderer: this.renderer,
+        config: { track, laps: 3, players, ai, mode: 'quick', quality: this.profile.settings.quality, attract: true },
+        input: this.input, audio: this.audio,
+        onFinish: () => { this._stopDemo(); this._startDemo(); },   // loop: next circuit
+      });
+      this.demo.players[0].autopilot = true;
+      // The Race constructor shows the HUD layer and the touch controls: the
+      // demo is a backdrop, so both stay hidden.
+      document.getElementById('hud-layer').classList.add('hidden');
+      this.input.setTouchVisible(false);
+      this._demoFailures = 0;
+    } catch (e) {
+      console.warn('[demo] could not start, keeping the turntable', e);
+      this.demo = null;
+    }
+  }
+
+  /** Stop the demo cleanly (entering any mode) and leave nothing behind. */
+  _stopDemo() {
+    if (!this.demo) return;
+    try { this.demo.dispose(); } catch (e) { /* already gone */ }
+    this.demo = null;
+    this.input.setTouchVisible(false);
   }
 
   // ------------------------------------------------------------ Races
@@ -408,9 +479,16 @@ class App {
   openGarage(marker = this.horizon && this.horizon.world.garages[0]) {
     const hz = this.horizon;
     if (this.garage3d) this.garage3d.dispose();
-    this.garage3d = new GarageStage(this.renderer, marker.type);
     document.body.classList.add('in-garage');   // hides the driving HUD
-    this._worldPanel((close) => this.ui.garage({ inWorld: true, mode: marker.type, name: marker.name, stage: this.garage3d, onClose: close }), () => {
+    // Skeleton while the 3D room builds, so the tap never lands on a blank screen.
+    this._worldPanel((close) => {
+      this.ui.skeletonScreen('Garage');
+      setTimeout(() => {
+        if (!this.ui.worldPanelClose) return;   // the panel was closed already
+        this.garage3d = new GarageStage(this.renderer, marker.type);
+        this.ui.garage({ inWorld: true, mode: marker.type, name: marker.name, stage: this.garage3d, onClose: close });
+      }, 60);
+    }, () => {
       this._closeGarageStage();
       hz.swapCar(); hz.onGarageClosed();
     });
@@ -459,6 +537,7 @@ class App {
 
   // ------------------------------------------------------------ Free Roam
   async startHorizon() {
+    this._stopDemo();
     await this._mintReadySoon();
     this.disposeRace();
     this.disposeHorizon();
@@ -550,6 +629,7 @@ class App {
   }
 
   async startRace(config, ctx) {
+    this._stopDemo();
     await this._mintReadySoon();
     this.disposeRace();
     this.lastRaceConfig = { config, ctx };
@@ -581,7 +661,7 @@ class App {
           if (res.pruned) console.info(`[ghost] saved ${key}, pruned ${res.pruned} older ghost(s)`);
         } else {
           console.warn(`[ghost] not saved (${res.reason}): ${key}`);
-          this.ui.toast('Ghost too large to save — best lap kept for this session only', 4000);
+          this.ui.toast('Ghost too large to save. Best lap kept for this session only', 4000);
         }
       }
     }
@@ -677,17 +757,17 @@ class App {
     const now = Date.now();
     if (now - (this._lastAudioWarn || 0) < 30000) return;
     this._lastAudioWarn = now;
-    this.ui.toast('Sound is paused — tap anywhere to restore it', 5000);
+    this.ui.toast('Sound is paused. Tap anywhere to restore it', 5000);
   }
 
   /** Storage is memory-only (VEL-003): the save landed, but it is lost on
    * reload. Say so plainly, throttled so autosaves cannot spam. */
   _reportTemporarySave() {
-    console.warn('[save] storage is memory-only — progress will be lost on reload');
+    console.warn('[save] storage is memory-only. Progress will be lost on reload');
     const now = Date.now();
     if (now - (this._lastTempSaveWarn || 0) > 60000) {
       this._lastTempSaveWarn = now;
-      this.ui.toast('Progress is temporary — this browser is blocking storage, so it will be lost when you reload', 7000);
+      this.ui.toast('Progress is temporary. This browser is blocking storage, so it will be lost when you reload', 7000);
     }
   }
 
@@ -697,11 +777,11 @@ class App {
    * warning always shows (force). The career data is still kept in the
    * local fallback copy. */
   _reportSaveFailure(force = false) {
-    console.warn('[save] cloud save failed — progress kept on this device only', platform.storageError || '');
+    console.warn('[save] cloud save failed. Progress kept on this device only', platform.storageError || '');
     const now = Date.now();
     if (!force && now - (this._lastSaveWarn || 0) <= 60000) return;
     this._lastSaveWarn = now;
-    this.ui.toast('Cloud save failed — progress saved on this device only', 5000);
+    this.ui.toast('Cloud save failed. Progress saved on this device only', 5000);
   }
   resetProfile() { this.profile = resetProfile(); this.setup = null; this._refreshIdleCars(); this.input.setTouchPrefs(this.profile.settings.touch); }
   // VEL-AUD-001: a purchase goes through locally even when the cloud save fails;
