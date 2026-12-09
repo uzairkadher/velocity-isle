@@ -11,7 +11,7 @@ publication. The in-game credits are in `CREDITS.md` at the repo root.
 | Mint models — 7 playable cars + 12 scenery models | https://github.com/mintdotgg/free-3d-models | CC0 1.0 | `mint-cc0.txt` (copy of the repo LICENSE file) |
 | Polyfork models — 5 traffic vehicles, 5 road props, 2 nature models | https://polyfork.dev/assets · https://polyfork.dev/licensing | CC BY 4.0 **or** Polyfork licence, your pick (GLB mesh files only) | `polyfork-licence.txt` (licensing page text) |
 | Poly Haven — asphalt + grass textures, sky HDRI (HDRI not used in-game; see below) | https://polyhaven.com/license | CC0 1.0 | `polyhaven-cc0.txt` (licence page text) |
-| 3DAssets.dev — oak, entry barrier, fern, dune grass, beach umbrella | https://3dassets.dev/ | CC0 1.0 | `3dassets-dev.txt` (homepage text stating "Free · CC0") |
+| 3DAssets.dev — oak, entry barrier, fern, dune grass, beach umbrella | https://3dassets.dev/ | CC0 1.0 | `3dassets-dev.txt` (per-model record: site title, pack, downloaded file, size, triangles, in-game file and where used; site FAQ quoted for the CC0 statement; per-model source page URLs were not recorded at download time, stated in the file) |
 | Google Fonts — Lexend, Instrument Sans, Red Hat Mono | https://fonts.google.com | SIL Open Font License 1.1 | `google-fonts-ofl.txt` (Lexend OFL text; the same OFL 1.1 covers all three families) |
 
 Notes:
