@@ -34,6 +34,8 @@ function loadAdapter() {
 
 let impl = createWebPlatform(hooks);
 const web = impl;
+/** The loading lifecycle has exactly one completion event (VEL-AUD-002). */
+let loadingStopped = false;
 /** A portal adapter may leave a method out: the web version answers instead, so a call can never throw. */
 const call = (name, ...args) => (impl[name] ?? web[name])?.(...args);
 
@@ -91,7 +93,15 @@ export const platform = {
   },
 
   loadingStart: () => call('loadingStart'),
-  loadingStop: () => call('loadingStop'),
+  /** VEL-AUD-002: the loading lifecycle closes exactly once, on success (the App
+   * constructor) or on a start-up failure (the boot catch in main.js). A second
+   * call — e.g. a constructor that threw after its own loadingStop — is a no-op,
+   * so the portal never sees a duplicate completion event. */
+  loadingStop: () => {
+    if (loadingStopped) return;
+    loadingStopped = true;
+    call('loadingStop');
+  },
   /** Call when real play begins and when it stops (menu, pause, death). Repeats are ignored by the adapters. */
   gameplayStart: () => call('gameplayStart'),
   gameplayStop: () => call('gameplayStop'),
@@ -134,7 +144,4 @@ export const platform = {
     adEndFns.add(fn);
     return () => adEndFns.delete(fn);
   },
-
-  /** Portal-specific extras (invite links, rooms): `platform.extra("inviteLink", code)`. Undefined when absent. */
-  extra: (name, ...args) => impl[name]?.(...args),
 };
