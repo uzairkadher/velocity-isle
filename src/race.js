@@ -15,7 +15,9 @@ export class Race {
   /**
    * @param {object} o
    * @param {THREE.WebGLRenderer} o.renderer
-   * @param {object} o.config  { track, laps, players:[], ai:[], mode, quality }
+   * @param {object} o.config  { track, laps, players:[], ai:[], mode, quality, attract }
+   * attract: the main-menu demo. The player car is AI-driven, the HUD stays
+   * hidden and no audio is made at all (no engine voices, no beeps, no crowd).
    * @param {Input} o.input
    * @param {AudioSystem} o.audio
    * @param {function} o.onFinish(results)
@@ -23,6 +25,7 @@ export class Race {
   constructor(o) {
     this.renderer = o.renderer;
     this.config = o.config;
+    this.attract = !!o.config.attract;
     this.input = o.input;
     this.audio = o.audio;
     this.onFinish = o.onFinish;
@@ -170,6 +173,10 @@ export class Race {
   }
 
   _setupAudio() {
+    // Attract mode: muted by construction. No AudioContext is created here
+    // and no engine voices exist, so updateEngine/updateCrowd stay silent
+    // even after the player taps (which inits audio for menu clicks).
+    if (this.attract) { this.engineVoices = this.players.map(() => null); return; }
     this.audio.init();
     this.engineVoices = this.players.map(() => this.audio.createEngine({ road: true }));
   }
@@ -208,9 +215,9 @@ export class Race {
       const n = Math.ceil(this.countdown);
       if (n !== this.lastCount) {
         this.lastCount = n;
-        if (n >= 1 && n <= 3) { this.hud.showCountdown(String(n)); this.audio.countdown(n); this.track.setStartLights(4 - n, false); }
+        if (n >= 1 && n <= 3) { this.hud.showCountdown(String(n)); if (!this.attract) this.audio.countdown(n); this.track.setStartLights(4 - n, false); }
         if (n <= 0) {
-          this.hud.showCountdown('GO!', true); this.audio.countdown(0); this.track.setStartLights(0, true); this.state = 'racing'; this.time = 0;
+          this.hud.showCountdown('GO!', true); if (!this.attract) this.audio.countdown(0); this.track.setStartLights(0, true); this.state = 'racing'; this.time = 0;
           for (const c of this.cars) c.lapStart = 0;
           if (this.ghost && this.track.open) this.recording = { step: 0.2, samples: [], lapTime: null };
         }
@@ -256,8 +263,8 @@ export class Race {
     // Cameras, audio, fx
     this.players.forEach((car, i) => {
       const cam = this.cameras[i];
-      if (car.wallHit > 4) { cam.userData.shake = Math.min(0.6, car.wallHit * 0.05); this.audio.impact(car.wallHit); }
-      if (car.carHit > 1.5) { cam.userData.shake = Math.max(cam.userData.shake, crashShake(car.carHit)); this.audio.impact(car.carHit); }
+      if (car.wallHit > 4) { cam.userData.shake = Math.min(0.6, car.wallHit * 0.05); if (!this.attract) this.audio.impact(car.wallHit); }
+      if (car.carHit > 1.5) { cam.userData.shake = Math.max(cam.userData.shake, crashShake(car.carHit)); if (!this.attract) this.audio.impact(car.carHit); }
       car.carHit = 0;
       this._updateCamera(cam, car, dt);
       const v = this.engineVoices[i];
@@ -269,7 +276,7 @@ export class Race {
     const cam0 = this.cameras[0], e = cam0.matrixWorld.elements, rl = Math.hypot(e[0], e[2]) || 1;
     const others = [];
     this.cars.forEach((c, i) => { if (!c.isPlayer) others.push({ key: 'ai' + i, x: c.pos.x, z: c.pos.z, speedFrac: clamp(c.speed / c.stats.maxSpeed, 0, 1), throttle: c.input.throttle }); });
-    this.audio.updateCrowd(others, { x: cam0.position.x, z: cam0.position.z, rx: e[0] / rl, rz: e[2] / rl }, this.players.length > 1 ? 0.7 : 1);
+    if (!this.attract) this.audio.updateCrowd(others, { x: cam0.position.x, z: cam0.position.z, rx: e[0] / rl, rz: e[2] / rl }, this.players.length > 1 ? 0.7 : 1);
 
     // Shadow camera follows the players, snapped to shadow-map texels so edges don't shimmer
     const focus = this.players.length === 1 ? this.players[0].pos.clone() : this.players[0].pos.clone().add(this.players[1].pos).multiplyScalar(0.5);
@@ -290,7 +297,7 @@ export class Race {
     if (this.state === 'racing' && this.players.every(p => p.finished)) {
       this.state = 'finishing';
       this.finishDelay = 2.5;
-      this.audio.finish();
+      if (!this.attract) this.audio.finish();
     }
     if (this.state === 'finishing') {
       this.finishDelay -= dt;
@@ -326,7 +333,7 @@ export class Race {
             if (ref) { const d = t - ref; sub = `${d <= 0 ? '' : '+'}${d.toFixed(3)} vs ghost`; }
             if (this.recording) { this.recording.lapTime = t; this.bestRecording = this.recording; this.recording = null; }
           }
-          this.audio.lap();
+          if (!this.attract) this.audio.lap();
           this.hud.flash(car.playerIndex, `FINISH · ${fmtTime(t)}`, sub);
         }
       }
@@ -344,7 +351,7 @@ export class Race {
         const wasBest = t < car.bestLap;
         if (wasBest) car.bestLap = t;
         if (car.isPlayer) {
-          this.audio.lap();
+          if (!this.attract) this.audio.lap();
           let sub = wasBest ? 'BEST LAP' : '';
           if (this.ghost && car.playerIndex === 0) {
             const ref = this.ghostData ? this.ghostData.lapTime : null;
@@ -454,7 +461,7 @@ export class Race {
     void H;
   }
 
-  setPaused(p) { this.paused = p; if (p) this.audio.stopEngines(); else this._setupAudio(); }
+  setPaused(p) { this.paused = p; if (p) this.audio.stopEngines(); else if (!this.attract) this._setupAudio(); }
 
   dispose() {
     this.audio.stopEngines();
