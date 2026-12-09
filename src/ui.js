@@ -57,10 +57,14 @@ export class UI {
     about.classList.add('hidden');
     const panel = about.querySelector('.about-panel');
     // One way back, at the top: the bottom "Back to the menu" button did the
-    // same thing and only pushed the panel taller on phones.
+    // same thing and only pushed the panel taller on phones. The bar is sticky,
+    // so Back stays reachable while the (long) article scrolls.
+    const bar = document.createElement('div');
+    bar.className = 'about-backbar';
     const back = document.createElement('button');
     back.type = 'button'; back.className = 'small ghost about-back'; back.textContent = '← Back';
-    panel.prepend(back);
+    bar.append(back);
+    panel.prepend(bar);
     back.addEventListener('click', () => { this.app.audio.click(); this.closeAbout(); });
     about.addEventListener('click', (e) => { if (e.target === about) this.closeAbout(); });
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.aboutOpen) { e.preventDefault(); this.closeAbout(); } });
@@ -215,32 +219,37 @@ export class UI {
     const p = app.profile;
     const st = this.ensureSetup(mode);
     const nPlayers = mode === 'split' ? 2 : 1;
-    const title = { quick: 'Quick Race', split: 'Split Screen', timetrial: 'Time Trial' }[mode] + ' <span class="badge" title="Arcade: all cars unlocked, no rewards">Arcade: all cars unlocked, no rewards</span>';
+    const titleName = { quick: 'Quick Race', split: 'Split Screen', timetrial: 'Time Trial' }[mode];
     const render = () => {
       const tr = getTrack(st.trackId);
       this.show(`
-        <div class="panel">
-          <div class="row between"><h2>${title}</h2><button class="small ghost" data-back>← Back</button></div>
+        <div class="panel race-setup${nPlayers > 1 ? ' split' : ''}">
+          <div class="row between rs-head"><h2>${titleName}</h2><button class="small ghost" data-back>← Back</button></div>
+          <div class="rs-badge"><span class="badge" title="Arcade: all cars unlocked, no rewards">Arcade: all cars unlocked, no rewards</span></div>
+          <div class="rs-cols${nPlayers > 1 ? ' split' : ''}">
+          <div class="rs-left">
           <div class="field"><label>Track</label><select data-tracksel>
             ${[['original', 'Circuits'], ['stage', 'Point-to-point stages']].map(([kind, label]) => `<optgroup label="${label}">${TRACKS.filter(t => t.kind === kind).map(t => `<option value="${t.id}" ${t.id === st.trackId ? 'selected' : ''}>${t.name}</option>`).join('')}</optgroup>`).join('')}
-          </select><div class="meta" style="margin-top:6px">${tr.desc} · ${'★'.repeat(tr.difficulty)}${'☆'.repeat(4 - tr.difficulty)} · ${tr.theme}${tr.lengthKm ? ' · ' + tr.lengthKm + ' km' : ''}</div></div>
-          <div class="grid-2" style="margin-top:16px">
+          </select><div class="meta rs-meta" style="margin-top:6px">${tr.desc} · ${'★'.repeat(tr.difficulty)}${'☆'.repeat(4 - tr.difficulty)} · ${tr.theme}${tr.lengthKm ? ' · ' + tr.lengthKm + ' km' : ''}</div></div>
+          <div class="grid-2 rs-opts" style="margin-top:16px">
             ${tr.open ? `<div class="field"><label>Stage</label><div>Single run, start to finish · ${tr.lengthKm ? tr.lengthKm + ' km' : 'long'}</div></div>` : `<div class="field"><label>Laps: <b id="lapsv">${st.laps}</b></label><input type="range" min="1" max="10" value="${st.laps}" data-field="laps"></div>`}
             ${mode !== 'timetrial' ? `
             <div class="field"><label>AI opponents: <b id="aiv">${st.aiCount}</b></label><input type="range" min="0" max="11" value="${st.aiCount}" data-field="aiCount"></div>
             <div class="field"><label>AI difficulty</label><div class="chips">
               ${['Easy', 'Medium', 'Hard', 'Dynamic'].map((d, i) => `<div class="chip ${st.difficulty === i ? 'active' : ''}" data-diff="${i}">${d}</div>`).join('')}
-            </div><div class="meta" style="margin-top:6px">${['Club-level opponents.', 'Quick, consistent drivers.', 'Elite pace, no mistakes.', 'The AI reads your pace in real time and races around you: a couple just ahead, most just behind. Works on stages too.'][st.difficulty]}</div></div>` : `<div class="field"><label>Best lap here</label><div>${this._bestLapLine(tr.id)}</div><div class="meta" style="margin-top:6px">Your best lap is replayed as a ghost car. Beat it to record a new one.</div></div>`}
+            </div><div class="meta rs-diffdesc" style="margin-top:6px">${['Club-level opponents.', 'Quick, consistent drivers.', 'Elite pace, no mistakes.', 'The AI reads your pace in real time and races around you: a couple just ahead, most just behind. Works on stages too.'][st.difficulty]}</div></div>` : `<div class="field"><label>Best lap here</label><div>${this._bestLapLine(tr.id)}</div><div class="meta rs-diffdesc" style="margin-top:6px">Your best lap is replayed as a ghost car. Beat it to record a new one.</div></div>`}
           </div>
-          <div class="grid-2">
+          </div>
             ${st.players.slice(0, nPlayers).map((pl, i) => `
-              <div class="card">
+              <div class="card rs-card">
                 <h4>${nPlayers > 1 ? `Player ${i + 1}` : 'Your car'}</h4>
+                <div class="rs-id">
                 <div class="field"><label>Name</label><input type="text" maxlength="14" value="${pl.name}" data-name="${i}"></div>
-                <div class="field"><label>Controls</label>${this._controlChips(pl.control, `data-control="${i}"`, i)}</div>
                 <div class="field"><label>Car</label><select data-car="${i}">${CARS.map(c => `<option value="${c.id}" ${c.id === pl.carId ? 'selected' : ''}>${c.name}</option>`).join('')}</select></div>
-                ${this._statBars(effectiveStats(getCar(pl.carId), { engine: 2, tires: 2, brakes: 2, aero: 2 }))}
-                <div class="field"><label>Colour</label><div class="chips">${PLAYER_COLORS.map((c, ci) => `<div class="swatch ${pl.colorIndex === ci ? 'active' : ''}" data-color="${i}:${ci}" style="background:${hex(c)}"></div>`).join('')}</div></div>
+                </div>
+                <div class="field"><label>Controls</label>${this._controlChips(pl.control, `data-control="${i}"`, i)}</div>
+                <div class="rs-stats">${this._statBars(effectiveStats(getCar(pl.carId), { engine: 2, tires: 2, brakes: 2, aero: 2 }))}</div>
+                <div class="field"><label>Colour</label><div class="chips rs-colors">${PLAYER_COLORS.map((c, ci) => `<div class="swatch ${pl.colorIndex === ci ? 'active' : ''}" data-color="${i}:${ci}" style="background:${hex(c)}"></div>`).join('')}</div></div>
               </div>`).join('')}
           </div>
           <div class="row end" style="margin-top:18px"><button class="primary" data-start style="min-width:220px">Start Race</button></div>
@@ -251,15 +260,17 @@ export class UI {
       this.on('[data-diff]', 'click', (e, el) => { st.difficulty = parseInt(el.dataset.diff, 10); render(); });
       this.on('[data-name]', 'input', (e, el) => { st.players[+el.dataset.name].name = el.value.trim() || `Player ${+el.dataset.name + 1}`; });
       this.on('[data-car]', 'change', (e, el) => { st.players[+el.dataset.car].carId = el.value; render(); });
-      this.on('[data-control]', 'click', (e, el) => {
+      const onControl = (e, el) => {
         if (el.classList.contains('disabled')) return;
-        const i = +el.dataset.control, id = el.dataset.id;
+        const i = +el.dataset.control, id = el.dataset.id || el.value;
         const other = st.players[1 - i];
         if (other && other.control === id && nPlayers > 1) other.control = st.players[i].control; // swap
         st.players[i].control = id;
         p.settings[i === 0 ? 'p1Control' : 'p2Control'] = id; app.save();
         render();
-      });
+      };
+      this.on('[data-control].chip', 'click', onControl);
+      this.on('select[data-control]', 'change', onControl);
       this.on('[data-color]', 'click', (e, el) => { const [i, ci] = el.dataset.color.split(':').map(Number); st.players[i].colorIndex = ci; render(); });
       this.on('[data-start]', 'click', () => app.startQuickRace(mode));
       this.rerender = render;
@@ -275,9 +286,12 @@ export class UI {
     const chips = list.map(c => `<div class="chip ${current === c.id ? 'active' : ''}" ${attr} data-id="${c.id}" title="${c.keys}">${c.name}${c.sub ? ` <span class="badge done">${c.sub}</span>` : ''}</div>`);
     if (selectedMissing) chips.push(`<div class="chip active" ${attr} data-id="${current}" title="Reconnect the controller">🎮 ${getControl(current).name} <span class="badge locked">disconnected</span></div>`);
     const hint = pads.length === 0
-      ? '<div class="meta" style="margin-top:6px">No gamepad detected. Plug one in and press any button on it; it will appear here.</div>'
-      : `<div class="meta" style="margin-top:6px">${pads.length} gamepad${pads.length > 1 ? 's' : ''} detected.</div>`;
-    return `<div class="chips">${chips.join('')}</div>${hint}`;
+      ? '<div class="meta ctl-hint" style="margin-top:6px">No gamepad detected. Plug one in and press any button on it; it will appear here.</div>'
+      : `<div class="meta ctl-hint" style="margin-top:6px">${pads.length} gamepad${pads.length > 1 ? 's' : ''} detected.</div>`;
+    // At <=380 px the chip row becomes a select (same options, same state):
+    // six chips need four rows in a 220 px card, a select needs one.
+    const sel = `<select class="ctl-sel" ${attr} aria-label="Controls">${list.map(c => `<option value="${c.id}" ${current === c.id ? 'selected' : ''}>${c.name}</option>`).join('')}${selectedMissing ? `<option value="${current}" selected>${getControl(current).name} (disconnected)</option>` : ''}</select>`;
+    return `<div class="chips ctl-chips">${chips.join('')}</div>${sel}${hint}`;
   }
 
   _bestLapLine(trackId) {
@@ -289,7 +303,7 @@ export class UI {
 
   _statBars(s) {
     const rows = [['Top speed', s.maxSpeed / 95], ['Acceleration', s.accel / 32], ['Grip', s.grip / 12.5], ['Braking', s.brake / 62]];
-    return rows.map(([n, v]) => `<div class="stat-row"><span>${n}</span><span>${Math.round(v * 100)}</span></div><div class="stat-bar"><i style="width:${Math.min(100, v * 100)}%"></i></div>`).join('');
+    return rows.map(([n, v]) => `<div class="stat"><div class="stat-row"><span>${n}</span><span>${Math.round(v * 100)}</span></div><div class="stat-bar"><i style="width:${Math.min(100, v * 100)}%"></i></div></div>`).join('');
   }
 
   // ------------------------------------------------------------ Championship (opened at its venue in the world)
@@ -308,27 +322,27 @@ export class UI {
     const myLevel = levelForXp((p.horizon || {}).xp || 0).level;
     this.rerender = null;
     this.show(`
-      <div class="panel">
+      <div class="panel series">
         <div class="row between"><div><div class="meta eyebrow">Championship</div><h2 style="margin:2px 0 0">${s.name} ${badge}</h2></div>
-          <div style="text-align:right"><div class="money" style="font-size:22px">${money(p.money)}</div><div class="meta">your wallet</div></div></div>
-        <p>${s.desc}</p>
-        <div class="meta">${s.aiCount} opponents · ${s.events.length} rounds · prize up to ${money(s.prize[0])} a race · title bonus ${money(s.bonus)}${needs.length ? ` · needs: ${needs.join(' and ')}` : ''}</div>
+          <div class="series-wallet"><div class="money">${money(p.money)}</div><div class="meta">your wallet</div></div></div>
+        <p class="series-desc">${s.desc}</p>
+        <div class="meta series-meta">${s.aiCount} opponents · ${s.events.length} rounds · prize up to ${money(s.prize[0])} a race · title bonus ${money(s.bonus)}${needs.length ? ` · needs: ${needs.join(' and ')}` : ''}</div>
         ${lock ? `<div class="notice" style="margin-top:12px">🔒 To enter: ${[lock.rank ? rankNeed : '', lock.level ? `reach level ${s.level} (you are level ${myLevel})` : ''].filter(Boolean).join(' and ')}. Earn XP from events, skills, bonus boards and discoveries around the island.</div>` : ''}
         <div class="grid-2" style="margin-top:14px">
-          <div class="card"><h4>Rounds</h4>
-            ${s.events.map((e, i) => {
+          <div class="card series-rounds"><h4>Rounds</h4>
+            <div class="rounds-list">${s.events.map((e, i) => {
               const res = (st.results || []).find(r => r.event === i);
               const state = res ? `<b>${ORD(res.position)}</b>` : i === st.event && !st.complete ? '<span class="badge gold">next</span>' : '<span class="meta">–</span>';
               return `<div class="row between round-row"><span>${i + 1}. ${getTrack(e.track).name} <span class="meta">· ${e.laps} laps</span></span>${state}</div>`;
-            }).join('')}
+            }).join('')}</div>
           </div>
           <div class="card"><h4>Standings</h4>${st.event > 0 ? this._standingsTable(id, 8) : '<div class="meta">No rounds raced yet.</div>'}</div>
         </div>
-        <div class="meta" style="margin-top:12px">Driving: <b>${car.name}</b> · change car or upgrade at Festival HQ (pause → Go to garage)</div>
+        <div class="meta series-drive" style="margin-top:12px">Driving: <b>${car.name}</b> · change car or upgrade at Festival HQ (pause → Go to garage)</div>
         <div class="row end" style="margin-top:16px">
           <button class="ghost" data-close>Close <kbd>Esc</kbd></button>
           ${st.complete ? '<button data-restart>Replay series</button>' : ''}
-          ${next ? `<button class="primary" data-race style="min-width:240px">Race round ${st.event + 1}: ${getTrack(next.track).name}</button>` : ''}
+          ${next ? `<button class="primary series-race" data-race>Race round ${st.event + 1}: ${getTrack(next.track).name}</button>` : ''}
         </div>
       </div>`, { title: s.name });
     this.on('[data-close]', 'click', () => onClose());
@@ -463,7 +477,9 @@ export class UI {
       });
       this.on('[data-unpaint]', 'click', () => { delete st.preview[car.id]; render(); });
       this.on('[data-respray]', 'click', () => {
-        if (!setPaint(p, car.id, paint)) { this.toast(`A respray costs ${money(PAINT_COST)}`); return; }
+        const r = setPaint(p, car.id, paint);
+        if (!r.ok) { this.toast(`A respray costs ${money(PAINT_COST)}`); return; }
+        if (!r.cloudOk) this.app._reportSaveFailure(true); // VEL-AUD-001: respray kept locally, cloud sync failed
         delete st.preview[car.id];
         this.toast(`Resprayed ${PAINT_NAMES[paint]} · −${money(PAINT_COST)}`);
         if (car.id === p.selected) app._refreshIdleCars();
@@ -502,19 +518,20 @@ export class UI {
     this.show(`
       <div class="panel">
         <div class="row between"><h2>Settings</h2><button class="small ghost" data-back>← Back</button></div>
-        <div class="grid-2">
-          <div>
-            ${app.input.isTouchDevice ? `<h3 style="margin-top:0">Touch controls</h3>${this._touchFields()}` : ''}
-            <div class="field"><label>Graphics quality</label><div class="chips">
+        <div class="grid-2 set-cols">
+          ${app.input.isTouchDevice ? `<div class="set-touch">${this._touchFields(true)}</div>` : ''}
+          <div class="set-general">
+            <div class="field"><label>Graphics quality</label><div class="chips q-chips">
               <div class="chip ${s.quality === 'high' ? 'active' : ''}" data-q="high">High (shadows)</div>
-              <div class="chip ${s.quality === 'low' ? 'active' : ''}" data-q="low">Low (fast)</div></div></div>
+              <div class="chip ${s.quality === 'low' ? 'active' : ''}" data-q="low">Low (fast)</div></div>
+              <select class="q-sel" data-qsel aria-label="Graphics quality"><option value="high" ${s.quality === 'high' ? 'selected' : ''}>High (shadows)</option><option value="low" ${s.quality === 'low' ? 'selected' : ''}>Low (fast)</option></select></div>
             <div class="field"><label>Sound: ${s.sound ? 'on' : 'off'}</label><div class="chips">
               <div class="chip ${s.sound ? 'active' : ''}" data-sound="1">On</div><div class="chip ${!s.sound ? 'active' : ''}" data-sound="0">Off</div></div></div>
             <div class="field"><label>Volume</label><input type="range" min="0" max="1" step="0.05" value="${s.volume}" data-vol></div>
             <div class="field"><label>Player 1 controls (default)</label>${this._controlChips(s.p1Control || 'wasd', 'data-ctl="p1Control"', 0)}</div>
             ${phone ? '' : `<div class="field"><label>Player 2 controls (default)</label>${this._controlChips(s.p2Control || 'arrows', 'data-ctl="p2Control"', 1)}</div>`}
           </div>
-          <div>
+          <div class="set-info">
             <div class="kbd-only"><h3>Controls</h3>
             <table class="controls-table">
               ${keyRow('Accelerate', ['W', '↑', 'Pad: RT / A'])}
@@ -524,7 +541,7 @@ export class UI {
               ${keyRow('Reset to track', ['R', '.', 'Pad: Y'])}
               ${keyRow('Pause', ['Esc', 'Pad: Start'])}
             </table></div>
-            <p>Gamepad 1 drives Player 1, gamepad 2 drives Player 2. Keyboard always works too.</p>
+            <p class="set-info-p">Gamepad 1 drives Player 1, gamepad 2 drives Player 2. Keyboard always works too.</p>
             ${phone ? '' : `<h3>Controller test</h3><div id="pad-diag" class="card" style="font-size:13px"></div>`}
           </div>
         </div>
@@ -537,9 +554,11 @@ export class UI {
     this._startPadDiag();
     this.on('[data-back]', 'click', () => this.mainMenu());
     this.on('[data-q]', 'click', (e, el) => { s.quality = el.dataset.q; app.save(); this.settings(); });
+    this.on('[data-qsel]', 'change', (e, el) => { s.quality = el.value; app.save(); this.settings(); });
     this.on('[data-sound]', 'click', (e, el) => { s.sound = el.dataset.sound === '1'; app.audio.setEnabled(s.sound); app.save(); this.settings(); });
     this.on('[data-vol]', 'input', (e, el) => { s.volume = parseFloat(el.value); app.audio.setVolume(s.volume); app.save(); });
-    this.on('[data-ctl]', 'click', (e, el) => { s[el.dataset.ctl] = el.dataset.id; if (app.setup) { app.setup.players[0].control = s.p1Control; app.setup.players[1].control = s.p2Control; } app.save(); this.settings(); });
+    this.on('[data-ctl].chip', 'click', (e, el) => { s[el.dataset.ctl] = el.dataset.id; if (app.setup) { app.setup.players[0].control = s.p1Control; app.setup.players[1].control = s.p2Control; } app.save(); this.settings(); });
+    this.on('select[data-ctl]', 'change', (e, el) => { s[el.dataset.ctl] = el.value; if (app.setup) { app.setup.players[0].control = s.p1Control; app.setup.players[1].control = s.p2Control; } app.save(); this.settings(); });
     this.on('[data-fullscreen]', 'click', () => app.toggleFullscreen());
     this._bindTouchFields(() => this.settings());
     this.on('[data-reset]', 'click', () => { if (confirm('Delete all career progress, cars and best laps?')) { app.resetProfile(); this.toast('Progress reset'); this.settings(); } });
@@ -560,8 +579,12 @@ export class UI {
     return `<svg viewBox="0 0 120 64" aria-hidden="true">${phone}${parts[id]}</svg>`;
   }
 
-  /** Touch-control options (Settings, the pause menu and the first-drive chooser). */
-  _touchFields() {
+  /** Touch-control options (Settings, the pause menu and the first-drive chooser).
+   * split=true (Settings only) groups the fields into two columns (tf-a / tf-b)
+   * so a landscape phone can lay them out in three panel columns instead of one
+   * tall stack; on a portrait phone the groups flatten back into the same
+   * two-column field grid as the flat version. */
+  _touchFields(split = false) {
     const t = { ...TOUCH_DEFAULTS, ...(this.app.profile.settings.touch || {}) };
     const chip = (key, val, label) => `<div class="chip ${t[key] === val ? 'active' : ''}" data-touch="${key}" data-val="${val}">${label}</div>`;
     const layouts = [
@@ -577,23 +600,24 @@ export class UI {
       thumbs: 'Hold the left side to turn left, the right side to turn right. Push the lever up to D once and the car drives itself: you only steer. BRAKE drops the lever back to N; keep holding it at a stop to reverse. Pull the lever down to R to back up. DRIFT is the handbrake.',
     }[t.steer];
     const pedalLayout = t.steer !== 'thumbs';
-    return `<div class="touch-fields">
-      <div class="field"><label>Control layout</label>
+    const layoutField = `<div class="field tf-layout"><label>Control layout</label>
         <div class="layout-cards">${layouts.map(([id, name, sub]) => `<button type="button" class="layout-card ${t.steer === id ? 'active' : ''}" data-touch="steer" data-val="${id}">${this._layoutIcon(id)}<b>${name}</b><span>${sub}</span></button>`).join('')}</div>
-        <div class="meta layout-help" style="margin-top:8px">${help}</div></div>
-      <div class="field"><label>Position</label>
+        <select class="layout-sel" data-touchsel aria-label="Control layout">${layouts.map(([id, name]) => `<option value="${id}" ${t.steer === id ? 'selected' : ''}>${name}</option>`).join('')}</select>
+        <div class="meta layout-help" style="margin-top:8px">${help}</div></div>`;
+    const posField = `<div class="field"><label>Position</label>
         <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="small" data-tmove>✥ Move controls</button>${t.pos ? '<button type="button" class="small ghost" data-tposreset>Reset positions</button>' : ''}</div>
-        <div class="meta hide-narrow" style="margin-top:6px">${t.steer === 'thumbs' ? 'Drag the gear lever and the brake / drift buttons wherever you like.' : 'Drag the steering and the pedals wherever your thumbs rest, either side of the screen.'}</div></div>
-      ${t.steer !== 'thumbs' ? `<div class="field"><label>Steering sensitivity: <b id="tsens">${Math.round(t.sens * 100)}%</b></label><input type="range" min="0.6" max="1.6" step="0.1" value="${t.sens}" data-trange="sens"></div>` : ''}
-      ${pedalLayout ? `<div class="field"><label>Accelerator</label><div class="chips">${chip('autoGas', false, 'Hold GAS')}${chip('autoGas', true, 'Automatic')}</div>
-        ${t.autoGas ? '<div class="meta hide-narrow" style="margin-top:6px">The car accelerates by itself; your right thumb only brakes and drifts.</div>' : ''}</div>` : ''}
-      <div class="field"><label>Control size: <b id="tsize">${Math.round(t.size * 100)}%</b></label><input type="range" min="0.8" max="1.3" step="0.05" value="${t.size}" data-trange="size"></div>
-      ${pedalLayout ? `<div class="field"><label>Sides</label><div class="chips">${chip('swap', false, t.steer === 'tilt' ? 'Brake left · pedals right' : 'Steer left · pedals right')}${chip('swap', true, t.steer === 'tilt' ? 'Brake right · pedals left' : 'Steer right · pedals left')}</div></div>` : ''}
-      ${this.app.fullscreenAllowed() ? `<div class="field"><label>Full screen</label><div class="chips">${chip('fullscreen', true, 'When I start driving')}${chip('fullscreen', false, 'Off')}</div></div>`
-        : this.app.isCrazyGames ? `<div class="field"><label>Full screen</label><div class="meta">Full screen is provided by CrazyGames: use the site's full-screen button.</div></div>`
-        : `<div class="field"><label>Full screen</label><div class="meta">iPhone browsers can't go full screen from a page: tap Share → "Add to Home Screen" and start Velocity Isle from there.</div></div>`}
-      ${navigator.vibrate ? `<div class="field"><label>Vibration</label><div class="chips">${chip('haptics', true, 'On')}${chip('haptics', false, 'Off')}</div></div>` : ''}
-    </div>`;
+        <div class="meta hide-narrow" style="margin-top:6px">${t.steer === 'thumbs' ? 'Drag the gear lever and the brake / drift buttons wherever you like.' : 'Drag the steering and the pedals wherever your thumbs rest, either side of the screen.'}</div></div>`;
+    const sensField = t.steer !== 'thumbs' ? `<div class="field"><label>Steering sensitivity: <b id="tsens">${Math.round(t.sens * 100)}%</b></label><input type="range" min="0.6" max="1.6" step="0.1" value="${t.sens}" data-trange="sens"></div>` : '';
+    const accelField = pedalLayout ? `<div class="field"><label>Accelerator</label><div class="chips">${chip('autoGas', false, 'Hold GAS')}${chip('autoGas', true, 'Automatic')}</div>
+        ${t.autoGas ? '<div class="meta hide-narrow" style="margin-top:6px">The car accelerates by itself; your right thumb only brakes and drifts.</div>' : ''}</div>` : '';
+    const sizeField = `<div class="field"><label>Control size: <b id="tsize">${Math.round(t.size * 100)}%</b></label><input type="range" min="0.8" max="1.3" step="0.05" value="${t.size}" data-trange="size"></div>`;
+    const sidesField = pedalLayout ? `<div class="field"><label>Sides</label><div class="chips">${chip('swap', false, t.steer === 'tilt' ? 'Brake left' : 'Steer left')}${chip('swap', true, t.steer === 'tilt' ? 'Brake right' : 'Steer right')}</div></div>` : '';
+    const fsField = this.app.fullscreenAllowed() ? `<div class="field"><label>Full screen</label><div class="chips">${chip('fullscreen', true, 'When driving')}${chip('fullscreen', false, 'Off')}</div></div>`
+      : this.app.isCrazyGames ? `<div class="field"><label>Full screen</label><div class="meta">Full screen is provided by CrazyGames: use the site's full-screen button.</div></div>`
+      : `<div class="field"><label>Full screen</label><div class="meta">iPhone browsers can't go full screen from a page: tap Share → "Add to Home Screen" and start Velocity Isle from there.</div></div>`;
+    const vibField = navigator.vibrate ? `<div class="field"><label>Vibration</label><div class="chips">${chip('haptics', true, 'On')}${chip('haptics', false, 'Off')}</div></div>` : '';
+    if (!split) return `<div class="touch-fields">${layoutField}${posField}${sensField}${accelField}${sizeField}${sidesField}${fsField}${vibField}</div>`;
+    return `<div class="touch-fields split"><div class="tf-a"><h3 style="margin-top:0">Touch controls</h3>${layoutField}${posField}${sensField}${accelField}</div><div class="tf-b">${sizeField}${sidesField}${fsField}${vibField}</div></div>`;
   }
 
   _bindTouchFields(rerender) {
@@ -605,6 +629,11 @@ export class UI {
       if (k === 'steer' && v === 'tilt' && !(await requestTiltPermission())) { this.toast('Motion sensors are not available, so tilt steering is off'); return; }
       if (k === 'fullscreen' && v === true) app.enterFullscreen();
       set(k, v); rerender();
+    });
+    this.on('[data-touchsel]', 'change', async (e, el) => {
+      const v = el.value;
+      if (v === 'tilt' && !(await requestTiltPermission())) { this.toast('Motion sensors are not available, so tilt steering is off'); return; }
+      set('steer', v); rerender();
     });
     this.on('[data-tposreset]', 'click', () => { set('pos', null); rerender(); });
     this.on('[data-tmove]', 'click', () => {
@@ -628,7 +657,7 @@ export class UI {
     this.show(`
       <div class="panel">
         <div class="row between"><h2>${first ? 'Choose your controls' : 'Touch controls'}</h2>${first ? '' : '<button class="small ghost" data-back>← Back</button>'}</div>
-        ${first ? '<div class="meta" style="margin:-4px 0 10px">You can change this any time from the pause menu (❚❚).</div>' : ''}
+        ${first ? '<div class="meta touch-first-meta" style="margin:-4px 0 10px">You can change this any time from the pause menu (❚❚).</div>' : ''}
         ${this._touchFields()}
         <div class="row end" style="margin-top:14px"><button class="primary" data-resume data-drive style="min-width:200px">${first ? 'Start driving' : 'Resume'}</button></div>
       </div>`, { title: 'Touch controls' });
@@ -706,9 +735,9 @@ export class UI {
         <div class="grid-2">
           <div class="card">
             <h4>Your car: ${car.name}</h4>
-            <div class="meta">${car.desc}</div>
-            ${this._statBars(effectiveStats(car, p.upgrades[car.id] || {}))}
-            <div class="meta" style="margin-top:6px">Buy cars at Velocity Motors in Velocity City · switch, paint and upgrade them at Festival HQ (or pause → Go to garage).</div>
+            <div class="meta hz-car-desc">${car.desc}</div>
+            <div class="rs-stats">${this._statBars(effectiveStats(car, p.upgrades[car.id] || {}))}</div>
+            <div class="meta hz-car-meta" style="margin-top:6px">Buy cars at Velocity Motors in Velocity City · switch, paint and upgrade them at Festival HQ (or pause → Go to garage).</div>
           </div>
           <div class="card">
             <h4>Championships</h4>
@@ -719,7 +748,7 @@ export class UI {
                 : st.event > 0 ? `<span class="badge">Round ${st.event + 1}/${s.events.length}</span>` : '<span class="badge">Open</span>';
               return `<div class="row between" style="padding:3px 0">${s.name}${tag}</div>`;
             }).join('')}
-            <div class="meta" style="margin-top:6px">Level ${lv.level} · ${(hz.xp || 0).toLocaleString()} XP · ${(hz.discovered || []).length} places discovered · ${((hz.stats || {}).distance || 0).toFixed(1)} km driven</div>
+            <div class="meta hz-champ-meta" style="margin-top:6px">Level ${lv.level} · ${(hz.xp || 0).toLocaleString()} XP · ${(hz.discovered || []).length} places discovered · ${((hz.stats || {}).distance || 0).toFixed(1)} km driven</div>
             <div class="field kbd-only" style="margin-top:10px"><label>Controls</label>${this._controlChips(p.settings.p1Control || 'wasd', 'data-ctl="1"', 0)}</div>
             <div class="meta kbd-only"><kbd>M</kbd> map · <kbd>Enter</kbd> at a marker · <kbd>R</kbd> back to the road · <kbd>Esc</kbd> pause</div>
           </div>
@@ -730,7 +759,8 @@ export class UI {
         </div>
       </div>`, { title: 'Free Roam' });
     this.on('[data-back]', 'click', () => fromPause ? this.pause() : this.mainMenu());
-    this.on('[data-ctl]', 'click', (e, el) => { p.settings.p1Control = el.dataset.id; app.save(); this.horizonIntro(fromPause); });
+    this.on('[data-ctl].chip', 'click', (e, el) => { p.settings.p1Control = el.dataset.id; app.save(); this.horizonIntro(fromPause); });
+    this.on('select[data-ctl]', 'change', (e, el) => { p.settings.p1Control = el.value; app.save(); this.horizonIntro(fromPause); });
     this.on('[data-fresh]', 'click', () => { p.horizon.pos = null; app.save(); this._launchHorizon(); });
     this.on('[data-start]', 'click', () => fromPause ? app.togglePause() : this._launchHorizon());
   }
@@ -781,9 +811,10 @@ export class UI {
     }
     const rewardHtml = ctx.horizonReward ? `<div class="notice" style="margin-top:12px">Reward: <b class="money">+${money(ctx.horizonReward.credits)} → wallet</b> · <b>+${ctx.horizonReward.xp} XP</b></div>` : '';
     this.show(`
-      <div class="panel">
+      <div class="panel results">
         <h1>${heading}</h1>
         <div class="tagline">${ctx.trackName} · ${ctx.stage ? 'point-to-point stage' : `${ctx.laps} lap${ctx.laps === 1 ? '' : 's'}`}${ctx.dynamic ? ' · dynamic AI' : ''}</div>
+        <div class="results-main${ctx.mode === 'timetrial' ? ' no-podium' : ''}">
         ${ctx.mode !== 'timetrial' ? `<div class="podium">${top3.map(r => `<div class="step p${r.rank}"><div class="n">${r.rank}</div><div class="who"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${hex(r.color)};margin-right:5px"></span>${r.name}</div></div>`).join('')}</div>` : ''}
         <table>
           <tr><th>#</th><th>Driver</th><th class="num">Time</th><th class="num">${ctx.stage ? 'Stage time' : 'Best lap'}</th></tr>
@@ -791,6 +822,7 @@ export class UI {
             <td class="num">${r.finished ? (r.rank === 1 || !winner.finished ? fmtTime(r.time) : '+' + (r.time - winner.time).toFixed(3)) : (r.stagePct !== null && r.stagePct !== undefined ? `${r.stagePct}% of stage` : `${r.laps}/${ctx.laps} laps`)}</td>
             <td class="num" style="${r.bestLap === bestOverall ? 'color:var(--accent-2);font-weight:700' : ''}">${fmtTime(r.bestLap)}</td></tr>`).join('')}
         </table>
+        </div>
         ${ctx.newBest ? `<div class="notice" style="margin-top:12px">🏁 New personal best ${ctx.stage ? 'stage time' : 'lap'}: <b>${fmtTime(ctx.newBest)}</b>${ctx.ghostSaved ? ' · saved as your ghost' : ''}</div>` : ''}
         ${rewardHtml}
         ${careerHtml}
