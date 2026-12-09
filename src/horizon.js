@@ -145,7 +145,7 @@ export class Horizon {
     const touch = this.input.isTouchDevice;
     const enter = touch ? 'tap the prompt' : 'press Enter';
     if (g === 'new') return { title: 'Welcome to Velocity Isle', text: `This is Festival HQ, your garage. Drive onto the glowing pad by its doors and ${enter} to see your cars.` };
-    if (g === 'moved') return { title: 'New: your garage is on the island', text: `Cars, upgrades and championships now live in the world. Festival HQ is your garage: follow the purple route and ${enter} on its pad.` };
+    if (g === 'moved') return { title: 'New: your garage is on the island', text: `Cars, upgrades and championships now live in the world. Festival HQ is your garage: follow the orange route and ${enter} on its pad.` };
     if (g === 'event') return { title: 'One wallet for everything', text: 'Credits from events, championships, speed traps, drift zones and bonus boards all go to the wallet top right. Follow the route to your first event.' };
     if (g === 'race') return { title: touch ? 'Tap the prompt to race' : 'Press Enter to race', text: `Championships are the gold trophy markers on the map (${touch ? 'MAP' : 'M'}). Higher levels unlock the bigger ones.` };
     return null;
@@ -797,7 +797,7 @@ export class Horizon {
   }
 
   _stars(value, thresholds) { let n = 0; for (const t of thresholds) if (value >= t) n++; return n; }
-  _starStr(n) { return '★'.repeat(n) + '☆'.repeat(3 - n); }
+  _starStr(n) { return `${n} of 3`; }
 
   _trap(t, kph) {
     const stars = this._stars(kph, t.stars);
@@ -942,7 +942,7 @@ export class Horizon {
       const why = [lock.rank ? `finish ${series.requireRank === 1 ? '1st' : 'top ' + series.requireRank} in ${getSeries(series.requires).name}` : '', lock.level ? `reach level ${series.level}` : ''].filter(Boolean).join(' and ');
       return { locked: true, text: `Locked: ${why}` };
     }
-    if (st.complete) return { text: st.finalRank === 1 ? 'Champion 🏆' : `Finished ${st.finalRank}${['th', 'st', 'nd', 'rd'][st.finalRank] || 'th'}` };
+    if (st.complete) return { text: st.finalRank === 1 ? 'Champion' : `Finished ${st.finalRank}${['th', 'st', 'nd', 'rd'][st.finalRank] || 'th'}` };
     const next = series.events[st.event];
     return { next, nextName: getTrack(next.track).name, text: `Round ${st.event + 1} of ${series.events.length}` };
   }
