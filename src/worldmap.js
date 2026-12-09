@@ -15,7 +15,7 @@ export const ROAD_STYLE = {
   dirt: { fill: '#d8b47c', casing: '#5a4426', min: 1.6 },
 };
 const ROAD_ORDER = ['dirt', 'lane', 'street', 'road', 'highway'];
-export const ROUTE_COLOR = '#c45bff';
+export const ROUTE_COLOR = '#ff6b1a';
 
 export const MARKER_COLORS = { hub: '#ffd23f', event: '#ff5a1f', stage: '#2fcf78', trap: '#2f7bff', drift: '#b04cff', zone: '#00c2e8', board: '#3ddc84', custom: '#ffd23f', series: '#e8b923', garage: '#14b8a6', dealer: '#0ea5e9', tuning: '#f97316' };
 export const markerCategory = (m) => m.kind === 'event' ? (m.track.kind === 'stage' ? 'stage' : 'event') : m.kind === 'garage' ? (m.type === 'hq' || !m.type ? 'garage' : m.type) : m.kind;
@@ -397,7 +397,7 @@ export class WorldMap {
         <div class="hzmap-top">
           <div class="hzmap-title"><b>MAP</b><span class="hzmap-where"></span></div>
           <div class="hzmap-stats"><span>LEVEL <b>${sum.level.level}</b></span><span>${sum.xp.toLocaleString()} XP</span><span class="money">${Math.round(sum.money).toLocaleString()} cr</span></div>
-          <button class="small" data-nearest title="Route to the nearest garage (G)">🔧 Nearest garage <kbd>G</kbd></button>
+          <button class="small" data-nearest title="Route to the nearest garage (G)">Nearest garage <kbd>G</kbd></button>
           <button class="small ghost" data-close>${this.fromPause ? '← Back' : 'Close'} <kbd>Esc</kbd></button>
         </div>
         <div class="hzmap-side">
@@ -406,9 +406,9 @@ export class WorldMap {
             <summary>Progress</summary>
             <div class="hz-stats">
               <div><span>Events raced</span><b>${stars(sum.events, sum.eventsTotal)}</b></div>
-              <div><span>Speed traps</span><b>${stars(sum.trapStars, sum.trapTotal)} ★</b></div>
-              <div><span>Drift zones</span><b>${stars(sum.driftStars, sum.driftTotal)} ★</b></div>
-              <div><span>Speed zones</span><b>${stars(sum.zoneStars, sum.zoneTotal)} ★</b></div>
+              <div><span>Speed traps</span><b>${stars(sum.trapStars, sum.trapTotal)}</b></div>
+              <div><span>Drift zones</span><b>${stars(sum.driftStars, sum.driftTotal)}</b></div>
+              <div><span>Speed zones</span><b>${stars(sum.zoneStars, sum.zoneTotal)}</b></div>
               <div><span>Bonus boards</span><b>${stars(sum.boards, sum.boardsTotal)}</b></div>
               <div><span>Discovered</span><b>${stars(sum.discovered, sum.markers)}</b></div>
               <div><span>Distance driven</span><b>${sum.distance.toFixed(1)} km</b></div>
@@ -680,7 +680,7 @@ export class WorldMap {
     const m = this.selected, hz = this.hz, box = this.selBox;
     box.classList.toggle('empty', !m);
     if (!m) {
-      box.innerHTML = `<div class="meta hzmap-hint">${matchMedia('(pointer: coarse)').matches ? 'Tap' : 'Click'} a marker for details, or a road for a waypoint. Route shows in <b style="color:${ROUTE_COLOR}">purple</b>.</div>`;
+      box.innerHTML = `<div class="meta hzmap-hint">${matchMedia('(pointer: coarse)').matches ? 'Tap' : 'Click'} a marker for details, or a road for a waypoint. Route shows in <b style="color:${ROUTE_COLOR}">orange</b>.</div>`;
       return;
     }
     const d = Math.hypot(m.x - hz.car.pos.x, m.z - hz.car.pos.z);
