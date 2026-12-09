@@ -24,7 +24,7 @@ export class UI {
     window.addEventListener('controls-changed', (e) => {
       const pads = e.detail || [];
       if (this._padCount !== undefined && pads.length !== this._padCount) {
-        this.toast(pads.length > this._padCount ? `🎮 ${pads[pads.length - 1].name} connected` : 'Gamepad disconnected');
+        this.toast(pads.length > this._padCount ? `Gamepad connected: ${pads[pads.length - 1].name}` : 'Gamepad disconnected');
       }
       this._padCount = pads.length;
       if (this.rerender && !this.el.classList.contains('empty')) this.rerender();
@@ -67,6 +67,14 @@ export class UI {
     panel.prepend(bar);
     back.addEventListener('click', () => { this.app.audio.click(); this.closeAbout(); });
     about.addEventListener('click', (e) => { if (e.target === about) this.closeAbout(); });
+    // Terms of Service and Privacy Policy links in the About text open the
+    // in-game legal pages (the About overlay closes first).
+    about.querySelectorAll('[data-legal]').forEach((a) => a.addEventListener('click', (e) => {
+      e.preventDefault();
+      const kind = a.dataset.legal;
+      this.closeAbout();
+      this.legal(kind, true);
+    }));
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && this.aboutOpen) { e.preventDefault(); this.closeAbout(); } });
   }
 
@@ -136,6 +144,68 @@ export class UI {
     document.querySelectorAll('.ad-veil').forEach((v) => v.remove());
   }
 
+  /** Skeleton placeholder screen: grey blocks while a screen loads (garage,
+   * race setup, free-roam build). Replaced by the real screen moments later. */
+  skeletonScreen(title) {
+    this.rerender = null;
+    this.show(`
+      <div class="panel narrow">
+        <div class="skel title" role="status" aria-label="Loading"></div>
+        <div style="display:flex;flex-direction:column;gap:10px;margin-top:18px">
+          <div class="skel row"><span class="skel"></span><span class="skel"></span></div>
+          <div class="skel line"></div>
+          <div class="skel line short"></div>
+          <div class="skel card"></div>
+          <div class="skel btn"></div>
+        </div>
+      </div>`, { title, transparent: true });
+  }
+
+  // ------------------------------------------------------------ Terms of Service / Privacy Policy
+  /** Plain-language legal pages, reachable from the main menu and About. */
+  legal(kind, fromAbout = false) {
+    const tos = kind === 'tos';
+    const back = () => { this.app.audio.click(); if (fromAbout) this.openAbout(); else this.mainMenu(); };
+    this.rerender = null;
+    this.show(`
+      <div class="panel narrow legal">
+        <div class="row between"><h2>${tos ? 'Terms of Service' : 'Privacy Policy'}</h2><button class="small ghost" data-back>← Back</button></div>
+        ${tos ? `
+        <h3>The game</h3>
+        <p>Velocity Isle is a free single-player browser racing game. No account is needed to play. Two-player split screen is local only, on one screen, with no online play.</p>
+        <h3>Free to play</h3>
+        <p>The full game is free. Virtual credits (cr) have no real-world value: they cannot be bought, sold, exchanged or cashed out. There are no real-money purchases in the game. On CrazyGames, short platform advertisements may play between races. Those ads are served by the platform, not by the game.</p>
+        <h3>Your progress</h3>
+        <p>Progress is saved in your browser, or, on CrazyGames, in your CrazyGames account through the platform Data module. Time-trial ghost recordings stay on your device only.</p>
+        <h3>Ownership and licences</h3>
+        <p>The game code is based on Turbo Tour by Sahil Koditkar, released under the MIT licence, and is used here with that licence notice kept. The changes that make Velocity Isle are by Punjabi Studio (CPM Punjabi). The 3D models are third-party assets under their own licences: Kenney (CC0), Mint (CC0), Polyfork (CC BY 4.0 or Polyfork licence), Poly Haven (CC0) and 3DAssets.dev (CC0). The Lexend and Instrument Sans fonts are under the SIL Open Font License. Full credits are in CREDITS.md and the licence evidence shipped with the game.</p>
+        <h3>Acceptable use</h3>
+        <p>Play fairly. Do not try to break, copy or resell the game, and do not use it to harm others.</p>
+        <h3>No warranty</h3>
+        <p>The game is provided as is, without warranty of any kind. We may update or change it at any time.</p>
+        <h3>Platform terms</h3>
+        <p>When you play on CrazyGames, the CrazyGames terms of service and privacy policy also apply.</p>
+        <h3>Contact</h3>
+        <p>Questions about the game: see the project page at github.com/uzairkadher/velocity-isle.</p>` : `
+        <h3>What the game collects</h3>
+        <p>Nothing. Velocity Isle collects no personal information, has no analytics, no tracking and no account system of its own. There is no chat and no user content.</p>
+        <h3>Where progress is stored</h3>
+        <p>Your career, cars, settings and best laps are stored on your device in your browser local storage, or, when you play on CrazyGames, in the CrazyGames Data module tied to your CrazyGames account. Time-trial ghost recordings are stored on your device only and are never sent to the cloud.</p>
+        <h3>Third-party services</h3>
+        <p>The game loads the Lexend and Instrument Sans fonts from Google Fonts, which means your browser contacts Google servers to fetch them. On CrazyGames, the CrazyGames SDK loads from the platform, and the platform may collect data under its own privacy policy. The game itself sends no data to any server.</p>
+        <h3>What is shared</h3>
+        <p>The game sells no data and shares no data with anyone, because it collects none.</p>
+        <h3>Children</h3>
+        <p>The game is a racing game with no chat, no user content and no data collection.</p>
+        <h3>Changes</h3>
+        <p>If the game ever starts collecting data, this policy will be updated here first.</p>
+        <h3>Contact</h3>
+        <p>Questions about privacy: see the project page at github.com/uzairkadher/velocity-isle.</p>`}
+        <div class="row end" style="margin-top:18px"><button class="primary" data-back>Back</button></div>
+      </div>`, { title: tos ? 'Terms of Service' : 'Privacy Policy' });
+    this.on('[data-back]', 'click', back);
+  }
+
   // ------------------------------------------------------------ Main menu
   mainMenu() {
     this.rerender = null;
@@ -163,8 +233,12 @@ export class UI {
           <div class="keys-row"><span>Player 2</span><kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd><span>steer</span><kbd>R-Shift</kbd><span>drift</span></div>
           <div class="keys-row"><span>Any</span><kbd>Esc</kbd><span>pause</span><kbd>R</kbd><span>reset</span><span>· gamepads and touch supported</span></div>
           <a href="./showroom.html">Car showroom: see every car up close →</a>
+          <span><a href="#" data-go="tos">Terms of Service</a> · <a href="#" data-go="privacy">Privacy Policy</a></span>
         </div>
-      </div></div>`, { title: '' });
+      </div></div>`, { title: '', transparent: true });
+    // The menu sits over the live attract-mode demo: start it (a no-op when a
+    // race or the world is already running, or the demo is already on).
+    this.app._startDemo?.();
     this.on('[data-go]', 'click', (e, el) => {
       const go = el.dataset.go;
       // Direct gameplay: one click from the menu to driving. Play goes
@@ -175,6 +249,7 @@ export class UI {
       if (go === 'horizon') this._launchHorizon();
       else if (go === 'settings') this.settings();
       else if (go === 'about') this.openAbout();
+      else if (go === 'tos' || go === 'privacy') this.legal(go);
       else if (go === 'split') this.raceSetup(go);
       else this.quickStart(go);
     });
@@ -218,6 +293,15 @@ export class UI {
     const app = this.app;
     const p = app.profile;
     const st = this.ensureSetup(mode);
+    // Skeleton first: the setup screen renders a beat later, so the tap never
+    // lands on a blank panel.
+    this.skeletonScreen({ quick: 'Quick Race', split: 'Split Screen', timetrial: 'Time Trial' }[mode]);
+    setTimeout(() => this._renderRaceSetup(mode, fromPause, st), 60);
+  }
+
+  _renderRaceSetup(mode, fromPause, st) {
+    const app = this.app;
+    const p = app.profile;
     const nPlayers = mode === 'split' ? 2 : 1;
     const titleName = { quick: 'Quick Race', split: 'Split Screen', timetrial: 'Time Trial' }[mode];
     const render = () => {
@@ -230,7 +314,7 @@ export class UI {
           <div class="rs-left">
           <div class="field"><label>Track</label><select data-tracksel>
             ${[['original', 'Circuits'], ['stage', 'Point-to-point stages']].map(([kind, label]) => `<optgroup label="${label}">${TRACKS.filter(t => t.kind === kind).map(t => `<option value="${t.id}" ${t.id === st.trackId ? 'selected' : ''}>${t.name}</option>`).join('')}</optgroup>`).join('')}
-          </select><div class="meta rs-meta" style="margin-top:6px">${tr.desc} · ${'★'.repeat(tr.difficulty)}${'☆'.repeat(4 - tr.difficulty)} · ${tr.theme}${tr.lengthKm ? ' · ' + tr.lengthKm + ' km' : ''}</div></div>
+          </select><div class="meta rs-meta" style="margin-top:6px">${tr.desc} · difficulty ${tr.difficulty} of 4 · ${tr.theme}${tr.lengthKm ? ' · ' + tr.lengthKm + ' km' : ''}</div></div>
           <div class="grid-2 rs-opts" style="margin-top:16px">
             ${tr.open ? `<div class="field"><label>Stage</label><div>Single run, start to finish · ${tr.lengthKm ? tr.lengthKm + ' km' : 'long'}</div></div>` : `<div class="field"><label>Laps: <b id="lapsv">${st.laps}</b></label><input type="range" min="1" max="10" value="${st.laps}" data-field="laps"></div>`}
             ${mode !== 'timetrial' ? `
@@ -284,7 +368,7 @@ export class UI {
     const pads = connectedPads();
     const selectedMissing = /^pad\d+$/.test(current || '') && !list.some(c => c.id === current);
     const chips = list.map(c => `<div class="chip ${current === c.id ? 'active' : ''}" ${attr} data-id="${c.id}" title="${c.keys}">${c.name}${c.sub ? ` <span class="badge done">${c.sub}</span>` : ''}</div>`);
-    if (selectedMissing) chips.push(`<div class="chip active" ${attr} data-id="${current}" title="Reconnect the controller">🎮 ${getControl(current).name} <span class="badge locked">disconnected</span></div>`);
+    if (selectedMissing) chips.push(`<div class="chip active" ${attr} data-id="${current}" title="Reconnect the controller">${getControl(current).name} <span class="badge locked">disconnected</span></div>`);
     const hint = pads.length === 0
       ? '<div class="meta ctl-hint" style="margin-top:6px">No gamepad detected. Plug one in and press any button on it; it will appear here.</div>'
       : `<div class="meta ctl-hint" style="margin-top:6px">${pads.length} gamepad${pads.length > 1 ? 's' : ''} detected.</div>`;
@@ -315,7 +399,7 @@ export class UI {
     const myRank = rows.findIndex(r => r.isPlayer) + 1;
     const next = !lock && !st.complete ? s.events[st.event] : null;
     const badge = lock ? '<span class="badge locked">Locked</span>'
-      : st.complete ? `<span class="badge ${st.finalRank === 1 ? 'gold' : 'done'}">${st.finalRank === 1 ? '🏆 Champion' : 'Finished ' + ORD(st.finalRank)}</span>`
+      : st.complete ? `<span class="badge ${st.finalRank === 1 ? 'gold' : 'done'}">${st.finalRank === 1 ? 'Champion' : 'Finished ' + ORD(st.finalRank)}</span>`
       : st.event > 0 ? `<span class="badge">Round ${st.event + 1}/${s.events.length}${myRank ? ' · ' + ORD(myRank) + ' in standings' : ''}</span>` : '<span class="badge">Not started</span>';
     const rankNeed = s.requires ? `finish ${s.requireRank === 1 ? '1st' : 'top ' + s.requireRank} in ${getSeries(s.requires).name}` : '';
     const needs = [rankNeed, (s.level || 1) > 1 ? `reach level ${s.level}` : ''].filter(Boolean);
@@ -327,7 +411,7 @@ export class UI {
           <div class="series-wallet"><div class="money">${money(p.money)}</div><div class="meta">your wallet</div></div></div>
         <p class="series-desc">${s.desc}</p>
         <div class="meta series-meta">${s.aiCount} opponents · ${s.events.length} rounds · prize up to ${money(s.prize[0])} a race · title bonus ${money(s.bonus)}${needs.length ? ` · needs: ${needs.join(' and ')}` : ''}</div>
-        ${lock ? `<div class="notice" style="margin-top:12px">🔒 To enter: ${[lock.rank ? rankNeed : '', lock.level ? `reach level ${s.level} (you are level ${myLevel})` : ''].filter(Boolean).join(' and ')}. Earn XP from events, skills, bonus boards and discoveries around the island.</div>` : ''}
+        ${lock ? `<div class="notice" style="margin-top:12px">To enter: ${[lock.rank ? rankNeed : '', lock.level ? `reach level ${s.level} (you are level ${myLevel})` : ''].filter(Boolean).join(' and ')}. Earn XP from events, skills, bonus boards and discoveries around the island.</div>` : ''}
         <div class="grid-2" style="margin-top:14px">
           <div class="card series-rounds"><h4>Rounds</h4>
             <div class="rounds-list">${s.events.map((e, i) => {
@@ -568,7 +652,7 @@ export class UI {
   /** A small landscape-phone diagram of where each touch layout puts the controls. */
   _layoutIcon(id) {
     const phone = '<rect x="2" y="2" width="116" height="60" rx="9" fill="rgba(255,255,255,.04)" stroke="rgba(255,255,255,.35)" stroke-width="2"/>';
-    const G = '#3ddc84', R = '#ff5a5a', O = '#ff7a3d', W = 'rgba(255,255,255,.75)';
+    const G = '#00e5c7', R = '#ff6b1a', O = '#ff6b1a', W = 'rgba(255,255,255,.75)';
     const pedals = `<rect x="96" y="26" width="15" height="30" rx="4" fill="${G}" opacity=".8"/><rect x="79" y="36" width="14" height="20" rx="4" fill="${R}" opacity=".8"/><rect x="79" y="24" width="14" height="9" rx="3" fill="${O}" opacity=".8"/>`;
     const parts = {
       drag: `<rect x="9" y="38" width="44" height="13" rx="6.5" fill="none" stroke="${W}" stroke-width="1.5"/><circle cx="38" cy="44.5" r="6" fill="${W}"/><path d="M22 44.5h-8m0 0l3-3m-3 3l3 3M44 30h6m0 0l-2.5-2.5M50 30l-2.5 2.5" stroke="${W}" stroke-width="1.3" fill="none"/>${pedals}`,
@@ -605,7 +689,7 @@ export class UI {
         <select class="layout-sel" data-touchsel aria-label="Control layout">${layouts.map(([id, name]) => `<option value="${id}" ${t.steer === id ? 'selected' : ''}>${name}</option>`).join('')}</select>
         <div class="meta layout-help" style="margin-top:8px">${help}</div></div>`;
     const posField = `<div class="field"><label>Position</label>
-        <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="small" data-tmove>✥ Move controls</button>${t.pos ? '<button type="button" class="small ghost" data-tposreset>Reset positions</button>' : ''}</div>
+        <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="small" data-tmove>Move controls</button>${t.pos ? '<button type="button" class="small ghost" data-tposreset>Reset positions</button>' : ''}</div>
         <div class="meta hide-narrow" style="margin-top:6px">${t.steer === 'thumbs' ? 'Drag the gear lever and the brake / drift buttons wherever you like.' : 'Drag the steering and the pedals wherever your thumbs rest, either side of the screen.'}</div></div>`;
     const sensField = t.steer !== 'thumbs' ? `<div class="field"><label>Steering sensitivity: <b id="tsens">${Math.round(t.sens * 100)}%</b></label><input type="range" min="0.6" max="1.6" step="0.1" value="${t.sens}" data-trange="sens"></div>` : '';
     const accelField = pedalLayout ? `<div class="field"><label>Accelerator</label><div class="chips">${chip('autoGas', false, 'Hold GAS')}${chip('autoGas', true, 'Automatic')}</div>
@@ -657,7 +741,7 @@ export class UI {
     this.show(`
       <div class="panel">
         <div class="row between"><h2>${first ? 'Choose your controls' : 'Touch controls'}</h2>${first ? '' : '<button class="small ghost" data-back>← Back</button>'}</div>
-        ${first ? '<div class="meta touch-first-meta" style="margin:-4px 0 10px">You can change this any time from the pause menu (❚❚).</div>' : ''}
+        ${first ? '<div class="meta touch-first-meta" style="margin:-4px 0 10px">You can change this any time from the pause menu.</div>' : ''}
         ${this._touchFields()}
         <div class="row end" style="margin-top:14px"><button class="primary" data-resume data-drive style="min-width:200px">${first ? 'Start driving' : 'Resume'}</button></div>
       </div>`, { title: 'Touch controls' });
@@ -680,7 +764,7 @@ export class UI {
           <div class="meta" style="margin-top:6px">Browsers hide controllers until you press a button on them while this tab is focused. Click anywhere on this page, then press A / X or a trigger. If nothing appears after that, the browser itself doesn't see the controller: check it works in another app, try a different USB port or cable, or a different browser.</div>`;
       } else {
         for (const p of pads) {
-          const pressed = p.buttons.map((b, i) => b ? `B${i}${b === 1 ? '' : ':' + b}` : null).filter(Boolean).join(' ') || '—';
+          const pressed = p.buttons.map((b, i) => b ? `B${i}${b === 1 ? '' : ':' + b}` : null).filter(Boolean).join(' ') || 'none';
           html += `<div style="margin-top:8px"><b>#${p.index + 1}</b> ${p.id}<br><span class="meta">mapping: ${p.mapping || 'none'} · connected: ${p.connected}</span><br>axes: <code>${p.axes.join(' ')}</code><br>pressed: <code>${pressed}</code></div>`;
         }
         html += `<div class="meta" style="margin-top:6px">Move the sticks and press buttons: the values above should change. Steering uses axis 0; gas is B7 (right trigger) or B0; brake is B6 or B2.</div>`;
@@ -744,7 +828,7 @@ export class UI {
             ${SERIES.map(s => {
               const st = seriesState(p, s.id), lock = seriesLock(p, s);
               const tag = lock ? `<span class="badge locked">${lock.level ? 'Level ' + s.level : 'Locked'}</span>`
-                : st.complete ? `<span class="badge ${st.finalRank === 1 ? 'gold' : 'done'}">${st.finalRank === 1 ? '🏆' : ORD(st.finalRank)}</span>`
+                : st.complete ? `<span class="badge ${st.finalRank === 1 ? 'gold' : 'done'}">${st.finalRank === 1 ? '1st' : ORD(st.finalRank)}</span>`
                 : st.event > 0 ? `<span class="badge">Round ${st.event + 1}/${s.events.length}</span>` : '<span class="badge">Open</span>';
               return `<div class="row between" style="padding:3px 0">${s.name}${tag}</div>`;
             }).join('')}
@@ -766,8 +850,8 @@ export class UI {
   }
 
   _launchHorizon() {
-    this.show(`<div class="panel narrow" style="text-align:center"><div class="logo" style="font-size:40px">VELOCITY <span>ISLE</span></div><div class="tagline" style="margin:14px 0 0">Building the world…</div></div>`, { title: 'Free Roam' });
-    setTimeout(() => this.app.startHorizon(), 40);
+    this.skeletonScreen('Free Roam');
+    setTimeout(() => this.app.startHorizon(), 60);
   }
 
   /** Full-screen world map: pan/zoom, GPS waypoints, fast travel and progress. */
@@ -805,7 +889,7 @@ export class UI {
           <div><div class="meta">Prize money → wallet</div><div class="money" style="font-size:24px">+${money(c.money)}</div></div>
           ${c.championBonus ? `<div><div class="meta">Title bonus → wallet</div><div class="money" style="font-size:24px">+${money(c.championBonus)}</div></div>` : ''}
         </div>
-        ${c.seriesComplete ? `<div class="notice" style="margin-top:10px">Series complete — you finished <b>${ORD(c.finalRank)}</b> overall.${c.unlocked ? ` <b>${c.unlocked.name}</b> unlocked!` : ''}</div>` : ''}
+        ${c.seriesComplete ? `<div class="notice" style="margin-top:10px">Series complete. You finished <b>${ORD(c.finalRank)}</b> overall.${c.unlocked ? ` <b>${c.unlocked.name}</b> unlocked!` : ''}</div>` : ''}
         ${this._standingsTable(ctx.seriesId, 6)}
       </div>`;
     }
@@ -823,7 +907,7 @@ export class UI {
             <td class="num" style="${r.bestLap === bestOverall ? 'color:var(--accent-2);font-weight:700' : ''}">${fmtTime(r.bestLap)}</td></tr>`).join('')}
         </table>
         </div>
-        ${ctx.newBest ? `<div class="notice" style="margin-top:12px">🏁 New personal best ${ctx.stage ? 'stage time' : 'lap'}: <b>${fmtTime(ctx.newBest)}</b>${ctx.ghostSaved ? ' · saved as your ghost' : ''}</div>` : ''}
+        ${ctx.newBest ? `<div class="notice" style="margin-top:12px">New personal best ${ctx.stage ? 'stage time' : 'lap'}: <b>${fmtTime(ctx.newBest)}</b>${ctx.ghostSaved ? ' · saved as your ghost' : ''}</div>` : ''}
         ${rewardHtml}
         ${careerHtml}
         <div class="row end" style="margin-top:18px">
