@@ -288,20 +288,8 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
       guard(() => sdk.game.addSettingsChangeListener((s) => cb(!!s.muteAudio)));
     },
 
-    // Multiplayer extras, reached through platform.extra(name, ...).
-    inviteLink: (code) => guard(() => sdk.game.inviteLink({ room: code })) ?? `${location.origin}${location.pathname}?room=${code}`,
-    roomFromUrl: () =>
-      guard(() => sdk.game.getInviteParam('room') || sdk.game.getInviteParam('roomName')) ||
-      new URLSearchParams(location.search).get('room') ||
-      '',
-    /** A friend's invite accepted while the game is already open. */
-    onJoinRoom: (cb) => guard(() => sdk.game.addJoinRoomListener((p) => cb(p?.room ?? p?.roomName ?? ''))),
-    roomOpen: (code) => guard(() => sdk.game.updateRoom({ roomId: code, isJoinable: true, inviteParams: { room: code } })),
-    roomLeft: () => guard(() => sdk.game.leftRoom()),
     /** Logging in mid-session (the SDK reloads the page on logout). */
     onLogin: (cb) => guard(() => sdk.user.addAuthListener((user) => user?.username && cb(user.username))),
-    /** Opened from a friend's party: go straight into a private room. */
-    isInstantMultiplayer: () => !!guard(() => sdk.game.isInstantMultiplayer),
   };
   return api;
 }
