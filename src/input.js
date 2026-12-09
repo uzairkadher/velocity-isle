@@ -87,7 +87,7 @@ export function connectedPads() {
 
 /** All selectable controls right now (keyboard, touch, one entry per connected gamepad). */
 export function listControls() {
-  const pads = connectedPads().map(p => ({ id: `pad${p.index}`, name: `🎮 ${p.name}`, sub: `#${p.index + 1}`, scheme: 'none', pad: p.index, keys: 'Stick · RT/LT · B' }));
+  const pads = connectedPads().map(p => ({ id: `pad${p.index}`, name: `${p.name}`, sub: `#${p.index + 1}`, scheme: 'none', pad: p.index, keys: 'Stick · RT/LT · B' }));
   return [...BASE_CONTROLS.slice(0, 2), ...pads, BASE_CONTROLS[2]];
 }
 
@@ -235,15 +235,15 @@ export class Input {
       </div>
       <div class="tc-sys">
         <button type="button" class="tc-btn" data-tc="reset" aria-label="Reset to track">↺</button>
-        <button type="button" class="tc-btn" data-tc="pause" aria-label="Pause">❚❚</button>
+        <button type="button" class="tc-btn" data-tc="pause" aria-label="Pause">II</button>
       </div>
-      <button type="button" class="tc-btn tc-fs" data-tc="fullscreen" aria-label="Full screen">⛶</button>`;
+      <button type="button" class="tc-btn tc-fs" data-tc="fullscreen" aria-label="Full screen">Full</button>`;
     document.body.appendChild(el);
     this.touchEl = el;
     this.touchVisible = false;
     this.touchPrefs = { ...TOUCH_DEFAULTS };
     this.vf = 0;                 // the player's forward speed (m/s), set by the race / free roam each frame
-    this.onFullscreen = null;    // set by the app: what the ⛶ button does
+    this.onFullscreen = null;    // set by the app: what the fullscreen button does
     this._steerPtr = null;       // drag / wheel: { id, ... }
     this._pedalPtrs = new Map(); // pointerId -> { pedal, fromGas }
     this._tilt = null;           // { beta, gamma } from deviceorientation
@@ -427,7 +427,7 @@ export class Input {
     this._setGear('N', false);
   }
 
-  /** Show whether the ⛶ button is needed (hidden once the page is full screen). */
+  /** Show whether the fullscreen button is needed (hidden once the page is full screen). */
   setFullscreenButton(show) { this._els.fs.classList.toggle('hidden', !show); }
 
   /** Control scale: the player's size setting times a fit to the screen, so the pedals and the
