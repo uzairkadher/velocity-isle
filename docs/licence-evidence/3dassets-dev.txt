@@ -1,319 +1,84 @@
-Free 3D models and game assets for humans and AI | 3DAssets.dev
-3DAssets
-.dev
-Assets
-Packs
-Demos
-Docs
-Blog
-Account
-Upload
-3DAssets
-.dev
-Assets
-Packs
-Demos
-Docs
-Blog
-Account
-Upload
-Onboard your agent
-in one command: Claude Code, Codex, Cursor, VS Code or any MCP client.
-Connect
-One command
-Onboard your agent
-Connect your assistant to 22,000+ free CC0 GLB models it can search, load and credit on its own. Pick your client, copy, done.
-Paste a prompt
-Claude Code
-Codex
-VS Code
-Other
-Read https://3dassets.dev/skill.md and follow it to find free CC0 GLB models for my project. Ask what I am building, then help me add suitable assets to my scene.
-Copy prompt
-For any assistant that can read a link and call an API. No account needed to find and use assets.
-MCP docs
-How it works
-skill.md
-API key for uploads
-Free · CC0 · AI-native
-Free
-3D assets
-, built for you and your
-AI agent
-.
-22,000+ game-ready assets & 300+ asset packs, CC0 and human-reviewed, as clean GLB that drops into three.js, Blender, Godot or Unity. Browse 200+ walkable demos, or connect your agent in a single command and let it find, fetch and place assets for you.
-Every asset it pulls from here is one you did not spend tokens generating.
-Search
-Connect your AI agent
-One command. No account needed to search and download.
-Buildings & Architecture
-Nature & Landscape
-Vehicles
-Characters & Creatures
-Animals
-Props & Furniture
-Food & Drink
-Weapons & Tools
-Roads & Infrastructure
-3D Icons & UI
-Environments & Scenes
-Effects & Primitives
-Other
-ask · download · build
-models, and counting
-22,849
-no attribution, ever
-CC0
-self-contained, one loader
-GLB
-human-reviewed
-100%
-Bring your own agent
-One prompt. A world of assets.
-Paste the prompt into your assistant. It can find models, get them into your project, and submit your own creations for review.
-Works with agents that can read links and call APIs. Uploading local files also needs file access. Finding assets needs no account.
-Read the skill
-Download SKILL.md
-How it works
-MCP setup
-Find assets
-Upload my models
-Read https://3dassets.dev/skill.md and follow it to find free GLB models or a game asset pack for my project. Ask what I am building, then help me add suitable assets to my scene with the required attribution.
-Connect your AI agent
-Copy prompt
-One command connects an MCP client. The prompt works with any assistant that can read a link and call an API.
-Start with a complete game kit
-View all
-Walk the level before you download it.
-Each demo is a place built from one pack at real scale. Packs share one scale and palette, so you skip the repeated prompts for geometry and matching props.
-Copy prompt
-Airport departures concourse
-Walk a 40 by 28 metre terminal concourse built from the Airport Terminal and Ground Operations pack: six check-in desks, self-service kiosks, three security lanes, retail and cafe units, an escalator and gate seating.
-Airport Terminal and Ground Operations
-111
-pieces ·
-18
-models
-View demo
-Download
-Copy prompt
-Casino floor
-Walk a 24 by 16 metre casino floor built from the Casino Floor and Back Rooms pack: roulette, blackjack and craps under chandeliers, banks of slots, a bar with a neon sign, the cashier cage, and a lounge corner.
-Casino Floor and Back Rooms
-100
-pieces ·
-24
-models
-View demo
-Download
-Copy prompt
-Fishing harbour
-Walk a 26 by 38 metre harbour built from the Harbor and Tackle pack: a tackle shop, boathouse, smokehouse and market stall on the quay, a railed pier running out over the water, a moored fishing boat and canoe, and marker buoys.
-Fishing Harbour and Boats
-42
-pieces ·
-24
-models
-View demo
-Download
-Copy prompt
-Metro station platform
-Walk a 24 by 60 metre underground station built from the Modern Rail and Metro Network pack: an island platform with shelter, canopies, benches and displays, metro cars at both faces with doors that open, ticket machines and a stair, and tunnel portals at each end.
-Modern Rail and Metro Network
-49
-pieces ·
-19
-models
-View demo
-Download
-Copy prompt
-Zombie quarantine street
-Walk a 20 by 40 metre street built from the Zombie Quarantine Streets pack: wreckage and rubble outside, a checkpoint gate with chicane, barriers and sandbags, a guard booth and searchlight towers, decontamination, and the fenced camp behind.
-Zombie Quarantine Streets
-50
-pieces ·
-24
-models
-View demo
-Download
-Copy prompt
-Ski resort base area
-Walk a 76 by 78 metre ski resort from the Ski Resort and Snow Park pack: the base plaza with lodge, hotel, rental shop and lift queue, a chairlift climbing beside a slalom piste to a mountain restaurant, a snow park jump line and rail park, a halfpipe and tubing lanes.
-Ski Resort and Snow Park
-294
-pieces ·
-48
-models
-View demo
-Download
-Copy prompt
-Moon base
-Walk an established lunar base from the Lunar Surface Colony and Rovers pack: thirteen habitats and tunnels mated on the hab-port grid, a solar field and reactor, a landing pad with blast walls, the whole rover fleet, a regolith works and crews on EVA.
-Moon Base Colony and Lunar Rovers
-152
-pieces ·
-45
-models
-View demo
-Download
-Copy prompt
-Steampunk Airship Dock and Erecting Shed
-Walk a riveted airship dock: one rigid ship moored at the mast with her airscrews turning, her sister lying on the deck as bare frames, a gas plant, two workshop bays and a gantry that runs its hoist.
-Steampunk Airship Dock and Workshop
-325
-pieces ·
-63
-models
-View demo
-Download
-Latest assets
-View all
-Copy prompt
-Surf Beach Cove (Beach Surf and Paddle Kit)
-A busy surf beach cove: lifeguard tower and patrol flags, a hire hut with stocked board racks, shower and changing tents, sunbathers under umbrellas with towels, chairs and coolers, a volleyball court and sand castle, and paddleboards, a kayak and a jet ski inside the buoyed...
-@3dassets
-208k tris
-· 506 ↓
-View asset
-Download
-Copy prompt
-Surf Cove Base (Beach Surf and Paddle Kit)
-33 by 22 m surf cove terrain: sand beach running down a wet sand slope into shallow water, broken shore foam and two outer surf lines, a seaweed wrack line, marram topped dune ridge with a plank boardwalk through it, a rocky point and scattered shells.
-@3dassets
-15.8k tris
-· 246 ↓
-View asset
-Download
-Copy prompt
-Stocked Surfboard Rack (Beach Surf and Paddle Kit)
-The freestanding surfboard rack stocked for hire: shortboard, fish, soft top learner and longboard standing tail down in the four slots.
-@3dassets
-16.8k tris
-· 243 ↓
-View asset
-Download
-Copy prompt
-Swim Zone Buoy Orange (Beach Surf and Paddle Kit)
-Sun yellow variant of the swim zone marker buoy with a coral cross topmark.
-@3dassets
-1.4k tris
-· 223 ↓
-View asset
-Download
-Copy prompt
-Warning Flag Pole (Beach Surf and Paddle Kit)
-3.1 m warning flag pole: the patrol pole with a solid coral no swimming flag and coral finial.
-@3dassets
-742 tris
-· 186 ↓
-View asset
-Download
-Copy prompt
-Surf Wax Kit (Beach Surf and Paddle Kit)
-Surf wax kit lying on the sand: sun yellow wax puck in a paper wrapper, a coral base coat bar and a toothed teal wax comb.
-@3dassets
-1.5k tris
-· 186 ↓
-View asset
-Download
-Copy prompt
-Folding Beach Chair (Beach Surf and Paddle Kit)
-Low folding beach chair: steel tube frame with feet, timber armrests and a striped coral and foam sling seat that sags into the back.
-@3dassets
-1.2k tris
-· 208 ↓
-View asset
-Download
-Copy prompt
-Driftwood Log (Beach Surf and Paddle Kit)
-2.8 m weathered driftwood log: twisted tapering trunk, two branch stubs, a splayed root end and one sawn end showing the grain.
-@3dassets
-600 tris
-· 198 ↓
-View asset
-Download
-Copy prompt
-Dune Grass Tuft (Beach Surf and Paddle Kit)
-Marram dune grass tuft: 26 tapered curling blades and four seed heads rising from a low sand mound.
-@3dassets
-1.4k tris
-· 231 ↓
-View asset
-Download
-Copy prompt
-Beach Umbrella (Beach Surf and Paddle Kit)
-2.4 m beach umbrella: sand anchor with base plate, steel lower pole with tilt collar and knob, timber upper pole, runner and stretchers, eight steel ribs under alternating coral and foam panels with a scalloped valance, vent cap and finial.
-@3dassets
-2.1k tris
-· 221 ↓
-View asset
-Download
-Copy prompt
-Dune Fence Run (Beach Surf and Paddle Kit)
-2.6 m dune wind fence: three round timber posts, twin twisted wire lines at three heights and weathered grey slats set at slightly uneven heights.
-@3dassets
-2.2k tris
-· 214 ↓
-View asset
-Download
-Copy prompt
-Lifeguard Megaphone (Beach Surf and Paddle Kit)
-Handheld lifeguard megaphone resting on its grip: coral flared bell with grille, battery housing, pistol grip and trigger, siren switch and carry strap.
-@3dassets
-956 tris
-· 187 ↓
-View asset
-Download
-Built for AI agents
-Let your assistant fetch the model.
-Every asset is reachable through a stable JSON API, a Markdown view,
-llms.txt
-, and an MCP server. Agents can search, pull a direct CDN URL with a loader snippet and, with your say-so, sign up and publish assets for you.
-MCP docs
-API reference
-llms.txt
-Claude Code
-Copy
-claude mcp add --transport http 3dassets https://3dassets.dev/mcp
-Any HTTP client
-Copy
-curl https://3dassets.dev/api/v1/assets?q=chair
-Paste into your assistant
-“Find me a free low-poly park bench on 3dassets.dev and add it to my scene.”
-Contribute
-Have something to share?
-Upload a .glb, or a whole kit as a pack, accept CC0, and we take it from there: every file is validated, re-encoded for the web, and checked by a person before it goes live. Your name stays on it.
-Upload assets
-Or let your agent do it
-Good to know
-Frequently Asked Questions
-Are these 3D assets really free?
-Yes, and permanently. Every model is released under CC0 1.0 Universal, which places it in the public domain: you can use it in personal and commercial projects, modify it, and ship it in a paid game without crediting anyone. There is no account required to download, no paid tier, and no plan to add one.
-What format are the models in?
-Binary glTF (.glb) only, with textures embedded in the file. Geometry is quantized with KHR_mesh_quantization and textures are re-encoded to WebP, both of which three.js supports natively, so a model loads with a plain GLTFLoader. There is no Draco or KTX2 decoder to configure.
-Which engines and tools can use these models?
-Any tool that reads glTF, which today means all of them: three.js and React Three Fiber load a .glb directly, Blender imports it from File > Import, Godot treats it as a native scene, Unity reads it with the glTFast package and Unreal Engine with its built-in glTF importer. The files are also written to be small and clean enough for an AI coding agent to fetch and place in a scene without any conversion step.
-Can I hotlink the files instead of downloading them?
-Yes. Every asset has a permanent CDN URL on cdn.3dassets.dev that is CORS-enabled and immutable, so you can pass it straight to GLTFLoader in production. Because the URL never changes content, you can cache it aggressively.
-Do I need to credit 3dassets.dev?
-No. CC0 waives the attribution requirement, so nothing in your credits is required by the licence. A link back is welcome but it is entirely your choice.
-Can an AI agent search and download assets for me?
-That is what the site is built for. There is a JSON REST API, a Markdown view of every asset, an llms.txt index, and an MCP server your assistant can connect to in one line. Each asset response includes ready-to-paste three.js and React Three Fiber snippets.
-Can I upload my own models?
-Yes, and you take on no obligation beyond releasing the work under CC0. Sign up with a username and an email, upload a .glb, and it is validated, re-encoded and checked by a person before it appears. Every submission is reviewed, including ours.
-How big can an asset be?
-Up to 25 MB and 1,000,000 triangles per file, with at most 32 textures at 4096 pixels square and 64 materials. The limits exist because these assets are meant to load quickly on the web, including on phones.
-What is the difference between an asset and a pack?
-An asset is a single model. A pack is a curated set built together to a shared scale and art direction, so the pieces look right beside each other, plus a composed starter scene you can drop into a project as a whole.
-3DAssets
-.dev
-Free 3D assets for people and for the agents building alongside them. Every model is CC0 and web-optimised.
-Free. No tiers, no paywall.
-Licence
-Terms
-Privacy
-DMCA
-Contact
-API & MCP
-llms.txt
-MCP server
+3DAssets.dev — per-model licence record for Velocity Isle
+==========================================================
+
+Site: https://3dassets.dev/
+Licence for every model on the site: CC0 1.0 Universal (public domain).
+Source of the licence statement: the site's own FAQ (https://3dassets.dev/,
+"Good to know" section), quoted below.
+
+  "Are these 3D assets really free?
+   Yes, and permanently. Every model is released under CC0 1.0 Universal,
+   which places it in the public domain: you can use it in personal and
+   commercial projects, modify it, and ship it in a paid game without
+   crediting anyone. There is no account required to download, no paid tier,
+   and no plan to add one."
+
+  "Do I need to credit 3dassets.dev?
+   No. CC0 waives the attribution requirement, so nothing in your credits is
+   required by the licence. A link back is welcome but it is entirely your
+   choice."
+
+  "What format are the models in?
+   Binary glTF (.glb) only, with textures embedded in the file."
+
+Models used in Velocity Isle (all five downloaded 8 Dec 2026 from
+cdn.3dassets.dev, no account, via the site's search/API; each was then
+shrunk with meshoptimizer and stored in the game under assets/scenery/):
+
+1. Mature stylized oak
+   - Pack (as listed on the site): Stylized Trees and Rocks Kit
+   - Downloaded as: oak-mature.glb (38,304 bytes, 531 triangles, 2 meshes)
+   - In the game: assets/scenery/oak.glb
+   - Used in: instanced trees beside race tracks (forest, meadow and alpine
+     biomes) and scattered in the open world (forest regions).
+     See src/mintscenery.js: oak table entry, trackside S('oak', ...) calls
+     for the forest/meadow/alpine biomes, and scatterWorld('oak', ...).
+
+2. Entry barrier with lifting arm
+   - Pack (as listed on the site): Car Park and Road Vehicle Fleet
+   - Downloaded as: entry-barrier.glb (18,632 bytes, 404 triangles, 5 meshes)
+   - In the game: assets/scenery/entry-barrier.glb
+   - Used in: one barrier at each race start/finish line, with the arm raised.
+     It is a Group template, not an instanced model: the arm is a separate
+     `barrier-arm` node. See src/mintscenery.js: ENTRY_BARRIER and
+     cloneEntryBarrier().
+
+3. Stylized fern
+   - Pack (as listed on the site): Stylized Trees and Rocks Kit
+   - Downloaded as: fern.glb (14,232 bytes, 321 triangles, 1 mesh)
+   - In the game: assets/scenery/fern.glb
+   - Used in: instanced ground nature beside race tracks (forest and meadow
+     biomes) and scattered in the open world (forest regions).
+     See src/mintscenery.js: fern table entry, trackside S('fern', ...) calls
+     and scatterWorld('fern', ...).
+
+4. Marram dune grass tuft
+   - Pack (as listed on the site): Beach Surf and Paddle Kit
+   - Downloaded as: dune-grass-tuft.glb (27,800 bytes, 1,380 triangles, 3 meshes)
+   - In the game: assets/scenery/dune-grass.glb
+   - Used in: instanced beside race tracks (coast biome) and scattered in the
+     open world near the coast.
+     See src/mintscenery.js: duneGrass table entry, trackside
+     S('duneGrass', ...) for the coast biome, and scatterWorld('duneGrass', ...).
+
+5. Beach umbrella
+   - Pack (as listed on the site): Beach Surf and Paddle Kit
+   - Downloaded as: beach-umbrella.glb (52,048 bytes, 2,052 triangles, 5 meshes)
+   - In the game: assets/scenery/umbrella.glb
+   - Used in: instanced beside race tracks (coast biome) and scattered in the
+     open world near the coast.
+     See src/mintscenery.js: umbrella table entry, trackside
+     S('umbrella', ...) for the coast biome, and scatterWorld('umbrella', ...).
+
+Provenance note (stated plainly): the per-model source page URLs on
+3dassets.dev were NOT recorded when the five files were downloaded on
+8 Dec 2026 — the downloads came through the site's API/CDN by model title,
+and only the pack names above were recorded at the time. No per-model URL is
+invented here. The models are identified above by their site titles, pack
+names, downloaded filenames, sizes and triangle counts, which is the record
+that was kept. The site-wide CC0 1.0 licence quoted above applies to every
+model on 3dassets.dev, so each of the five is covered by it regardless.
+
+No other 3DAssets.dev models are in the game. (The Car Park fleet vehicles
+from the same site were checked during the 8 Dec audit and deliberately NOT
+used: far heavier than the equivalent Kenney vehicles for the same job.)
