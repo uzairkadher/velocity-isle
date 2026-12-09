@@ -105,14 +105,19 @@ export function canBuyUpgrade(profile, carId, upId) {
   return { ok: profile.money >= cost, cost, reason: profile.money >= cost ? '' : 'Not enough credits' };
 }
 
+/**
+ * Buy an upgrade level. Returns { ok, cloudOk }: ok is whether the purchase
+ * went through (false = already maxed or not enough credits); cloudOk is
+ * whether the save reached the cloud — a cloud failure still keeps the
+ * purchase in the local fallback copy, and the caller must say so (VEL-AUD-001).
+ */
 export function buyUpgrade(profile, carId, upId) {
   const r = canBuyUpgrade(profile, carId, upId);
-  if (!r.ok) return false;
+  if (!r.ok) return { ok: false, cloudOk: true };
   profile.money -= r.cost;
   profile.upgrades[carId] = profile.upgrades[carId] || { engine: 0, tires: 0, brakes: 0, aero: 0 };
   profile.upgrades[carId][upId] = (profile.upgrades[carId][upId] || 0) + 1;
-  saveProfile(profile);
-  return true;
+  return { ok: true, cloudOk: saveProfile(profile) };
 }
 
 /** A car's paint (index into PLAYER_COLORS). Each car keeps its own; colorIndex is the old single colour, used until a car is painted. */
@@ -121,26 +126,25 @@ export function paintOf(profile, carId = profile.selected) {
   return v ?? profile.colorIndex ?? 0;
 }
 
-/** Respray a car you own: PAINT_COST credits. Returns false (and changes nothing) if it is already that colour or you can't pay. */
+/** Respray a car you own: PAINT_COST credits. Returns { ok, cloudOk } (see buyUpgrade):
+ * ok is false (and nothing changes) if it is already that colour or you can't pay. */
 export function setPaint(profile, carId, index) {
-  if (paintOf(profile, carId) === index || profile.money < PAINT_COST) return false;
+  if (paintOf(profile, carId) === index || profile.money < PAINT_COST) return { ok: false, cloudOk: true };
   profile.money -= PAINT_COST;
   profile.paint = profile.paint || {};
   profile.paint[carId] = index;
-  saveProfile(profile);
-  return true;
+  return { ok: true, cloudOk: saveProfile(profile) };
 }
 
 export function buyCar(profile, carId, paint) {
   const car = getCar(carId);
-  if (profile.cars.includes(carId) || profile.money < car.price) return false;
+  if (profile.cars.includes(carId) || profile.money < car.price) return { ok: false, cloudOk: true };
   profile.money -= car.price;
   profile.cars.push(carId);
   if (paint !== undefined) { profile.paint = profile.paint || {}; profile.paint[carId] = paint; }
   profile.upgrades[carId] = { engine: 0, tires: 0, brakes: 0, aero: 0 };
   profile.selected = carId;
-  saveProfile(profile);
-  return true;
+  return { ok: true, cloudOk: saveProfile(profile) };
 }
 
 /** Standings for a series: [{name, points, isPlayer}] sorted. */
@@ -177,12 +181,14 @@ export function quickField(count, difficulty, carId) {
 
 /**
  * Apply a finished career race to the profile.
- * Returns { pointsEarned, money, position, seriesComplete, finalRank, championBonus, unlocked }
+ * Returns { pointsEarned, money, position, seriesComplete, finalRank, championBonus, unlocked, cloudOk }:
+ * cloudOk is whether the save reached the cloud (VEL-AUD-001) — the race still
+ * counts locally when it is false, but the caller must say the sync failed.
  */
 export function applyCareerResult(profile, seriesId, results) {
   const series = getSeries(seriesId);
   const st = seriesState(profile, seriesId);
-  let summary = { pointsEarned: 0, money: 0, position: 0, seriesComplete: false, finalRank: null, championBonus: 0, unlocked: null };
+  let summary = { pointsEarned: 0, money: 0, position: 0, seriesComplete: false, finalRank: null, championBonus: 0, unlocked: null, cloudOk: true };
   for (const r of results) {
     const pts = POINTS[r.rank - 1] || 0;
     const name = r.isPlayer ? profile.name : r.name;
@@ -213,19 +219,23 @@ export function applyCareerResult(profile, seriesId, results) {
     const next = SERIES.find(s => s.requires === seriesId);
     if (next && isSeriesUnlocked(profile, next)) summary.unlocked = next;
   }
-  saveProfile(profile);
+  summary.cloudOk = saveProfile(profile);
   return summary;
 }
 
 export function restartSeries(profile, seriesId) {
   profile.series[seriesId] = { event: 0, points: {}, complete: false, finalRank: null, results: [] };
-  saveProfile(profile);
+  return saveProfile(profile); // VEL-AUD-001: the caller reports a failed cloud save
 }
 
 export function recordBestLap(profile, trackId, carId, t) {
   const k = `${trackId}:${carId}`;
-  if (t && (!profile.bestLaps[k] || t < profile.bestLaps[k])) { profile.bestLaps[k] = t; saveProfile(profile); return true; }
-  return false;
+  if (t && (!profile.bestLaps[k] || t < profile.bestLaps[k])) {
+    profile.bestLaps[k] = t;
+    // VEL-AUD-001: a new best still counts locally when the cloud save fails.
+    return { newBest: true, cloudOk: saveProfile(profile) };
+  }
+  return { newBest: false, cloudOk: true };
 }
 
 export { CARS, SERIES, UPGRADES, getCar, getSeries, upgradeCost, effectiveStats };
