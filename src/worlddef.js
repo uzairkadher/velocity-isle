@@ -38,6 +38,96 @@ export const REGIONS = [
   { id: 'grass', name: 'Meadowvale', lx: -700, lz: 1450 },
 ];
 
+/**
+ * Mountain peaks: Gaussian bumps added to baseHeight in World.baseHeight.
+ * Each is >= 300 m from every road (sigma 90-100 m, so the bump at the
+ * nearest road sample is under ~2 m and no road grade changes materially).
+ * Frostpeak Summit is the island's highest point and the observatory site.
+ */
+export const PEAKS = [
+  { name: 'Frostpeak Summit', x: 950, z: -2500, amp: 140, sigma: 100 },
+  { name: 'North Ridge', x: 700, z: -1900, amp: 120, sigma: 100 },
+  { name: 'West Peak', x: -200, z: -1500, amp: 110, sigma: 90 },
+];
+
+/**
+ * The eight zones of the island (master layout). zoneAt checks them in this
+ * order, first match wins; the highway network is not geographic — the car is
+ * in it when it is on a highway-kind road (checked first in World.zoneAt).
+ * 1 City Center, 2 Residential Outskirts, 3 Industrial Zone, 4 Mountain
+ * Region, 5 Countryside, 6 Forest Region, 7 Highway Network, 8 Adventure Zone.
+ */
+export const ZONES = [
+  { id: 'city', name: 'City Center', cx: 1912, cz: 1712, r: 520 },
+  { id: 'industrial', name: 'Industrial Zone', cx: 1900, cz: 900, r: 450 },
+  { id: 'mountain', name: 'Mountain Region', cx: 0, cz: -2700, r: 1000 },
+  { id: 'forest', name: 'Forest Region', cx: -1900, cz: -1200, r: 950 },
+  { id: 'adventure', name: 'Adventure Zone', cx: 2250, cz: -600, r: 950 },
+  { id: 'residential', name: 'Residential Outskirts', cx: 1912, cz: 1712, r: 950 },
+  { id: 'countryside', name: 'Countryside', cx: -1000, cz: 1000, r: 1300 },
+];
+
+/**
+ * Drivable tunnels: a road stretch through a ridge, built as a tube over the
+ * road's samples in horizon.js. k0/k1 are sample indices along the road.
+ * Frostpeak Tunnel is the long one (pass road, ~336 m, rise up to 62 m);
+ * Meridian Tunnel is the spine road's northern ridge stretch (~236 m).
+ */
+export const TUNNELS = [
+  { name: 'Frostpeak Tunnel', road: 'pass', k0: 184, k1: 352 },
+  { name: 'Meridian Tunnel', road: 'spine', k0: 2337, k1: 2455 },
+];
+
+/**
+ * Terrain features carved into baseHeight (World.baseHeight). All deterministic.
+ * RIVER: a mountain stream that becomes a river, flowing north to south into
+ * the sea at the south coast. LAKES/PONDS: depressions with a water disc at
+ * `level`. CANYON: a deep linear cut across Mesa Road (bridged). SWAMP: a
+ * marshy lowland. DUNES: rolling sandy hills. QUARRY: a terraced pit.
+ * FARMLAND: a rectangle whose ground gets crop-row colouring. HILLS: low
+ * rolling Gaussians between the flat land and the mountains.
+ */
+export const RIVER = {
+  name: 'Isle River',
+  points: [[300, -2400], [500, -1800], [300, -1200], [0, -600], [-200, 0], [-400, 600], [-600, 1200], [-800, 1800], [-900, 2300]],
+  width: 18, depth: 3,
+};
+export const LAKES = [
+  { name: 'Mirror Lake', x: -800, z: 1500, r: 120, level: 4, depth: 6 },
+  { name: 'Hidden Lake', x: -2200, z: -1800, r: 90, level: 38, depth: 5 },
+];
+export const PONDS = [
+  { name: 'Forest Pond', x: -1500, z: -800, r: 45, level: 22, depth: 3 },
+  { name: 'South Pond', x: 1200, z: 1800, r: 40, level: 6, depth: 3 },
+  { name: 'North Pond', x: 500, z: -1000, r: 38, level: 48, depth: 3 },
+];
+export const CANYON = { name: 'Frostpeak Canyon', points: [[1650, -2150], [1800, -1950], [1950, -1750]], width: 60, depth: 25 };
+export const SWAMP = { name: 'Azure Marsh', x: -1200, z: 2200, r: 320, level: 2 };
+export const DUNES = { name: 'Red Mesa Dunes', x: 2400, z: -800, r: 420 };
+// rolling sand bumps inside the dune field (fixed, deterministic)
+export const DUNE_BUMPS = [
+  { x: 2300, z: -700, amp: 9, sigma: 150 },
+  { x: 2500, z: -950, amp: 11, sigma: 170 },
+  { x: 2200, z: -950, amp: 8, sigma: 130 },
+  { x: 2550, z: -600, amp: 10, sigma: 160 },
+  { x: 2350, z: -1100, amp: 7, sigma: 140 },
+  { x: 2450, z: -800, amp: 12, sigma: 180 },
+];
+export const QUARRY = { name: 'Isle Quarry', x: 2200, z: 400, r: 180, depth: 18 };
+export const FARMLAND = { x0: -1400, z0: 700, x1: 200, z1: 1700 };
+export const HILLS = [
+  { x: -600, z: -1400, amp: 22, sigma: 260 },
+  { x: 300, z: -1500, amp: 18, sigma: 240 },
+  { x: 900, z: -1200, amp: 20, sigma: 220 },
+  { x: -100, z: -1100, amp: 15, sigma: 280 },
+];
+/** Railway line across the island (tracks only in this batch). */
+export const RAILWAY = {
+  points: [[-2600, 1400], [-2000, 1100], [-1200, 900], [-400, 700], [400, 600], [1200, 700], [1900, 900], [2400, 700], [2700, 400]],
+};
+export const RAILWAY_STATION = { name: 'Velocity Central Station', x: 1200, z: 700 };
+export const FREIGHT_YARD = { name: 'Isle Freight Yard', x: 1900, z: 900 };
+
 const RING_R = 1750;
 function ring(n = 20) {
   const pts = [];
@@ -200,6 +290,95 @@ export const ROADS = [
     points: [[180, 1300], [600, 1150], [950, 800], [1250, 700], [1755, 834]] },   // meets North Gate Rd on the ring
   { id: 'quarry', name: 'Quarry Track', kind: 'dirt', width: 9,
     points: [[-85, -500], [-450, -650], [-800, -1000], [-1250, -1350]] },
+  // Four more dirt trails in the open world, each joining the road network at
+  // both ends so the player can drive from asphalt onto dirt and back without
+  // crossing open country. Dirt kind (width 8): the road pipeline smooths the
+  // terrain along them, renders a dirt strip and draws them tan on the maps,
+  // like the three existing trails. Routes stay on open ground, clear of the
+  // city, the garages and all buildings (the city builder already keeps every
+  // building a pavement's width off every road, trails included).
+  { id: 'meadow', name: 'Shore Meadow Trail', kind: 'dirt', width: 8,
+    points: [[-1010, 1530], [-1350, 1700], [-1600, 1950], [-1750, 2200], [-1800, 2340]] },
+  { id: 'canyonview', name: 'Canyon View Trail', kind: 'dirt', width: 8,
+    points: [[900, -720], [1250, -780], [1600, -720], [1900, -700]] },
+  { id: 'desertwash', name: 'Desert Wash Trail', kind: 'dirt', width: 8,
+    points: [[2050, -1500], [2200, -1150], [2150, -750], [2080, -420]] },
+  { id: 'orchard', name: 'Orchard Trail', kind: 'dirt', width: 8,
+    points: [[-300, 820], [0, 1000], [100, 1180], [180, 1300]] },
+  // Velocity Highway: the long corner-to-corner highway, south-west to
+  // north-east, 2 lanes each way (kind highway already renders four lanes
+  // with a yellow centre and gold on the map). Width 24, wider than the
+  // Horizon Ring (20) and Shoreline Highway (18). It starts on the coast
+  // road in the south-west and ends on Mesa Road in the north-east, passing
+  // north of the city (700 m clear of the city block) and west of Red Mesa
+  // Tuning (~210 m). Junctions: coast, ring (south-west), Millbrook Lane,
+  // Meridian Road, ring (east), Mesa Road.
+  { id: 'velocityhwy', name: 'Velocity Highway', kind: 'highway', width: 24,
+    points: [[-2380, 2250], [-1900, 2050], [-1200, 1950], [-700, 1600], [-400, 1100], [0, 500],
+      [800, 300], [1500, 600], [1900, 200], [1950, -300], [2100, -900], [2400, -1200], [2550, -1350]] },
+  // Observatory Road: a winding mountain lane from Mesa Road up to the
+  // viewpoint below Frostpeak Summit (the observatory site). Starts exactly
+  // on Mesa Road; the road pipeline's 10% grade clamp keeps it passable.
+  { id: 'observatory', name: 'Observatory Road', kind: 'lane', width: 9,
+    points: [[900, -2200], [700, -2270], [950, -2330], [750, -2400], [950, -2460], [900, -2440]] },
+  // City Bypass: loops around the city's west and north sides, coast road to
+  // the ring, so through traffic need not enter the city. Meets the highway
+  // and Sunflower Lane on the way. The middle two points sit EAST of the
+  // dealer's forecourt: the bypass used to cross Grand Avenue at x~1375,
+  // straight through the Velocity Motors forecourt (1373,1301), which broke
+  // _placeGarages' dealer search (no quiet flat stretch with room left).
+  // It now crosses at x~1527, 180 m east of the dealer.
+  { id: 'bypass', name: 'City Bypass', kind: 'road', width: 14,
+    points: [[1200, 2280], [1300, 1900], [1500, 1500], [1550, 1100], [1500, 800], [1700, 500], [1650, 0], [1589, -516]] },
+  // Dirt roads (actual roads, smoother than the off-road trails, with a road
+  // line on the map): a farm road from the village to the coast, and a quarry
+  // road from the industrial zone through the quarry to Canyon Gate Road.
+  { id: 'farmroad', name: 'Farm Road', kind: 'dirt', width: 10,
+    points: [[-600, 900], [-900, 1200], [-1200, 1600], [-1400, 2000], [-1500, 2295]] },
+  { id: 'quarryroad', name: 'Quarry Road', kind: 'dirt', width: 10,
+    points: [[1900, 900], [2100, 700], [2200, 400], [2250, 100], [2200, -200], [2080, -420]] },
+  // Village streets: two narrow lanes through the village at (-600, 900).
+  { id: 'villagemain', name: 'Village Main Street', kind: 'lane', width: 8,
+    points: [[-750, 900], [-600, 900], [-450, 900]] },
+  { id: 'villagecross', name: 'Village Cross Street', kind: 'lane', width: 8,
+    points: [[-600, 750], [-600, 900], [-600, 1050]] },
+  // Forest trails: three dirt trails through Pinewood Hills, each joining the
+  // road network at both ends.
+  { id: 'forestnorth', name: 'Forest North Trail', kind: 'dirt', width: 8,
+    points: [[-2500, 650], [-2200, 300], [-1900, 0], [-1700, -300], [-1500, -600], [-1250, -1350]] },
+  { id: 'foresteast', name: 'Forest East Trail', kind: 'dirt', width: 8,
+    points: [[-1100, -650], [-1500, -1000], [-1900, -1400], [-2200, -1800], [-2400, -2100], [-2500, -2300]] },
+  { id: 'forestlink', name: 'Forest Link Trail', kind: 'dirt', width: 8,
+    points: [[-1700, -300], [-1800, -700], [-1900, -1100], [-2000, -1500], [-2100, -1800]] },
+  // Adventure-zone tracks: a tight karting loop and a dirt bike loop (both
+  // closed), an ATV trail in the forest, and a hiking trail to the summit.
+  { id: 'karting', name: 'Isle Karting Circuit', kind: 'lane', width: 9, closed: true,
+    points: [[2000, -400], [2100, -300], [2150, -400], [2100, -500], [2000, -550], [1900, -500], [1850, -400], [1900, -300]] },
+  { id: 'dirtbike', name: 'Dirt Bike Loop', kind: 'dirt', width: 8, closed: true,
+    points: [[2400, -1000], [2500, -900], [2550, -1000], [2500, -1100], [2400, -1150], [2300, -1100], [2250, -1000], [2300, -900]] },
+  { id: 'atv', name: 'ATV Trail', kind: 'dirt', width: 7,
+    points: [[-1900, 0], [-2000, -300], [-1800, -600], [-1900, -900], [-1700, -1100], [-1500, -900]] },
+  { id: 'hiking', name: 'Summit Hiking Trail', kind: 'dirt', width: 6,
+    points: [[1200, -2150], [1100, -2300], [1000, -2400], [950, -2500]] },
+  // Airport access road: the airport sits on the flat south-coast strip
+  // (z 2500), 120 m south of the coast road; this lane joins the two.
+  // freeEnds ['end']: the airport end must stay at the terminal, not snap
+  // back to the coast road (it is within the 230 m snap radius of it).
+  { id: 'airportroad', name: 'Airport Road', kind: 'lane', width: 8, freeEnds: ['end'],
+    points: [[-739, 2309], [-700, 2500]] },
+  // Interchange ramps: a diamond where Velocity Highway crosses the ring
+  // (crossing at about (1798, 302)). The highway passes over the ring on a
+  // bridge (flyover span, see World); the four ramps connect at ground level.
+  // The ramp highway ends are 280 m / 326 m from the crossing, outside the
+  // flyover's ramp zone, so they meet the highway at its natural height.
+  { id: 'rampsw', name: 'Interchange Ramp SW', kind: 'lane', width: 9,
+    points: [[1600, 500], [1700, 490], [1818, 500]] },
+  { id: 'rampse', name: 'Interchange Ramp SE', kind: 'lane', width: 9,
+    points: [[1920, 0], [1880, 250], [1818, 500]] },
+  { id: 'rampne', name: 'Interchange Ramp NE', kind: 'lane', width: 9,
+    points: [[1920, 0], [1850, 100], [1777, 100]] },
+  { id: 'rampnw', name: 'Interchange Ramp NW', kind: 'lane', width: 9,
+    points: [[1600, 500], [1650, 300], [1750, 150], [1777, 100]] },
   ...cityStreets(),
 ];
 
@@ -225,6 +404,9 @@ export const EVENTS = [
   { id: 'coastroad', road: 'coast', at: [-330, 2290], side: -1, laps: 1, ai: 5 },
   { id: 'dunes', road: 'dunes', at: [2560, 260], side: 1, laps: 1, ai: 5 },
   { id: 'forestrally', road: 'trail', t: 0.1, side: -1, laps: 1, ai: 5 },
+  // Dirt rally stages (this batch): point-to-point dirt routes on the new dirt roads.
+  { id: 'farmrally', road: 'farmroad', t: 0.1, side: 1, laps: 1, ai: 5 },
+  { id: 'bikerally', road: 'dirtbike', t: 0.1, side: 1, laps: 1, ai: 5 },
 ];
 
 /**

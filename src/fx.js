@@ -279,3 +279,122 @@ export class DriftFx {
     this.puffTex.dispose();
   }
 }
+
+const FLAME_SPEED_KMH = 150;   // flames above this speed, and whenever nitro is active
+
+/**
+ * Exhaust flames: short additive orange-yellow puffs out of every exhaust
+ * tip, whenever a car is over 150 km/h or on nitro. Same pooled-points
+ * pattern as the drift smoke (one draw call, flat cost), a separate pool so
+ * the flames can be additive-blended without lighting up the smoke.
+ */
+export class FlameFx {
+  constructor(scene, quality = 'high') {
+    this.scene = scene;
+    this.maxFlames = quality === 'low' ? 120 : 240;
+    const n = this.maxFlames;
+    this.flamePos = new THREE.BufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    this.flameSize = new THREE.BufferAttribute(new Float32Array(n), 1).setUsage(THREE.DynamicDrawUsage);
+    this.flameAlpha = new THREE.BufferAttribute(new Float32Array(n), 1).setUsage(THREE.DynamicDrawUsage);
+    this.flameColor = new THREE.BufferAttribute(new Float32Array(n * 3), 3).setUsage(THREE.DynamicDrawUsage);
+    this.flames = []; // { vx, vy, vz, life, age, a0, s0, s1 } per slot; life <= 0 = free
+    for (let i = 0; i < n; i++) this.flames.push({ vx: 0, vy: 0, vz: 0, life: 0, age: 0, a0: 0, s0: 0, s1: 0 });
+    this.flameHead = 0;
+    this.acc = 0;
+    this.flameCount = 0;   // live flames right now (for tests / tuning)
+    const fg = new THREE.BufferGeometry();
+    fg.setAttribute('position', this.flamePos);
+    fg.setAttribute('aSize', this.flameSize);
+    fg.setAttribute('aAlpha', this.flameAlpha);
+    fg.setAttribute('aColor', this.flameColor);
+    this.flameTex = makePuffTexture();
+    const flameMat = new THREE.ShaderMaterial({
+      vertexShader: SMOKE_VERT, fragmentShader: SMOKE_FRAG,
+      uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uMap: { value: null }, uScale: { value: 500 } }]),
+      transparent: true, depthWrite: false, fog: true, blending: THREE.AdditiveBlending,
+    });
+    flameMat.uniforms.uMap.value = this.flameTex;
+    this.flameMat = flameMat;
+    this.points = new THREE.Points(fg, flameMat);
+    this.points.frustumCulled = false;
+    this.points.renderOrder = 3;
+    scene.add(this.points);
+    this.tmp = new THREE.Vector3();
+  }
+
+  /** Point size scale so aSize is in metres: viewport height / (2 tan(fov/2)). */
+  setViewport(heightPx, fovDeg) {
+    this.flameMat.uniforms.uScale.value = heightPx / (2 * Math.tan((fovDeg * Math.PI) / 360));
+  }
+
+  /** @param {import('./car.js').Car[]} cars */
+  update(cars, dt) {
+    for (const car of cars) {
+      const flaming = car.nitroBoosting || car.speed > FLAME_SPEED_KMH / 3.6;
+      if (!flaming || !car.exhaustTips || !car.exhaustTips.length) continue;
+      // about one puff per tip per frame at 60 fps
+      this.acc += dt * 60 * car.exhaustTips.length;
+      while (this.acc >= 1) { this.acc -= 1; this._spawn(car); }
+    }
+    this._updateFlames(dt);
+    this.flameCount = this.flames.reduce((n, f) => n + (f.life > 0 ? 1 : 0), 0);
+  }
+
+  _spawn(car) {
+    const i = this.flameHead;
+    this.flameHead = (i + 1) % this.maxFlames;
+    const f = this.flames[i];
+    const r = () => Math.random() - 0.5;
+    const tip = car.exhaustTips[(Math.random() * car.exhaustTips.length) | 0];
+    // tip in car-local space (+z forward): rotate into the world by the heading,
+    // the same way DriftFx places wheel puffs (no matrixWorld needed)
+    const fx = Math.sin(car.heading), fz = Math.cos(car.heading);
+    const lx = Math.cos(car.heading), lz = -Math.sin(car.heading);
+    const x = car.pos.x + fx * tip.z + lx * tip.x;
+    const y = car.pos.y + tip.y;
+    const z = car.pos.z + fz * tip.z + lz * tip.x;
+    // mostly the car's own velocity (so the flame travels with it), plus a
+    // backward kick out of the pipe and a little flicker
+    const kick = 3 + Math.random() * 3;
+    f.vx = car.vel.x * 0.9 - fx * kick + r() * 1.2;
+    f.vz = car.vel.z * 0.9 - fz * kick + r() * 1.2;
+    f.vy = 0.4 + Math.random() * 0.8;
+    f.life = 0.15 + Math.random() * 0.15;   // short: a flame is a flicker, not smoke
+    f.age = 0;
+    f.a0 = 0.85 + Math.random() * 0.15;
+    f.s0 = 0.2 + Math.random() * 0.15;
+    f.s1 = 0.55 + Math.random() * 0.3;
+    this.flamePos.setXYZ(i, x, y, z);
+    // yellow-white core to deep orange, per puff (the flicker)
+    const t = Math.random();
+    this.flameColor.setXYZ(i, 1.0, 0.85 - 0.4 * t, 0.25 - 0.15 * t);
+    this.flameSize.setX(i, f.s0);
+    this.flameAlpha.setX(i, f.a0);
+    this.flameColor.needsUpdate = true;
+  }
+
+  _updateFlames(dt) {
+    const pos = this.flamePos.array, S = this.flameSize.array, A = this.flameAlpha.array;
+    let any = false;
+    for (let i = 0; i < this.maxFlames; i++) {
+      const f = this.flames[i];
+      if (f.life <= 0) continue;
+      any = true;
+      f.age += dt;
+      if (f.age >= f.life) { f.life = 0; A[i] = 0; continue; }
+      const t = f.age / f.life;
+      const damp = Math.exp(-1.5 * dt);
+      f.vx *= damp; f.vz *= damp; f.vy = f.vy * damp + 0.5 * dt;
+      pos[i * 3] += f.vx * dt; pos[i * 3 + 1] += f.vy * dt; pos[i * 3 + 2] += f.vz * dt;
+      S[i] = f.s0 + (f.s1 - f.s0) * t;
+      A[i] = f.a0 * (1 - t) * (1 - t);
+    }
+    if (any) { this.flamePos.needsUpdate = true; this.flameSize.needsUpdate = true; this.flameAlpha.needsUpdate = true; }
+  }
+
+  dispose() {
+    this.scene.remove(this.points);
+    this.points.geometry.dispose(); this.points.material.dispose();
+    this.flameTex.dispose();
+  }
+}

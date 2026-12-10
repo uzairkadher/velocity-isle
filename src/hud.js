@@ -27,6 +27,7 @@ export class HUD {
         <div class="bottom-right">
           <div class="speed"><b>0</b><small>km/h</small></div>
           <div class="gear-bar"><i style="width:0%"></i></div>
+          <div class="nitro-bar"><i style="width:100%"></i></div>
         </div>
         <canvas class="minimap" width="220" height="220"></canvas>
         <div class="msg"><span class="main"></span><span class="sub"></span></div>
@@ -34,7 +35,7 @@ export class HUD {
       const q = (sel) => el.querySelector(sel);
       this.panels.push({
         el, pos: q('.pos b'), lap: q('.lap b'), lapSpan: q('.lap span'), lapTime: q('.time:nth-of-type(4) b'), best: q('.time:nth-of-type(5) b'),
-        speed: q('.speed b'), bar: q('.gear-bar i'), map: q('.minimap'), msg: q('.msg'), msgMain: q('.msg .main'), msgSub: q('.msg .sub'),
+        speed: q('.speed b'), bar: q('.gear-bar i'), nitro: q('.nitro-bar i'), nitroBar: q('.nitro-bar'), map: q('.minimap'), msg: q('.msg'), msgMain: q('.msg .main'), msgSub: q('.msg .sub'),
         wrong: q('.wrong'), standings: q('.standings'), msgTimer: 0,
       });
     }
@@ -120,6 +121,9 @@ export class HUD {
       const kmh = Math.round(car.speed * 3.6);
       p.speed.textContent = kmh;
       p.bar.style.width = `${Math.min(100, (car.speed / car.stats.maxSpeed) * 100)}%`;
+      p.nitro.style.width = `${Math.round(car.nitro * 100)}%`;
+      p.nitroBar.classList.toggle('empty', car.nitro < 0.25);
+      if (i === 0 && race.input) race.input.setNitroEmpty(car.nitro < 0.25);
       p.wrong.classList.toggle('hidden', !car.wrongWay);
       if (p.msgTimer > 0) { p.msgTimer -= dt; if (p.msgTimer <= 0) p.msg.classList.remove('show'); }
       this._drawMinimap(p, car);

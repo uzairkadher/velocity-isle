@@ -23,8 +23,8 @@ function computeIsTouch() {
 }
 
 export const SCHEMES = {
-  wasd: { name: 'WASD', up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'], hb: ['ShiftLeft', 'Space'], reset: ['KeyR'] },
-  arrows: { name: 'Arrow keys', up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'], hb: ['ShiftRight', 'ControlRight', 'Slash'], reset: ['Period'] },
+  wasd: { name: 'WASD', up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'], hb: ['ShiftLeft', 'Space'], reset: ['KeyR'], nitro: ['KeyN'] },
+  arrows: { name: 'Arrow keys', up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'], hb: ['ShiftRight', 'ControlRight', 'Slash'], reset: ['Period'], nitro: ['KeyN'] },
 };
 
 /** Touch-control preferences (saved in profile.settings.touch). */
@@ -43,12 +43,12 @@ export const TOUCH_DEFAULTS = {
 export const TOUCH_LAYOUTS = ['drag', 'wheel', 'tilt', 'thumbs'];
 
 const STEER_ZONE_TOP = 150;          // px: a moved steering zone never reaches up into the top buttons / MAP
-const PEDALS_W = 194, PEDALS_H = 172; // the pedal block, before scaling (see .tc-pedals in style.css)
+const PEDALS_W = 194, PEDALS_H = 224; // the pedal block, before scaling (see .tc-pedals in style.css)
 
 /** Fixed control options. Gamepads are added dynamically from `connectedPads()`. */
 const BASE_CONTROLS = [
-  { id: 'wasd', name: 'Keyboard · WASD', scheme: 'wasd', pad: -1, keys: 'W A S D · Shift' },
-  { id: 'arrows', name: 'Keyboard · Arrows', scheme: 'arrows', pad: -1, keys: '↑ ← ↓ → · R-Shift' },
+  { id: 'wasd', name: 'Keyboard · WASD', scheme: 'wasd', pad: -1, keys: 'W A S D · Shift · N nitro' },
+  { id: 'arrows', name: 'Keyboard · Arrows', scheme: 'arrows', pad: -1, keys: '↑ ← ↓ → · R-Shift · N nitro' },
   { id: 'touch', name: 'Touch', scheme: 'none', pad: -1, keys: 'Slide to steer · pedals', touchOnly: true },
 ];
 
@@ -120,7 +120,7 @@ export class Input {
       const sig = connectedPads().map(p => p.index + ':' + p.name).join('|');
       if (sig !== this._padSig) { this._padSig = sig; announce(); }
     }, 1500);
-    this.touch = { throttle: 0, brake: 0, steer: 0, handbrake: false, reset: false, pause: false };
+    this.touch = { throttle: 0, brake: 0, steer: 0, handbrake: false, reset: false, pause: false, nitro: false };
     this._isTouch = computeIsTouch();
     this._buildTouch();
   }
@@ -146,7 +146,7 @@ export class Input {
   /** Read a player's controls. Touch controls are merged into player 0. */
   read(schemeId, padIndex, playerIndex = 0) {
     const s = SCHEMES[schemeId] || null;
-    const out = { throttle: 0, brake: 0, steer: 0, handbrake: false, reset: false, pause: false };
+    const out = { throttle: 0, brake: 0, steer: 0, handbrake: false, reset: false, pause: false, nitro: false };
     if (s) {
       if (this.anyDown(s.up)) out.throttle = 1;
       if (this.anyDown(s.down)) out.brake = 1;
@@ -154,6 +154,7 @@ export class Input {
       if (this.anyDown(s.right)) out.steer += 1;
       out.handbrake = this.anyDown(s.hb);
       out.reset = s.reset.some(c => this.pressed.has(c));
+      out.nitro = !!(s.nitro && this.anyDown(s.nitro));   // N: nitro boost
     }
 
     const pad = padIndex >= 0 ? this.gamepad(padIndex) : null;
@@ -185,6 +186,7 @@ export class Input {
       out.handbrake = out.handbrake || t.handbrake;
       out.reset = out.reset || t.reset;
       out.pause = out.pause || t.pause;
+      out.nitro = out.nitro || t.nitro;
     }
     return out;
   }
@@ -225,6 +227,7 @@ export class Input {
         <div class="tc-pedal drift" data-p="drift"><b>DRIFT</b></div>
         <div class="tc-pedal brake" data-p="brake"><b>BRAKE</b></div>
         <div class="tc-pedal gas" data-p="gas"><b>GAS</b></div>
+        <div class="tc-pedal nitro" data-p="nitro"><b>NITRO</b></div>
       </div>
       <div class="tc-turn left" data-dir="-1"><div class="tc-pad">◀</div></div>
       <div class="tc-turn right" data-dir="1"><div class="tc-pad">▶</div></div>
@@ -232,6 +235,7 @@ export class Input {
       <div class="tc-mbtns">
         <div class="tc-pedal drift" data-m="drift"><b>DRIFT</b></div>
         <div class="tc-pedal brake" data-m="brake"><b>BRAKE</b></div>
+        <div class="tc-pedal nitro" data-m="nitro"><b>NITRO</b></div>
       </div>
       <div class="tc-sys">
         <button type="button" class="tc-btn" data-tc="reset" aria-label="Reset to track">↺</button>
@@ -315,8 +319,8 @@ export class Input {
       if (!f) return;
       const p = this._pedalAt(e.clientX, e.clientY);
       if (!p || p === f.pedal) return;
-      // gas -> drift keeps the throttle on; anything via brake drops it
-      if (p === 'drift') f.fromGas = f.pedal === 'gas' || (f.pedal === 'drift' && f.fromGas);
+      // gas -> drift / nitro keeps the throttle on; anything via brake drops it
+      if (p === 'drift' || p === 'nitro') f.fromGas = f.pedal === 'gas' || ((f.pedal === 'drift' || f.pedal === 'nitro') && f.fromGas);
       else f.fromGas = p === 'gas';
       f.pedal = p;
       if (p !== 'gas') this._buzz(p === 'drift' ? 14 : 8);
@@ -423,12 +427,18 @@ export class Input {
 
   _resetTouchState() {
     this._steerPtr = null; this._pedalPtrs.clear(); this._tiltBrake.clear(); this._turns = []; this._mid.clear();
-    this.touch.throttle = 0; this.touch.brake = 0; this.touch.steer = 0; this.touch.handbrake = false;
+    this.touch.throttle = 0; this.touch.brake = 0; this.touch.steer = 0; this.touch.handbrake = false; this.touch.nitro = false;
     this._setGear('N', false);
   }
 
   /** Show whether the fullscreen button is needed (hidden once the page is full screen). */
   setFullscreenButton(show) { this._els.fs.classList.toggle('hidden', !show); }
+
+  /** Dim the NITRO button while the meter is below the re-engage level. */
+  setNitroEmpty(empty) {
+    if (!this.touchEl) return;
+    for (const el of this.touchEl.querySelectorAll('.tc-pedal.nitro')) el.classList.toggle('empty', !!empty);
+  }
 
   /** Control scale: the player's size setting times a fit to the screen, so the pedals and the
    * wheel shrink on a small phone (a 375 px-tall landscape screen) instead of covering the HUD. */
@@ -673,24 +683,27 @@ export class Input {
     if (p.steer === 'thumbs') {
       t.steer = this._turns.length ? this._turns[this._turns.length - 1].dir : 0;
       t.handbrake = [...this._mid.values()].includes('drift');
+      t.nitro = [...this._mid.values()].includes('nitro');
       for (const z of this._els.turns) z.classList.toggle('on', this._turns.length > 0 && +z.dataset.dir === t.steer);
       for (const b of this._els.mid) b.classList.toggle('on', [...this._mid.values()].includes(b.dataset.m));
       this._gearPedals();
       return;
     }
-    let gas = false, brake = this._tiltBrake.size > 0, drift = false;
+    let gas = false, brake = this._tiltBrake.size > 0, drift = false, nitro = false;
     for (const f of this._pedalPtrs.values()) {
       if (f.pedal === 'gas') gas = true;
       else if (f.pedal === 'brake') brake = true;
       else if (f.pedal === 'drift') { drift = true; if (f.fromGas) gas = true; }
+      else if (f.pedal === 'nitro') { nitro = true; if (f.fromGas) gas = true; }
     }
     if (p.autoGas) gas = !brake;
     t.throttle = gas ? 1 : 0;
     t.brake = brake ? 1 : 0;
     t.handbrake = drift;
+    t.nitro = nitro;
     for (const el of this._els.pedalEls) {
       const k = el.dataset.p;
-      el.classList.toggle('on', k === 'gas' ? gas && !p.autoGas : k === 'brake' ? brake : drift);
+      el.classList.toggle('on', k === 'gas' ? gas && !p.autoGas : k === 'brake' ? brake : k === 'drift' ? drift : k === 'nitro' ? nitro : false);
     }
     this._els.tiltbrake.classList.toggle('on', this._tiltBrake.size > 0);
   }

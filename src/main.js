@@ -865,7 +865,7 @@ class App {
   resetProfile() { this.profile = resetProfile(); this.setup = null; this._refreshIdleCars(); this.input.setTouchPrefs(this.profile.settings.touch); }
   // VEL-AUD-001: a purchase goes through locally even when the cloud save fails;
   // the failure is reported at the moment of the transaction, never silently.
-  buyCar(id, paint) { const r = buyCar(this.profile, id, paint); if (r.ok) { this._refreshIdleCars(); if (!r.cloudOk) this._reportSaveFailure(true); } return r.ok; }
+  buyCar(id, paint, price) { const r = buyCar(this.profile, id, paint, price); if (r.ok) { this._refreshIdleCars(); if (!r.cloudOk) this._reportSaveFailure(true); } return r.ok; }
   buyUpgrade(carId, upId) { const r = buyUpgrade(this.profile, carId, upId); if (r.ok && !r.cloudOk) this._reportSaveFailure(true); return r.ok; }
   restartSeries(id) { if (!restartSeries(this.profile, id)) this._reportSaveFailure(true); }
 

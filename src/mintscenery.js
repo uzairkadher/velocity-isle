@@ -430,6 +430,11 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   return n;
 }
 
+/** Where the two fixed Mint shops ended up after the road-clearance search
+ * (see shopSpot inside addMintSceneryForWorld). Reset and refilled by every
+ * call; read by the verification harness. */
+export const MINT_SHOP_PLACEMENTS = [];
+
 /**
  * Mint props for the open world (Horizon). `world` is a World (samples with
  * p/n/hw/heading, terrainHeight, nearestGlobal). Same rules as the track
@@ -491,11 +496,25 @@ export function addMintSceneryForWorld(group, world, city, quality = 'high') {
       break;
     }
   }
-  // Two shops just outside the city.
-  place('shop', [
-    { x: city.x0 - 130, z: (city.z0 + city.z1) / 2, rot: Math.PI / 2, s: 1, y: hAt(city.x0 - 130, (city.z0 + city.z1) / 2) },
-    { x: (city.x0 + city.x1) / 2, z: city.z1 + 130, rot: 0, s: 1, y: hAt((city.x0 + city.x1) / 2, city.z1 + 130) },
-  ]);
+  // Two shops just outside the city. The fixed spots were never checked
+  // against the roads: the south one landed dead on North Gate Rd (its centre
+  // 6 m inside the road edge), blocking the road. Each spot is nudged until
+  // its centre is 12 m clear of every road edge — the shop is ~10 m across,
+  // so that leaves ~5 m of pavement — and skipped if no nudge clears it.
+  const shopSpot = (x, z, rot) => {
+    for (const [dx, dz] of [[0, 0], [-25, 0], [25, 0], [0, -25], [0, 25], [-50, 0], [50, 0], [-25, -25], [25, 25], [-50, -50], [50, 50]]) {
+      const cx = x + dx, cz = z + dz;
+      if (!nearRoad(cx, cz, 12) && !inCity(cx, cz)) return { x: cx, z: cz, rot, s: 1, y: hAt(cx, cz) };
+    }
+    return null;
+  };
+  const shopSpots = [
+    shopSpot(city.x0 - 130, (city.z0 + city.z1) / 2, Math.PI / 2),
+    shopSpot((city.x0 + city.x1) / 2, city.z1 + 130, 0),
+  ].filter(Boolean);
+  MINT_SHOP_PLACEMENTS.length = 0;
+  for (const s of shopSpots) MINT_SHOP_PLACEMENTS.push({ x: s.x, z: s.z, rot: s.rot });
+  place('shop', shopSpots);
 
   // Roadside lamps along the roads, alternating sides.
   const lamps = [];

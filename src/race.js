@@ -5,7 +5,7 @@ import { Car, makeGhost } from './car.js';
 import { driveAI } from './ai.js';
 import { collideCars, crashShake } from './crash.js';
 import { HUD } from './hud.js';
-import { DriftFx } from './fx.js';
+import { DriftFx, FlameFx } from './fx.js';
 import { buildSun, aimSun, buildEnvironment, disposeEnvironment, disposeScene, releaseShadowTextures, updateChaseCamera, snapChaseCamera, fitFov } from './scenekit.js';
 import { buildSky, buildBackdrop } from './sky.js';
 
@@ -57,6 +57,7 @@ export class Race {
     this.tmp2 = new THREE.Vector3();
     this._setupCars();
     this.fx = new DriftFx(this.scene, this.track, this.quality);
+    this.flames = new FlameFx(this.scene, this.quality);
     this.hud = new HUD(this.players.length, this.track, this.cars, this.config);
     this._setupCameras();
     this._setupAudio();
@@ -263,6 +264,8 @@ export class Race {
     // Skid marks and tyre smoke
     this.fx.setViewport(this.viewports[0].h, this.cameras[0].fov);
     this.fx.update(this.cars, dt);
+    this.flames.setViewport(this.viewports[0].h, this.cameras[0].fov);
+    this.flames.update(this.cars, dt);
 
     // Cameras, audio, fx
     this.players.forEach((car, i) => {

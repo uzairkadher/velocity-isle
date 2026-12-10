@@ -6,7 +6,8 @@ import * as THREE from 'three';
 import { sampleSpline } from './track.js';
 import { THEMES } from './tracks.js';
 import {
-  ROADS, REGIONS, EVENTS, TRAPS, DRIFTS, SPEEDZONES, BOARD_COUNT, WORLD_HALF, SEA_LEVEL, CITY, CITY_OUTSKIRTS, CITY_PLAZAS, cityNode, COAST, CHAMPIONSHIPS, GARAGES,
+  ROADS, REGIONS, EVENTS, TRAPS, DRIFTS, SPEEDZONES, BOARD_COUNT, WORLD_HALF, SEA_LEVEL, CITY, CITY_OUTSKIRTS, CITY_PLAZAS, cityNode, COAST, CHAMPIONSHIPS, GARAGES, PEAKS, ZONES, TUNNELS,
+  RIVER, LAKES, PONDS, CANYON, SWAMP, DUNES, DUNE_BUMPS, QUARRY, FARMLAND, HILLS, RAILWAY,
 } from './worlddef.js';
 import { getTrack } from './tracks.js';
 import { getSeries } from './data.js';
@@ -34,6 +35,21 @@ export function fbm(x, z, s, oct = 3, seed = 0) {
   return sum / norm;
 }
 export function smoothstep(a, b, x) { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
+
+/** Minimum distance from (x, z) to a polyline [[x, z], ...] (2D). */
+export function distToPolyline(x, z, pts) {
+  let best = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const ax = pts[i][0], az = pts[i][1], bx = pts[i + 1][0], bz = pts[i + 1][1];
+    const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz;
+    let t = L2 > 0 ? ((x - ax) * dx + (z - az) * dz) / L2 : 0;
+    t = Math.min(1, Math.max(0, t));
+    const px = ax + dx * t - x, pz = az + dz * t - z;
+    const d2 = px * px + pz * pz;
+    if (d2 < best) best = d2;
+  }
+  return Math.sqrt(best);
+}
 
 /** Metres of pavement between a building footprint and the road edge. */
 const ROAD_CLEAR = 4.5;
@@ -133,6 +149,13 @@ export class World {
     this.spacing = SPACING;
     this.half = WORLD_HALF;
     this._buildRoads();
+    // sample indices inside a tunnel (for the terrainHeight exemption below)
+    this.tunnelSamples = new Set();
+    for (const t of TUNNELS) {
+      const road = this.roads.find(r => r.id === t.road);
+      if (!road) continue;
+      for (let k = t.k0; k <= t.k1; k++) this.tunnelSamples.add(road.i0 + k);
+    }
     this._buildGrid();
     this._reconcileJunctions();
     this._finishSamples();
@@ -169,6 +192,23 @@ export class World {
     return REGIONS.find(r => r.id === best);
   }
 
+  /**
+   * The zone a point is in (master layout), first match in ZONES order wins.
+   * The highway network is not geographic: a point on a highway-kind road is
+   * in it. Returns null outside every zone, and the HUD falls back to regionAt.
+   */
+  zoneAt(x, z) {
+    const near = this.nearestGlobal(x, z, 2);
+    if (near.idx >= 0) {
+      const s = this.samples[near.idx];
+      if (this.roads[s.road].kind === 'highway' && Math.abs(this.lateral({ x, z }, near.idx)) < s.hw + 3) return { id: 'highway', name: 'Highway Network' };
+    }
+    for (const zn of ZONES) {
+      if (Math.hypot(x - zn.cx, z - zn.cz) < zn.r) return zn;
+    }
+    return null;
+  }
+
   /** Natural ground height before roads are cut in. */
   baseHeight(x, z) {
     const w = this.regionWeights(x, z);
@@ -182,6 +222,46 @@ export class World {
     if (w.alpine > 0.001) h += w.alpine * (60 + 150 * (fbm(x, z, 950, 3, 7) + 0.55) + 35 * fbm(x, z, 260, 2, 8));
     if (w.city > 0.001) h += w.city * (2 + 1.5 * fbm(x, z, 300, 2, 9));
     if (w.coast > 0.001) h += w.coast * (3 + 5 * fbm(x, z, 500, 3, 10));
+    // mountain peaks: Gaussian bumps, rock with snow caps above the snowline
+    for (const p of PEAKS) {
+      const dx = x - p.x, dz = z - p.z;
+      h += p.amp * Math.exp(-(dx * dx + dz * dz) / (2 * p.sigma * p.sigma));
+    }
+    // rolling hills between the flat land and the mountains
+    for (const p of HILLS) {
+      const dx = x - p.x, dz = z - p.z;
+      h += p.amp * Math.exp(-(dx * dx + dz * dz) / (2 * p.sigma * p.sigma));
+    }
+    // dune field: rolling sand bumps in the desert
+    for (const p of DUNE_BUMPS) {
+      const dx = x - p.x, dz = z - p.z;
+      h += p.amp * Math.exp(-(dx * dx + dz * dz) / (2 * p.sigma * p.sigma));
+    }
+    // river channel: a smooth U along the river polyline
+    const rd = distToPolyline(x, z, RIVER.points), rw = RIVER.width / 2;
+    if (rd < rw + 20) h -= RIVER.depth * (1 - smoothstep(rw - 3, rw + 20, rd));
+    // canyon: a deep linear cut
+    const cd = distToPolyline(x, z, CANYON.points), cw = CANYON.width / 2;
+    if (cd < cw + 25) h -= CANYON.depth * (1 - smoothstep(cw - 5, cw + 25, cd));
+    // lakes and ponds: smooth bowls so the water sits below the rim
+    for (const L of LAKES) {
+      const dx = x - L.x, dz = z - L.z, d = Math.sqrt(dx * dx + dz * dz);
+      if (d < L.r) h -= L.depth * (1 - smoothstep(L.r * 0.65, L.r, d));
+    }
+    for (const L of PONDS) {
+      const dx = x - L.x, dz = z - L.z, d = Math.sqrt(dx * dx + dz * dz);
+      if (d < L.r) h -= L.depth * (1 - smoothstep(L.r * 0.65, L.r, d));
+    }
+    // quarry: a terraced pit (stepped bowl, 6 terraces)
+    {
+      const dx = x - QUARRY.x, dz = z - QUARRY.z, d = Math.sqrt(dx * dx + dz * dz);
+      if (d < QUARRY.r) h -= QUARRY.depth * (Math.floor((1 - d / QUARRY.r) * 6) / 6) * (1 - smoothstep(QUARRY.r * 0.85, QUARRY.r, d));
+    }
+    // swamp: a shallow marshy depression
+    {
+      const dx = x - SWAMP.x, dz = z - SWAMP.z, d = Math.sqrt(dx * dx + dz * dz);
+      if (d < SWAMP.r) h -= 2 * (1 - smoothstep(SWAMP.r * 0.6, SWAMP.r, d));
+    }
     // the shore: drop into the sea all round the island
     const sea = 1 - smoothstep(-140, 220, coastDist(x, z));
     h = h * (1 - sea) + (SEA_LEVEL - 7) * sea;
@@ -197,13 +277,21 @@ export class World {
     const near = this.nearestGlobal(x, z, 2);
     if (near.idx < 0) return this._onPads(x, z, base);
     const s = this.samples[near.idx];
+    // on a bridge/flyover deck the ground below stays open (the river, the
+    // canyon, or the road underneath) instead of being flattened up to the deck
+    if (this.spanSamples && this.spanSamples.has(near.idx)) return this._onPads(x, z, base);
     // flat out to 8 m past the edge: the terrain mesh is a 10 m grid, so a hillside
-    // vertex any closer would slope up through the asphalt between grid points
-    const edge = s.hw + 8;
+    // vertex any closer would slope up through the asphalt between grid points.
+    // Inside a tunnel the mountain hugs the tube instead: the flat shoulder is
+    // only 1 m past the edge and the ground blends back to the ridge over 20 m,
+    // so the tube reads as bored through the ridge, not a pipe on flat ground.
+    const inTunnel = this.tunnelSamples && this.tunnelSamples.has(near.idx);
+    const edge = inTunnel ? s.hw + 1 : s.hw + 8;
+    const blend = inTunnel ? 20 : 45;
     const ry = s.yl === undefined ? s.p.y : this.surfaceAt(s, (x - s.p.x) * s.n.x + (z - s.p.z) * s.n.z);
     let h;
     if (near.dist <= edge) h = ry - 0.12;
-    else { const k = smoothstep(edge, edge + 45, near.dist); h = (ry - 0.12) * (1 - k) + base * k; }
+    else { const k = smoothstep(edge, edge + blend, near.dist); h = (ry - 0.12) * (1 - k) + base * k; }
     h = this._onPads(x, z, h);
     // a levelled pad beside a road must never lift the ground over the road or its verge
     if (near.dist <= s.hw + 4) h = Math.min(h, ry - 0.12);
@@ -213,6 +301,14 @@ export class World {
   /** Level ground under buildings with a forecourt (Festival HQ): flat inside, blended out over 30 m. */
   _onPads(x, z, h) {
     for (const p of this.pads || []) {
+      if (p.x0 !== undefined) {
+        // rectangular pad (the two runways): flat inside, blended out over 50 m
+        const dx = Math.max(p.x0 - x, 0, x - p.x1), dz = Math.max(p.z0 - z, 0, z - p.z1);
+        const d = Math.hypot(dx, dz);
+        if (d === 0) return p.y - 0.02;
+        if (d < 50) { const k = smoothstep(0, 50, d); h = (p.y - 0.02) * (1 - k) + h * k; }
+        continue;
+      }
       const d = Math.hypot(x - p.x, z - p.z);
       if (d < p.r) return p.y - 0.02;
       if (d < p.r + 30) { const k = smoothstep(p.r, p.r + 30, d); h = (p.y - 0.02) * (1 - k) + h * k; }
@@ -275,6 +371,8 @@ export class World {
   _buildRoads() {
     this.roads = [];
     this.samples = [];
+    this.spans = [];            // bridge/flyover spans: {road, k0, k1, deckY, kind}
+    this.spanSamples = new Set();   // global sample indices on a bridge/flyover deck
     for (const def of this._snapEndpoints()) {
       const closed = !!def.closed;
       const pts = sampleSpline(def.points, SPACING, !closed, def.straight);
@@ -287,6 +385,7 @@ export class World {
       const h = new Float32Array(N);
       for (let i = 0; i < N; i++) h[i] = this.baseHeight(pts[i][0], pts[i][1]);
       smoothProfile(h, W, closed, 18); clampGrade(h, W, closed, SPACING * 0.10); smoothProfile(h, W, closed, 12); smoothProfile(h, W, closed, 6);
+      this._applySpans(def, pts, h, W, i0);
       const hw = def.width / 2;
       for (let i = 0; i < N; i++) {
         const prev = pts[W(i - 1)], next = pts[W(i + 1)];
@@ -303,6 +402,88 @@ export class World {
           li: i,                        // index within the road
         });
       }
+    }
+  }
+
+  /**
+   * Bridge and flyover spans for one road: stretches where the profile is held
+   * level at a deck height (so the road crosses a river or another road on a
+   * deck instead of dipping into it), with a smooth ramp on each side whose
+   * length keeps the grade under 8%. The deck samples go in spanSamples so
+   * terrainHeight leaves the ground open underneath and _reconcileJunctions
+   * does not pull the deck down to the road below. The canyon crossing is a
+   * viaduct: the mesa road already rides 100 m+ above the canyon floor on its
+   * grade-clamped profile, so its span only opens the ground underneath (no
+   * profile change). Called from _buildRoads after the profile is smoothed.
+   */
+  _applySpans(def, pts, h, W, i0) {
+    const N = pts.length;
+    const ranges = [];
+    const scan = (poly, thresh, kind) => {
+      let k0 = -1;
+      for (let i = 0; i < N; i++) {
+        const d = distToPolyline(pts[i][0], pts[i][1], poly);
+        if (d < thresh && k0 < 0) k0 = i;
+        else if (d >= thresh && k0 >= 0) { ranges.push({ k0, k1: i - 1, kind }); k0 = -1; }
+      }
+      if (k0 >= 0) ranges.push({ k0, k1: N - 1, kind });
+    };
+    scan(RIVER.points, RIVER.width / 2 + 8, 'bridge');
+    scan(CANYON.points, CANYON.width / 2 + 10, 'viaduct');
+    if (def.id === 'velocityhwy') {
+      // the real highway x ring crossing (the splines bow off the straight
+      // line between the control points, so find the closest sample pair)
+      const ring = this.roads.find(r => r.id === 'ring');
+      if (ring) {
+        let best = Infinity, bi = -1, bj = -1;
+        for (let i = 0; i < N; i++) {
+          const a = pts[i];
+          if (Math.abs(a[0] - 1798) > 200 || Math.abs(a[1] - 302) > 200) continue;
+          for (let j = ring.i0; j <= ring.i1; j++) {
+            const b = this.samples[j];
+            if (Math.abs(b.p.x - 1798) > 200 || Math.abs(b.p.z - 302) > 200) continue;
+            const d = (a[0] - b.p.x) ** 2 + (a[1] - b.p.z) ** 2;
+            if (d < best) { best = d; bi = i; bj = j; }
+          }
+        }
+        if (bi >= 0) {
+          const cx = pts[bi][0], cz = pts[bi][1];
+          let k0 = -1;
+          for (let i = 0; i < N; i++) {
+            const d = Math.hypot(pts[i][0] - cx, pts[i][1] - cz);
+            if (d < 40 && k0 < 0) k0 = i;
+            else if (d >= 40 && k0 >= 0) { ranges.push({ k0, k1: i - 1, kind: 'flyover', ringY: this.samples[bj].p.y }); k0 = -1; }
+          }
+          if (k0 >= 0) ranges.push({ k0, k1: N - 1, kind: 'flyover', ringY: this.samples[bj].p.y });
+        }
+      }
+    }
+    if (!ranges.length) return;
+    for (const sp of ranges) {
+      const { k0, k1 } = sp;
+      if (sp.kind === 'viaduct') {
+        // no profile change: the road already rides high above the canyon
+        this.spans.push({ road: def.id, k0, k1, deckY: +h[W(Math.round((k0 + k1) / 2))].toFixed(2), kind: 'viaduct' });
+        for (let i = k0; i <= k1; i++) this.spanSamples.add(i0 + W(i));
+        continue;
+      }
+      // deck at the bank height (terrain beside the channel, or the road below
+      // plus 8 m for the flyover), never below the road's own profile
+      const bankY = Math.max(
+        this.baseHeight(pts[W(k0 - 4)][0], pts[W(k0 - 4)][1]),
+        this.baseHeight(pts[W(k1 + 4)][0], pts[W(k1 + 4)][1]),
+        h[W(k0 - 4)], h[W(k1 + 4)]);
+      const deckY = (sp.kind === 'flyover' && sp.ringY !== undefined ? sp.ringY + 8 : bankY + 1.5);
+      const rise = Math.max(Math.abs(deckY - h[W(k0 - 1)]), Math.abs(deckY - h[W(k1 + 1)]));
+      const RAMP = Math.max(50, Math.ceil(rise / 0.16));
+      for (let i = k0 - RAMP; i <= k1 + RAMP; i++) {
+        const ii = W(i);
+        if (i < k0) { const t = smoothstep(0, 1, (i - (k0 - RAMP)) / RAMP); h[ii] = h[ii] * (1 - t) + deckY * t; }
+        else if (i > k1) { const t = smoothstep(0, 1, ((k1 + RAMP) - i) / RAMP); h[ii] = h[ii] * (1 - t) + deckY * t; }
+        else h[ii] = deckY;
+      }
+      this.spans.push({ road: def.id, k0, k1, deckY: +deckY.toFixed(2), kind: sp.kind });
+      for (let i = k0; i <= k1; i++) this.spanSamples.add(i0 + W(i));
     }
   }
 
@@ -353,6 +534,9 @@ export class World {
             const d = d2(this.samples[ii], this.samples[jj]);
             if (d < bd) { bd = d; bi = ii; bj = jj; }
           }
+          // a flyover crossing is not a junction: the deck passes over the road
+          // below, so the two heights must NOT be reconciled to a shared level
+          if (this.spanSamples && (this.spanSamples.has(bi) || this.spanSamples.has(bj))) continue;
           pairs.push([bi, bj]);
         }
       }
@@ -835,6 +1019,32 @@ export class World {
     }
   }
 
+  /**
+   * Levelled rectangular pads under the two runways (airport + airbase): the
+   * desert ground under them rolls by 10-40 m, so without a pad the runway
+   * ribbon would sit on a slope and the car would drive a dune, not a runway.
+   * The pad flattens the terrain to the base height at the runway centre and
+   * blends back to the natural ground over 50 m, so each airfield reads as a
+   * levelled strip cut into the desert. Called after _placeGarages (which
+   * creates this.pads); the pads feed terrainHeight, so the car drives the
+   * runway on flat ground.
+   */
+  _placeRunwayPads() {
+    const pad = (cx, cz, len, wid, ns) => {
+      const y = this.baseHeight(cx, cz);
+      if (ns) this.pads.push({ x0: cx - wid / 2, z0: cz - len / 2, x1: cx + wid / 2, z1: cz + len / 2, y });
+      else this.pads.push({ x0: cx - len / 2, z0: cz - wid / 2, x1: cx + len / 2, z1: cz + wid / 2, y });
+    };
+    // airport runway (E-W, south coast) and airbase runway (N-S, far east):
+    // each sits on the one clear flat strip its area has. The east desert and
+    // the (2200,-400) site the airport was first drawn on are both crossed by
+    // roads (Karting Circuit, Old Valley Road, Canyon Loop), and a road
+    // crossing a pad pulls the ground down to the road's height, so a runway
+    // there would dip where the road crosses it. These two strips are clear.
+    pad(-700, 2500, 600, 30, false);  // airport runway (E-W)
+    pad(2800, -1200, 500, 30, true);  // airbase runway (N-S)
+  }
+
   /** A venue per championship on a quiet stretch of its road, with a gantry across it like an event. */
   _placeChampionships(roadside) {
     const taken = [this.hub, ...this.garages, ...this.events, ...this.traps,
@@ -1091,9 +1301,11 @@ export class World {
       // leave room for the garages placed later (Velocity Motors stands on the outskirts)
       if (GARAGES.some(g => g.at && Math.hypot(g.at[0] - x, g.at[1] - z) < 80 + half)) return false;
       const dc = Math.hypot(x - CITY.cx, z - CITY.cz);
-      const style = !outskirts ? 'office' : z > CITY.z1 || hr < 0.4 ? 'warehouse' : 'shop';
+      const style = outskirts ? (z > CITY.z1 || hr < 0.4 ? 'warehouse' : 'shop')
+        : dc < 230 ? 'office' : dc < 420 ? 'apartment' : 'house';
       const h = style === 'warehouse' ? 7 + hr * 6 : style === 'shop' ? 6 + hr * 10
-        : dc < 230 ? 45 + hr * 90 : dc < 420 ? 18 + hr * 42 : 9 + hr * 18;
+        : style === 'apartment' ? 12 + hr * 18 : style === 'house' ? 6 + hr * 6
+        : 45 + hr * 90;
       this.buildings.push({ x, z, w, d, h, hw: w / 2, hd: d / 2, r: half, rot: s.heading, mat, style });
       return true;
     };
@@ -1145,6 +1357,7 @@ export class World {
     this.drifts = DRIFTS.map(z => ({ ...span(z), kind: 'drift', name: 'Drift Zone' }));
     this.zones = SPEEDZONES.map(z => ({ ...span(z), kind: 'zone', name: 'Speed Zone' }));
     this._placeGarages();
+    this._placeRunwayPads();
     this._placeChampionships(roadside);
     // Bonus boards: deterministic positions beside roads, never in the sea or on a road.
     const rand = mulberry32(90210);

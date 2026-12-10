@@ -384,6 +384,7 @@ export class WorldMap {
     this._clampView();
     this._bind();
     this._renderSel();
+    this._renderMissions();
     this.last = performance.now();
     this.raf = requestAnimationFrame(() => this._frame());
   }
@@ -414,6 +415,7 @@ export class WorldMap {
               <div><span>Distance driven</span><b>${sum.distance.toFixed(1)} km</b></div>
             </div>
           </details>
+          <div class="hzmap-card" data-missions></div>
         </div>
         <div class="hzmap-legend">${FILTERS.map(f => `<button class="hzmap-chip${this.filters[f.id] ? ' on' : ''}" data-filter="${f.id}"><canvas width="44" height="44"></canvas>${f.label}</button>`).join('')}</div>
         <div class="hzmap-zoom"><button data-zoom="1" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M10 4v12M4 10h12"/></svg></button><button data-zoom="-1" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 10h12"/></svg></button><button data-center title="Centre on your car (C)" aria-label="Centre on your car"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10" cy="10" r="6.5" stroke-width="2"/><circle cx="10" cy="10" r="2.2" fill="currentColor" stroke="none"/></svg></button></div>
@@ -505,6 +507,12 @@ export class WorldMap {
     on(window, 'keyup', (e) => this.keys.delete(e.code));
     this.root.querySelector('[data-close]').addEventListener('click', () => this.close());
     this.root.querySelector('[data-nearest]').addEventListener('click', () => this.nearestGarage());
+    this.root.querySelector('[data-missions]').addEventListener('click', (e) => {
+      const b = e.target.closest('[data-accept-mission]');
+      if (!b || b.disabled) return;
+      const sys = this.hz.systems;
+      if (sys && sys.acceptMission(b.dataset.acceptMission)) { this.app.audio.click(); this._renderMissions(); }
+    });
     this.root.querySelectorAll('[data-zoom]').forEach(b => b.addEventListener('click', () => this._zoomAt(this.w / 2, this.h / 2, +b.dataset.zoom > 0 ? 1.5 : 1 / 1.5)));
     this.root.querySelector('[data-center]').addEventListener('click', () => this.centerOnPlayer());
     this.root.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => {
@@ -674,6 +682,30 @@ export class WorldMap {
       series: 'Championship', garage: { hq: 'Garage · switch car, paint, upgrade', dealer: 'Dealership · buy cars', tuning: 'Tuning shop · upgrades' }[m.type] || 'Garage',
       event: m.track ? (m.track.kind === 'stage' ? 'Point-to-point stage' : 'Circuit race') : 'Event',
     }[m.kind];
+  }
+
+  /** H6 — mission offers on the map: list + accept, so missions are playable.
+   * The active mission shows its distance / time left; its gold beam in the
+   * world marks the target (pickup first for a taxi, then the drop-off). */
+  _renderMissions() {
+    const box = this.root.querySelector('[data-missions]');
+    if (!box) return;
+    const sys = this.hz.systems;
+    if (!sys) { box.style.display = 'none'; return; }
+    box.style.display = '';
+    const typeName = (t) => ({ delivery: 'Delivery', taxi: 'Taxi', 'time-trial': 'Time trial' }[t] || t);
+    const active = sys.getActiveMission(), hud = sys.getMissionHud();
+    let html = '<h4>Missions</h4>';
+    if (active) {
+      html += `<div class="meta" style="margin-top:6px">Active: <b>${typeName(active.type)}</b> · ${hud ? `${hud.dist} m away · ${hud.timeLeft}s left` : ''} · reward ${active.reward} coins</div>`
+        + `<div class="meta">Follow the gold beam to the target.</div>`;
+    }
+    const offers = sys.getMissions();
+    if (!offers.length && !active) html += '<div class="meta" style="margin-top:6px">No missions right now — finish one and a new offer appears.</div>';
+    for (const m of offers) {
+      html += `<div class="row between" style="padding:5px 0;border-top:1px solid rgba(255,255,255,.08)"><div><b>${typeName(m.type)}</b> <span class="meta">${m.dist} m · ${m.timeLimit}s</span><div class="meta">Reward ${m.reward} coins</div></div><button class="small primary" data-accept-mission="${m.id}" ${active ? 'disabled' : ''}>Accept</button></div>`;
+    }
+    box.innerHTML = html;
   }
 
   _renderSel() {

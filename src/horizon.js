@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import { World, fbm, smoothstep, mulberry32, coastDist } from './world.js';
 import { Car } from './car.js';
 import { disposeCarMesh } from './carmodels.js';
-import { DriftFx } from './fx.js';
+import { DriftFx, FlameFx } from './fx.js';
 import { buildSun, aimSun, buildEnvironment, disposeEnvironment, disposeScene, releaseShadowTextures, updateChaseCamera, snapChaseCamera, fitFov } from './scenekit.js';
 import { buildSky } from './sky.js';
 import { addBandAttributes, bandMaterial } from './bands.js';
@@ -20,8 +20,13 @@ import { getCar, getSeries, PLAYER_COLORS } from './data.js';
 import { getTrack } from './tracks.js';
 import { playerStats, seriesState, seriesLock, paintOf } from './career.js';
 import { getControl } from './input.js';
-import { WORLD_HALF, SEA_Z, SEA_LEVEL, CITY, CITY_OUTSKIRTS, BOARD_XP, REGIONS, levelForXp } from './worlddef.js';
+import { WORLD_HALF, SEA_Z, SEA_LEVEL, CITY, CITY_OUTSKIRTS, BOARD_XP, REGIONS, TUNNELS, FARMLAND, SWAMP, DUNES, QUARRY, levelForXp } from './worlddef.js';
 import { crashShake } from './crash.js';
+import { buildWater, updateWater } from './feat-water.js';
+import { buildPlaces, updatePlaces, PLACES_FOOTPRINTS } from './feat-places.js';
+import { buildTransport, updateTransport } from './feat-transport.js';
+import { buildMissing, MISSING_FOOTPRINTS, TREASURE_SPOTS } from './feat-missing.js';
+import { Systems } from './feat-systems.js';
 
 const CHUNK = 200;        // metres
 const SEG = 20;           // terrain cells per chunk side (10 m)
@@ -70,6 +75,7 @@ export class Horizon {
     this.toasts = [];
 
     this._buildRoads();
+    this._buildTunnels();
     this._buildStatic();
     // roadside props, bucketed by chunk for streaming
     this.propKit = new PropKit(this.highQ);
@@ -85,12 +91,25 @@ export class Horizon {
     const mintGroup = new THREE.Group();
     addMintSceneryForWorld(mintGroup, this.world, CITY, this.quality);
     this.scene.add(mintGroup);
+    // World-expansion modules (water, places, transport, missing): each builds
+    // its own static group from the World and returns it for per-frame updates.
+    this.waterGroup = buildWater(this.scene, this.world, THREE);
+    this.placesGroup = buildPlaces(this.scene, this.world, THREE);
+    this.transportGroup = buildTransport(this.scene, this.world, THREE);
+    this.missingGroup = buildMissing(this.scene, this.world, THREE);
+    this._addLandmarkMarkers();
     this._setupPlayer();
     this.traffic = new Traffic(this, this.highQ ? 26 : 14);
     this.fx = new DriftFx(this.scene, this.world, this.quality);
+    this.flames = new FlameFx(this.scene, this.quality);
     this.camera = new THREE.PerspectiveCamera(70, 1, 0.5, 6000);
     this.camera.userData.shake = 0;
     this.hud = new HorizonHUD(this);
+    // Gameplay systems (fuel, damage, police/wanted, missions, weather, NPCs,
+    // train, aircraft, businesses, prices, seasons, wildlife, roadworks,
+    // accidents, congestion, emergency, random events). Built after the HUD
+    // because it reads the HUD for toasts.
+    this.systems = new Systems({ car: this.car, world: this.world, hud: this.hud, input: this.input, traffic: this.traffic, scene: this.scene, THREE, profile: this.profile, camera: this.camera });
     if (['new', 'moved', 'event'].includes(this.prog.guide)) this._guideStep(this.prog.guide);
     this.resize();
     this._streamChunks(true); this._cullProps(true);
@@ -100,6 +119,26 @@ export class Horizon {
   }
 
   // ------------------------------------------------------------ Setup
+  /**
+   * Major landmarks + hidden treasure as discoverable map markers (kind
+   * 'custom', so the map shows them and _updateMarkers discovers them for
+   * 100 XP within 130 m). Treasure markers also pay 250 coins on arrival
+   * (see _updateMarkers). Landmark markers come from the places module's
+   * footprints (major ones only); treasure from feat-missing.js.
+   */
+  _addLandmarkMarkers() {
+    const W = this.world;
+    const major = ['hospital', 'police station', 'fire station', 'city hall', 'stadium', 'shopping mall', 'university'];
+    for (const f of PLACES_FOOTPRINTS) {
+      const label = (f.label || '').toLowerCase();
+      if (!major.some(k => label.includes(k))) continue;
+      W.markers.push({ id: 'lm-' + f.label.toLowerCase().replace(/[^a-z0-9]+/g, '-'), kind: 'custom', name: f.label, x: f.x, z: f.z });
+    }
+    W.markers.push({ id: 'lm-airport', kind: 'custom', name: 'Velocity Isle International Airport', x: -700, z: 2500 });
+    W.markers.push({ id: 'lm-airbase', kind: 'custom', name: 'Isle Airbase', x: 2750, z: -1200 });
+    for (const t of TREASURE_SPOTS) W.markers.push({ id: t.id, kind: 'custom', name: t.name, x: t.x, z: t.z });
+  }
+
   _makeCar() {
     const p = this.profile;
     const carDef = getCar(p.selected);
@@ -240,6 +279,103 @@ export class Horizon {
     // and then into the world's batches: one draw call per road material for the whole island
     this.batcher.absorb(g, () => true);
     this.roadGroup = g;
+    this.scene.add(g);
+  }
+
+  /**
+   * Drivable tunnels: a bored tube over a road stretch where the terrain rises
+   * high on both sides, with a concrete portal at each end, emissive ceiling
+   * lamps and a warm point light inside. The road itself is the floor (its
+   * profile is unchanged), so the car drives straight through; the tube is
+   * sized from each sample's half-width so it clears the asphalt. The terrain
+   * hugs the tube (see the tunnel exemption in World.terrainHeight).
+   */
+  _buildTunnels() {
+    const W = this.world;
+    const g = new THREE.Group();
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x76767a, roughness: 0.95, metalness: 0.02, side: THREE.DoubleSide });
+    const concreteMat = new THREE.MeshStandardMaterial({ color: 0x9a9ca2, roughness: 0.9 });
+    const lampMat = new THREE.MeshBasicMaterial({ color: 0xffd9a0 });
+    const lampGeo = new THREE.BoxGeometry(0.7, 0.16, 1.4);
+    for (const t of TUNNELS) {
+      const road = W.roads.find(r => r.id === t.road);
+      if (!road) continue;
+      // arch profile (u = lateral, v = height above the road surface)
+      const prof = (s) => {
+        const a = s.hw + 1.5, wh = 3.2, rise = a * 0.55, pts = [[a, 0]];
+        for (let j = 0; j <= 8; j++) { const th = (j / 8) * Math.PI; pts.push([a * Math.cos(th), wh + rise * Math.sin(th)]); }
+        pts.push([-a, 0]);
+        return pts;
+      };
+      const rings = [];
+      for (let k = t.k0; k <= t.k1; k++) {
+        const s = W.samples[road.i0 + k];
+        rings.push({ s, pts: prof(s) });
+      }
+      const P = rings[0].pts.length;
+      const pos = new Float32Array(rings.length * P * 3);
+      const idx = [];
+      rings.forEach((ring, ri) => {
+        ring.pts.forEach(([u, v], pi) => {
+          const o = (ri * P + pi) * 3;
+          pos[o] = ring.s.p.x + ring.s.n.x * u;
+          pos[o + 1] = ring.s.p.y + v;
+          pos[o + 2] = ring.s.p.z + ring.s.n.z * u;
+        });
+        if (ri === 0) return;
+        for (let pi = 0; pi < P - 1; pi++) {
+          const a0 = (ri - 1) * P + pi, b0 = (ri - 1) * P + pi + 1, a1 = ri * P + pi, b1 = ri * P + pi + 1;
+          idx.push(a0, a1, b0, b0, a1, b1);
+        }
+      });
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geo.setIndex(idx);
+      geo.computeVertexNormals();
+      g.add(new THREE.Mesh(geo, wallMat));
+      // portals: concrete frame + wing walls + a name sign at each end
+      const crownH = (s) => 3.2 + (s.hw + 1.5) * 0.55 + 0.5;
+      for (const [k, dir] of [[t.k0, 1], [t.k1, -1]]) {
+        const s = W.samples[road.i0 + k];
+        const a = s.hw + 1.5, ch = crownH(s);
+        const pg = new THREE.Group();
+        pg.position.set(s.p.x, s.p.y, s.p.z);
+        pg.rotation.y = s.heading + (dir < 0 ? Math.PI : 0);
+        const pilGeo = new THREE.BoxGeometry(1.4, ch, 1.6);
+        for (const sd of [1, -1]) {
+          const pil = new THREE.Mesh(pilGeo, concreteMat);
+          pil.position.set(sd * (a + 0.7), ch / 2, 0);
+          pg.add(pil);
+        }
+        const lin = new THREE.Mesh(new THREE.BoxGeometry(2 * a + 4.2, 1.4, 1.6), concreteMat);
+        lin.position.set(0, ch + 0.7, 0);
+        pg.add(lin);
+        for (const sd of [1, -1]) {
+          const wing = new THREE.Mesh(new THREE.BoxGeometry(0.9, 3.2, 7), concreteMat);
+          wing.position.set(sd * (a + 3.2), 1.6, -2.4);
+          wing.rotation.y = sd * 0.5;
+          pg.add(wing);
+        }
+        g.add(pg);
+        // name sign just outside the portal, roadside, facing the driver
+        const sk = Math.max(0, Math.min(road.n - 1, k - dir * 16));
+        const ss = W.samples[road.i0 + sk];
+        g.add(makeSign(t.name, '#ffb347', ss.p.x + ss.n.x * (ss.hw + 4), ss.p.y, ss.p.z + ss.n.z * (ss.hw + 4), ss.heading + (dir > 0 ? Math.PI : 0)));
+      }
+      // ceiling lamps every ~25 m + one warm point light inside
+      for (let k = t.k0; k <= t.k1; k += 12) {
+        const s = W.samples[road.i0 + k];
+        const a = s.hw + 1.5;
+        const lamp = new THREE.Mesh(lampGeo, lampMat);
+        lamp.position.set(s.p.x, s.p.y + 3.2 + a * 0.55 - 0.4, s.p.z);
+        lamp.rotation.y = s.heading;
+        g.add(lamp);
+      }
+      const mid = W.samples[road.i0 + Math.round((t.k0 + t.k1) / 2)];
+      const pl = new THREE.PointLight(0xffc98a, 150, 120, 1.5);
+      pl.position.set(mid.p.x, mid.p.y + 4, mid.p.z);
+      g.add(pl);
+    }
     this.scene.add(g);
   }
 
@@ -402,7 +538,16 @@ export class Horizon {
     this.propCull = 10;   // every 10 frames is plenty at driving speed
     const p = this.car.pos, r2 = PROP_DRAW * PROP_DRAW;
     for (const o of this.props.children) {
-      if (o.userData.beam) continue;
+      if (o.userData.beam) {
+        // beams always show, but the glow fades at very long range so it
+        // does not read as a thin sky glitch; the solid core stays full so
+        // the marker is still findable from afar
+        const dx = o.position.x - p.x, dz = o.position.z - p.z;
+        const d = Math.sqrt(dx * dx + dz * dz);
+        const f = d < 500 ? 1 : Math.max(0.3, 1 - (d - 500) / 1500 * 0.7);
+        if (o.userData.beamGlow) o.userData.beamGlow.material.opacity = o.userData.beamGlowBase * f;
+        continue;
+      }
       const dx = o.position.x - p.x, dz = o.position.z - p.z;
       o.visible = dx * dx + dz * dz < r2;
     }
@@ -623,6 +768,7 @@ export class Horizon {
     const idx = this.world.nearestGlobal(this.car.pos.x, this.car.pos.z).idx;
     if (idx >= 0) this.placeAt(idx);
     this.endDrift(true); this.zone = null;
+    if (this.systems) this.systems.onReset(); // refuels to 25% when empty
   }
 
   update(dt) {
@@ -638,6 +784,16 @@ export class Horizon {
     if (r.reset) this.resetCar();
     const accept = this.input.justPressed('Enter') || this.input.justPressed('NumpadEnter') || this.input.justPressed('KeyE') || this._padJust(0);
     if ((this.input.justPressed('KeyM') || this.input.justPressed('Tab') || this._padJust(8))) this.requestMap = true;
+    // Systems keys: B cycles car/bus/truck at the Bus Terminal, P toggles the
+    // spoiler, E talks to the nearest NPC (or buys a business when near one).
+    // E is guarded by !this.prompt: horizon already uses E to accept prompts.
+    if (this.input.justPressed('KeyB') && this.systems) this.systems.handleKey('KeyB');
+    if (this.input.justPressed('KeyP') && this.systems) this.systems.handleKey('KeyP');
+    if (this.input.justPressed('KeyE') && !this.prompt && this.systems) {
+      const b = this.systems.nearestBusiness();
+      if (b && !b.owned) this.systems.buyBusiness(b.id);
+      else this.systems.handleKey('KeyE');
+    }
     if (this.promptCooldown > 0) this.promptCooldown -= dt;
     if (accept && this.prompt && this.promptCooldown <= 0) {
       if (this.prompt.kind === 'event' && (this.prog.guide === 'event' || this.prog.guide === 'race')) this._guideStep('done');
@@ -653,6 +809,9 @@ export class Horizon {
       this._collideWorld(car);
     }
     this.traffic.update(dt);
+    // Systems read car.carHit (the traffic-collision signal) before horizon
+    // zeroes it every frame, so the systems update goes here, not later.
+    if (this.systems) this.systems.update(dt);
     // car-to-car hits: shake and sound scale with the change of speed (ΔV) the hit gave us
     this.crashCd = (this.crashCd || 0) - dt;
     if (car.carHit > 1.5) {
@@ -673,6 +832,13 @@ export class Horizon {
     // Effects, camera, sound
     this.fx.setViewport(this.viewport.h, this.camera.fov);
     this.fx.update([car], dt);
+    this.flames.setViewport(this.viewport.h, this.camera.fov);
+    this.flames.update([car], dt);
+    // World-expansion module animations (waterfalls, ferris wheel, blinking
+    // tower lights, moving gondolas/funicular).
+    if (this.waterGroup) updateWater(dt, this.time, this.waterGroup);
+    if (this.placesGroup) updatePlaces(dt, this.time);
+    if (this.transportGroup) updateTransport(dt, this.time);
     if (car.wallHit > 4) { this.camera.userData.shake = Math.min(0.6, car.wallHit * 0.05); this.audio.impact(car.wallHit); }
     updateChaseCamera(this.camera, car, dt, this.tmp2);
     aimSun(this.sun, this.tmp2.copy(car.pos));
@@ -896,6 +1062,16 @@ export class Horizon {
         this.hud.toast(`Discovered ${m.name}`);
         this.addXp(100);
       }
+      // Hidden treasure: driving within 15 m of an uncollected treasure chest
+      // pays 250 coins on top of the generic 100 XP discovery above.
+      if (m.id && m.id.startsWith('treasure-')) {
+        const t = (this.prog.treasure = this.prog.treasure || []);
+        if (d2 < 15 * 15 && !t.includes(m.id)) {
+          t.push(m.id);
+          this.profile.money = (this.profile.money || 0) + 250;
+          this.hud.toast('Hidden Treasure found · +250 coins');
+        }
+      }
       if (m.kind === 'event' || m.kind === 'series') {
         const s = W.samples[m.idx];
         const ex = car.pos.x - s.p.x, ez = car.pos.z - s.p.z;
@@ -905,6 +1081,16 @@ export class Horizon {
     }
     // guide: reaching the first event's ring moves the tour on; the last tip times out
     this.guideTimer = (this.guideTimer || 0) + dt; // real elapsed time, not a 60 fps assumption
+    // business purchase prompt: standing near an ownable business you do not
+    // own yet shows the buy hint (E buys it — see the KeyE hook in update).
+    // Throttled to one toast every 5 s so it never floods the toast area.
+    if (this.systems) {
+      const b = this.systems.nearestBusiness();
+      if (b && !b.owned) {
+        this._bizToastIn = (this._bizToastIn || 0) - dt;
+        if (this._bizToastIn <= 0) { this._bizToastIn = 5; this.hud.toast(`Press E to buy ${b.name} — ${b.price.toLocaleString()} coins`); }
+      } else this._bizToastIn = 0;
+    }
     if (this.prog.guide === 'event' && this.prompt && this.prompt.kind === 'event') this._guideStep('race');
     else if (this.prog.guide === 'race' && this.guideTimer > 14) this._guideStep('done');
     if (this.waypoint) {
@@ -1006,6 +1192,7 @@ export class Horizon {
   dispose() {
     this.audio.stopEngines();
     this.hud.dispose();
+    if (this.systems) this.systems.dispose();
     this.fx.dispose();
     this.input.setTouchVisible(false);
     disposeEnvironment(this.envTex);
@@ -1106,6 +1293,7 @@ function disposeGroup(root, all = false) {
 const C = {
   grass: new THREE.Color(0x4f8f3c), grassAlt: new THREE.Color(0x3f7530), forest: new THREE.Color(0x2f6a2a), desert: new THREE.Color(0xd4ab6e), desertAlt: new THREE.Color(0xb8865a),
   rock: new THREE.Color(0x8d9196), snow: new THREE.Color(0xf0f4f8), city: new THREE.Color(0x707379), sand: new THREE.Color(0xe6d6a6), seabed: new THREE.Color(0x3b6f7a), coast: new THREE.Color(0x5f9a4a),
+  crop: new THREE.Color(0x9a8a3a), cropAlt: new THREE.Color(0x7a8a3a), swamp: new THREE.Color(0x4a5a3a), swampAlt: new THREE.Color(0x5a6a44), quarry: new THREE.Color(0x8a8578), dune: new THREE.Color(0xe0c088),
 };
 const tmpC = new THREE.Color();
 function groundColor(W, x, z, h, out) {
@@ -1119,6 +1307,27 @@ function groundColor(W, x, z, h, out) {
   add(tmpC.copy(C.rock).lerp(C.snow, smoothstep(150, 200, h)), w.alpine);
   add(C.city, w.city);
   add(C.coast, w.coast);
+  // farmland crop rows: alternating crop strips inside the FARMLAND rect,
+  // distinct from plain grass (rows run E-W, ~24 m wide, alternating tone)
+  if (x >= FARMLAND.x0 && x <= FARMLAND.x1 && z >= FARMLAND.z0 && z <= FARMLAND.z1) {
+    const row = Math.floor((z - FARMLAND.z0) / 24) % 2 === 0 ? C.crop : C.cropAlt;
+    out.lerp(row, 0.55);
+  }
+  // swamp: muddy reed tint inside the SWAMP disc
+  {
+    const d = Math.hypot(x - SWAMP.x, z - SWAMP.z);
+    if (d < SWAMP.r) out.lerp(tmpC.copy(C.swamp).lerp(C.swampAlt, n), 1 - smoothstep(SWAMP.r * 0.8, SWAMP.r, d));
+  }
+  // dunes: sand colour inside the DUNES disc
+  {
+    const d = Math.hypot(x - DUNES.x, z - DUNES.z);
+    if (d < DUNES.r) out.lerp(tmpC.copy(C.dune).lerp(C.desert, n * 0.5), 1 - smoothstep(DUNES.r * 0.85, DUNES.r, d));
+  }
+  // quarry: grey rock inside the QUARRY disc
+  {
+    const d = Math.hypot(x - QUARRY.x, z - QUARRY.z);
+    if (d < QUARRY.r) out.lerp(C.quarry, 1 - smoothstep(QUARRY.r * 0.8, QUARRY.r, d));
+  }
   // beaches all round the island (rocky under the mountains), sea bed beyond
   const cd = coastDist(x, z);
   const beach = 1 - smoothstep(25, 120, cd);
@@ -1213,12 +1422,29 @@ function makeSign(text, color, x, y, z, heading) {
   return g;
 }
 
-/** Tall translucent light beam marking a point of interest from afar. */
+/** Tall light beam marking a point of interest from afar. A solid saturated
+ * core so the colour holds against bright sky and snow, a narrower additive
+ * glow round it, and a glowing base ring at its foot so it reads as a
+ * deliberate beacon, not a stray white pillar. Returns a Group; the glow
+ * fades with distance in Horizon._cullProps while the core stays full. */
 function makeBeam(color, x, y, z, h) {
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.6, h, 10, 1, true), new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.22, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }));
-  m.userData.beam = true;   // always drawn: see Horizon._cullProps
-  m.position.set(x, y + h / 2, z);
-  return m;
+  const g = new THREE.Group();
+  const core = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, h, 8, 1, true),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, side: THREE.DoubleSide, fog: false }));
+  core.position.y = h / 2; g.add(core);
+  const glow = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 1.0, h, 10, 1, true),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.3, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+  glow.position.y = h / 2; g.add(glow);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(1.5, 2.4, 48),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85, side: THREE.DoubleSide, depthWrite: false }));
+  ring.rotation.x = -Math.PI / 2; ring.position.y = 0.08; g.add(ring);
+  const outer = new THREE.Mesh(new THREE.RingGeometry(2.9, 3.3, 48),
+    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthWrite: false }));
+  outer.rotation.x = -Math.PI / 2; outer.position.y = 0.06; g.add(outer);
+  g.userData.beam = true;   // always drawn: see Horizon._cullProps
+  g.userData.beamGlow = glow; g.userData.beamGlowBase = 0.3;
+  g.position.set(x, y, z);
+  return g;
 }
 
 function makeBoardTexture() {

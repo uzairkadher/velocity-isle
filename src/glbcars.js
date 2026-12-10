@@ -744,7 +744,72 @@ export function buildGlbCarMesh(shape, color) {
   });
   applyGlbPaint(g, color);
   g.userData = { wheels, frontWheels, body, brakeLights: [] };
+  attachExhausts(g, shape);
   return g;
+}
+
+/** Exhaust pipes per shape: 1 for the roadster, the two rally cars and the
+ * single-seater (central), 2 for the V6/V8/V10/turbo GTs, 4 for the V12s.
+ * Grounded in the car data (see data.js): the V12s are the only 4-pipe cars;
+ * the rally cars and the roadster are single-pipe; the formula car is a
+ * single central pipe. */
+const EXHAUST_COUNT = {
+  classic: 1, rally: 1, groupb: 1, formula: 1,
+  raiden: 2, muscle: 2, pony: 2, mamba: 2, super: 2, kaze: 2,
+  v12: 4, centro: 4,
+};
+
+/** Shared exhaust assets: dark metal pipe with a wider tip. The materials
+ * carry no `userData.role`, so disposeCarMesh leaves them alone. */
+let EXHAUST_PIPE = null, EXHAUST_TIP = null, EXHAUST_MAT = null, EXHAUST_TIP_MAT = null;
+function exhaustAssets() {
+  if (!EXHAUST_PIPE) {
+    EXHAUST_PIPE = new THREE.CylinderGeometry(0.05, 0.05, 0.35, 12);
+    EXHAUST_TIP = new THREE.CylinderGeometry(0.068, 0.068, 0.12, 12);
+    EXHAUST_MAT = new THREE.MeshStandardMaterial({ color: 0x2a2d30, metalness: 0.85, roughness: 0.35 });
+    EXHAUST_TIP_MAT = new THREE.MeshStandardMaterial({ color: 0x17181a, metalness: 0.9, roughness: 0.25 });
+  }
+  return { pipe: EXHAUST_PIPE, tip: EXHAUST_TIP, mat: EXHAUST_MAT, tipMat: EXHAUST_TIP_MAT };
+}
+
+/**
+ * Bolt exhaust pipes onto a built car group, measured from the car's own
+ * bounds so they sit right on every model: Kenney cars have separate wheels,
+ * Mint cars are one mesh, so the rear plane comes from the whole group (which
+ * includes a rear wing), the width and height from the body mesh. The pipes
+ * are cylinders along Z with a wider tip, their rear ends just past the
+ * rearmost point, and the tip positions are stored on userData.exhaustTips
+ * for the flame fx. Call after the group's userData is set: it extends it,
+ * never replaces it.
+ */
+export function attachExhausts(group, shape) {
+  const count = EXHAUST_COUNT[shape] || 2;
+  const { pipe, tip, mat, tipMat } = exhaustAssets();
+  const body = group.userData.body || null;
+  const bodyBox = new THREE.Box3().setFromObject(body || group);
+  const groupBox = body ? new THREE.Box3().setFromObject(group) : bodyBox;
+  const minZ = groupBox.min.z;                              // rearmost point (bumper or wing)
+  const halfW = (bodyBox.max.x - bodyBox.min.x) / 2, cx = (bodyBox.max.x + bodyBox.min.x) / 2;
+  const y = Math.max(0.22, Math.min(0.45, bodyBox.min.y + 0.12));   // just under the rear bumper
+  // lateral positions as fractions of half-width: 1 pipe centre, 2 at ±0.45,
+  // 4 at ±0.25 and ±0.55
+  const fracs = count === 1 ? [0] : count === 2 ? [-0.45, 0.45] : [-0.55, -0.25, 0.25, 0.55];
+  const tips = [];
+  for (const f of fracs) {
+    const x = cx + f * halfW;
+    const p = new THREE.Mesh(pipe, mat);
+    p.rotation.x = Math.PI / 2;                 // cylinder axis along Z
+    p.position.set(x, y, minZ + 0.10);          // rear end pokes 0.075 m past the rearmost point
+    p.castShadow = false;
+    const t = new THREE.Mesh(tip, tipMat);
+    t.rotation.x = Math.PI / 2;
+    t.position.set(x, y, minZ - 0.02);          // wider tip, rear end at minZ - 0.08
+    t.castShadow = false;
+    group.add(p, t);
+    tips.push(new THREE.Vector3(x, y, minZ - 0.08));
+  }
+  group.userData.exhaustTips = tips;
+  return tips;
 }
 
 // ---------------------------------------------------------------------------

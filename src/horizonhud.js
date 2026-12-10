@@ -41,6 +41,10 @@ export class HorizonHUD {
       <div class="bottom-right hz-br">
         <div class="speed"><b>0</b><small>km/h</small></div>
         <div class="gear-bar"><i style="width:0%"></i></div>
+        <div class="nitro-bar"><i style="width:100%"></i></div>
+        <div class="fuel-bar"><i style="width:100%"></i></div>
+        <div class="dmg-bar"><i style="width:0%"></i></div>
+        <div class="wanted-bar"></div>
       </div>
       <div class="hz-radarbox"><canvas class="hz-radar"></canvas><div class="hz-radarcap"><b class="hz-capregion"></b><span class="hz-caproad"></span></div></div>
       <div class="hz-waypoint hidden"><span class="turn"></span><div><div class="instr"></div><div class="info"><b></b> · <span class="name"></span></div></div></div>
@@ -49,16 +53,15 @@ export class HorizonHUD {
       <div class="hz-live hidden"><div class="label"></div><div class="score"></div></div>
       <div class="msg"><span class="main"></span><span class="sub"></span></div>
       <div class="hz-toasts"></div>
-      <button class="hz-mapbtn">MAP</button>
-      <div class="hz-hint"><kbd>M</kbd> map · <kbd>Enter</kbd> at a marker · <kbd>R</kbd> back to road · <kbd>Esc</kbd> pause</div>`;
-    // Touch and mouse: tapping the prompt starts the event, the MAP button opens the map.
+      <div class="hz-hint"><kbd>M</kbd> map · tap the radar for the map · <kbd>N</kbd> nitro · <kbd>Enter</kbd> at a marker · <kbd>R</kbd> back to road · <kbd>Esc</kbd> pause</div>`;
+    // Touch and mouse: tapping the prompt starts the event, tapping the radar opens the map.
     this.el.querySelector('.hz-prompt').addEventListener('click', () => { if (this.hz.prompt && this.hz.promptCooldown <= 0) this.hz.onEvent(this.hz.prompt); });
-    this.el.querySelector('.hz-mapbtn').addEventListener('click', () => { this.hz.requestMap = true; });
+    this.el.querySelector('.hz-radarbox').addEventListener('click', () => { this.hz.requestMap = true; });
     this.el.querySelector('.hz-guide button').addEventListener('click', () => this.hz.skipGuide());
     const q = (s) => this.el.querySelector(s);
     this.q = {
       region: q('.hz-region'), road: q('.hz-road'), capRegion: q('.hz-capregion'), capRoad: q('.hz-caproad'), level: q('.hz-level b'), xp: q('.hz-xpbar i'), money: q('.hz-money'),
-      speed: q('.speed b'), bar: q('.gear-bar i'), radar: q('.hz-radar'), wp: q('.hz-waypoint'), wpTurn: q('.hz-waypoint .turn'), wpInstr: q('.hz-waypoint .instr'), wpDist: q('.hz-waypoint .info b'), wpName: q('.hz-waypoint .name'),
+      speed: q('.speed b'), bar: q('.gear-bar i'), nitro: q('.nitro-bar i'), nitroBar: q('.nitro-bar'), fuel: q('.fuel-bar i'), dmg: q('.dmg-bar i'), wanted: q('.wanted-bar'), radar: q('.hz-radar'), wp: q('.hz-waypoint'), wpTurn: q('.hz-waypoint .turn'), wpInstr: q('.hz-waypoint .instr'), wpDist: q('.hz-waypoint .info b'), wpName: q('.hz-waypoint .name'),
       prompt: q('.hz-prompt'), live: q('.hz-live'), liveLabel: q('.hz-live .label'), liveScore: q('.hz-live .score'),
       msg: q('.msg'), msgMain: q('.msg .main'), msgSub: q('.msg .sub'), toasts: q('.hz-toasts'),
       topRight: q('.hz-top-right'), xptext: q('.hz-xptext'), guide: q('.hz-guide'), guideTitle: q('.hz-guide b'), guideText: q('.hz-guide span'), gain: q('.hz-gain'),
@@ -90,15 +93,36 @@ export class HorizonHUD {
     const kmh = Math.round(car.speed * 3.6);
     q.speed.textContent = kmh;
     q.bar.style.width = `${Math.min(100, (car.speed / car.stats.maxSpeed) * 100)}%`;
+    // nitro meter, under the speed bar: drains while boosting, refills after;
+    // below the re-arm level the bar and the touch button go dim
+    q.nitro.style.width = `${Math.round(car.nitro * 100)}%`;
+    q.nitroBar.classList.toggle('empty', car.nitro < 0.25);
+    if (hz.input) hz.input.setNitroEmpty(car.nitro < 0.25);
+    // fuel / damage / wanted bars (systems module): fuel drains as you drive,
+    // damage rises on crashes, wanted shows the police level (1-5 stars)
+    if (hz.systems && q.fuel) {
+      const d = hz.systems.getHudData();
+      q.fuel.style.width = `${Math.round(d.fuel)}%`;
+      q.dmg.style.width = `${Math.round(d.damage)}%`;
+      q.wanted.textContent = d.wanted ? `WANTED ${'★'.repeat(d.wanted)}` : '';
+    }
 
     this.regionTimer -= dt;
     if (this.regionTimer <= 0) {
       this.regionTimer = 0.5;
       const reg = W.regionAt(car.pos.x, car.pos.z);
-      q.region.textContent = q.capRegion.textContent = reg.name;
+      // the region line names the zone the player is in (master layout);
+      // outside every zone it falls back to the terrain region name
+      const zone = W.zoneAt ? W.zoneAt(car.pos.x, car.pos.z) : null;
+      const zoneName = zone ? zone.name : reg.name;
+      q.region.textContent = q.capRegion.textContent = zoneName;
       const s = W.samples[car.trackIdx];
       const onRoad = Math.abs(W.lateral(car.pos, car.trackIdx)) < s.hw + 3;
-      q.road.textContent = q.capRoad.textContent = onRoad ? W.roadOf(car.trackIdx).name : (car.offroad ? 'off-road' : '');
+      const roadName = onRoad ? W.roadOf(car.trackIdx).name : (car.offroad ? 'off-road' : '');
+      q.road.textContent = roadName;
+      // the radar caption is one line: when the road and the region share a
+      // name (Frostpeak Pass on Frostpeak Pass) print it once, not twice
+      q.capRoad.textContent = roadName === zoneName ? '' : roadName;
       const lv = levelForXp(hz.prog.xp);
       q.level.textContent = lv.level;
       q.xp.style.width = `${Math.round((lv.into / lv.need) * 100)}%`;

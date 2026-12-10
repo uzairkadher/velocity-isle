@@ -502,6 +502,12 @@ export class UI {
    */
   garage(opts = {}) {
     const app = this.app, p = app.profile, stage = opts.stage;
+    // H8: market prices — when the systems module is live (it is whenever
+    // the garage is open from free roam), the dealer shows and charges the
+    // drifted market price instead of the list price; otherwise list price.
+    const sys = app.horizon && app.horizon.systems;
+    const priceFor = (c) => (sys ? sys.getPrice(c.id) : c.price);
+    const driftFor = (c) => (sys ? sys.getPriceDrift(c.id) : 0);
     // mode is mutable: the garage lets the player switch between Festival HQ
     // (own cars) and the Velocity Motors dealership (buy) without driving
     // across the island to find the other building.
@@ -539,15 +545,17 @@ export class UI {
         tuning: 'Switch cars and paint at Festival HQ · buy new cars at Velocity Motors.',
       }[mode];
       const garageName = mode === 'dealer' ? 'Velocity Motors' : (opts.name || 'Festival HQ');
-      const badge = driving ? '<span class="badge gold">Driving</span>' : owned ? '<span class="badge done">Owned</span>' : `<span class="badge">${money(car.price)}</span>`;
+      const badge = driving ? '<span class="badge gold">Driving</span>' : owned ? '<span class="badge done">Owned</span>' : `<span class="badge">${money(priceFor(car))}</span>`;
       let section = '';
       if (mode === 'dealer') {
+        const price = priceFor(car), drift = driftFor(car);
         section = `<button class="ghost gx-mode" data-mode="hq">← Back to my garage</button>`
           + (owned
           ? `<div class="gx-note">${driving ? 'You are driving this one.' : 'In your garage. Switch to it at Festival HQ.'}</div>`
           : `<h3>Colour · <span class="gx-pname">${PAINT_NAMES[paint]}</span></h3>${chips(paint, 'data-preview')}
-             <button class="primary gx-buy" data-buy="${car.id}" ${p.money < car.price ? 'disabled' : ''}>Buy · ${money(car.price)}</button>
-             ${p.money < car.price ? `<div class="gx-note">You need ${money(car.price - p.money)} more. Win events and championships to earn it.</div>` : ''}`);
+             <button class="primary gx-buy" data-buy="${car.id}" ${p.money < price ? 'disabled' : ''}>Buy · ${money(price)}</button>
+             ${drift ? `<div class="meta">Market ${drift > 0 ? '+' : ''}${drift}% vs list price (${money(car.price)})</div>` : ''}
+             ${p.money < price ? `<div class="gx-note">You need ${money(price - p.money)} more. Win events and championships to earn it.</div>` : ''}`);
       } else if (mode === 'hq') {
         const tryingPaint = paint !== paintOf(p, car.id);
         section = `<button class="primary gx-buy" data-mode="dealer">Buy new cars · Velocity Motors →</button>`
@@ -565,7 +573,7 @@ export class UI {
           <button class="small gx-arrow" data-step="-1" aria-label="Previous car">‹</button>
           <div class="gx-cars">${list.map(c => {
             const own = p.cars.includes(c.id);
-            const sub = c.id === p.selected ? 'Driving' : own ? 'Owned' : money(c.price);
+            const sub = c.id === p.selected ? 'Driving' : own ? 'Owned' : money(priceFor(c));
             return `<button class="gx-car ${c.id === car.id ? 'on' : ''}" data-car="${c.id}"><b>${c.name}</b><span>${sub}</span></button>`;
           }).join('')}</div>
           <button class="small gx-arrow" data-step="1" aria-label="Next car">›</button></div>` : '';
@@ -634,7 +642,7 @@ export class UI {
       });
       this.on('[data-select]', 'click', (e, el) => { p.selected = el.dataset.select; app.save(); app._refreshIdleCars(); render(); });
       this.on('[data-buy]', 'click', () => {
-        if (app.buyCar(car.id, paint)) this.toast(`Bought the ${car.name}! It's the one you'll drive away in.`);
+        if (app.buyCar(car.id, paint, priceFor(car))) this.toast(`Bought the ${car.name}! It's the one you'll drive away in.`);
         render();
       });
       this.on('[data-up]', 'click', (e, el) => { if (app.buyUpgrade(car.id, el.dataset.up)) this.toast('Upgrade installed'); render(); });
@@ -844,6 +852,9 @@ export class UI {
     const app = this.app;
     const inEvent = !!(app.race && app.horizon);
     const roaming = !!(app.horizon && !app.race);
+    const sys = roaming && app.horizon.systems;
+    const curSeason = sys ? sys.getSeasonInfo().season : 'summer';
+    const seasonLabel = { spring: 'Spring', summer: 'Summer', autumn: 'Autumn', winter: 'Winter' };
     this.show(`
       <div class="panel narrow">
         <h2>Paused</h2>
@@ -854,8 +865,14 @@ export class UI {
           ${app.race && !app.horizon ? '<button data-setup>Race setup <span class="hint">Track, car, opponents</span></button>' : ''}
           ${inEvent ? '<button data-quit>Back to Free Roam</button>' : roaming ? '<button data-quit-roam>Quit to menu <span class="hint">Position is saved</span></button>' : '<button data-quit>Quit to menu</button>'}
         </div>
+        ${sys ? `<div class="meta" style="margin-top:12px">Season <span class="hint">Fog tint and snowline change with the season</span></div>
+        <div class="row" style="margin-top:6px">${['spring', 'summer', 'autumn', 'winter'].map(s => `<button class="small ${s === curSeason ? 'primary' : 'ghost'}" data-season="${s}">${seasonLabel[s]}</button>`).join('')}</div>` : ''}
       </div>`, { title: 'Paused' });
     this.on('[data-resume]', 'click', () => app.togglePause());
+    this.on('[data-season]', 'click', (e, el) => {
+      const s = app.horizon && app.horizon.systems;
+      if (s && s.setSeason(el.dataset.season)) this.pause();
+    });
     this.on('[data-touchset]', 'click', () => this.touchSettings());
     this.on('[data-restart]', 'click', () => app.restartRace());
     this.on('[data-setup]', 'click', () => this.raceSetup(app.lastRaceConfig?.ctx?.mode || 'quick', true));

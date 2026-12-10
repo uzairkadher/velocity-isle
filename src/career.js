@@ -136,10 +136,13 @@ export function setPaint(profile, carId, index) {
   return { ok: true, cloudOk: saveProfile(profile) };
 }
 
-export function buyCar(profile, carId, paint) {
+/** Buy a car at the given price (H8: the garage passes the drifted market
+ * price; when `price` is omitted the list price is charged, as before). */
+export function buyCar(profile, carId, paint, price) {
   const car = getCar(carId);
-  if (profile.cars.includes(carId) || profile.money < car.price) return { ok: false, cloudOk: true };
-  profile.money -= car.price;
+  const cost = price ?? car.price;
+  if (profile.cars.includes(carId) || profile.money < cost) return { ok: false, cloudOk: true };
+  profile.money -= cost;
   profile.cars.push(carId);
   if (paint !== undefined) { profile.paint = profile.paint || {}; profile.paint[carId] = paint; }
   profile.upgrades[carId] = { engine: 0, tires: 0, brakes: 0, aero: 0 };

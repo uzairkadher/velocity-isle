@@ -4,7 +4,7 @@
 import * as THREE from 'three';
 import { readSurface } from './surface.js';
 import { Kit, detail, sharedMaterials, rect, quad, ellipse, roundRect, ellipsePts } from './carkit.js';
-import { isGlbShape, glbReady, buildGlbCarMesh, isTrafficShape, trafficReady, buildTrafficCarMesh } from './glbcars.js';
+import { isGlbShape, glbReady, buildGlbCarMesh, isTrafficShape, trafficReady, buildTrafficCarMesh, attachExhausts } from './glbcars.js';
 import { markShared } from './scenekit.js';  // AUD7-INFO-01: flag template assets shared
 
 const MODELS = {};
@@ -1236,6 +1236,7 @@ export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = fal
     }
   }
   g.userData = { wheels, frontWheels, body, brakeLights };
+  attachExhausts(g, shape);   // procedural fallback: same pipes as the GLB cars
   return g;
 }
 

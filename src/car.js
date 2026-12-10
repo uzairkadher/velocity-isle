@@ -5,6 +5,10 @@ const WHEEL_R = 0.36;
 const WHEELBASE = 2.6;
 const clamp = THREE.MathUtils.clamp;
 
+// nitro boost: while held, top speed x1.25 and acceleration x1.6; the meter
+// drains in 6 s of boost and refills in 12 s, and re-arms only at 25%
+const NITRO_TOP = 1.25, NITRO_ACCEL = 1.6, NITRO_DRAIN = 6, NITRO_REFILL = 12, NITRO_REARM = 0.25;
+
 /** Slide-regime tyre tuning (see Car.update). Forces are accelerations as fractions of grip lateral-g. */
 const DRIFT = {
   muF: 0.55,      // front axle lateral limit
@@ -52,6 +56,9 @@ export class Car {
     this.longAccel = 0;     // smoothed longitudinal acceleration (for pitch)
     this.steer = 0;          // smoothed steering [-1,1]
     this.input = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+    this.nitro = 1;        // nitro meter, 0..1 (full at spawn); drains while boosting, refills when idle
+    this.nitroBoosting = false;   // true while the boost is actually pushing the car
+    this.nitroLocked = false;     // set when the meter runs dry; re-arms only at 25% full
     this.offroad = false;
     this.drifting = false;
     this.slide = 0;          // 0 = tyres gripping, 1 = rear axle sliding (drift state)
@@ -82,6 +89,7 @@ export class Car {
     this.frontWheels = this.mesh.userData.frontWheels;
     this.body = this.mesh.userData.body;
     this.brakeLights = this.mesh.userData.brakeLights;
+    this.exhaustTips = this.mesh.userData.exhaustTips || [];  // local positions, for the flame fx
     this.mesh.userData.car = this;
   }
 
@@ -121,11 +129,25 @@ export class Car {
     // ---- Longitudinal ----------------------------------------------------
     const offroadK = s.offroad ?? 0.6;
     const maxS = s.maxSpeed * (this.offroad ? offroadK : 1);
+    // nitro boost: held with the throttle down and the meter above zero; running
+    // dry locks it until a quarter has refilled, so the player cannot feather it
+    let nitro = false;
+    if (inp.nitro && inp.throttle > 0 && this.nitro > 0) {
+      if (!this.nitroLocked || this.nitro >= NITRO_REARM) { nitro = true; this.nitroLocked = false; }
+    }
+    if (nitro) {
+      this.nitro = Math.max(0, this.nitro - dt / NITRO_DRAIN);
+      if (this.nitro <= 0) this.nitroLocked = true;
+    } else {
+      this.nitro = Math.min(1, this.nitro + dt / NITRO_REFILL);
+    }
+    this.nitroBoosting = nitro;
+    const effMaxS = nitro ? maxS * NITRO_TOP : maxS;   // the boost raises the soft cap too
     if (inp.throttle > 0) {
-      const room = Math.max(0, 1 - this.vf / maxS);
+      const room = Math.max(0, 1 - this.vf / effMaxS);
       // strong low-end, tapering toward top speed
       // sliding or locked rear wheels put less power down
-      this.vf += s.accel * inp.throttle * (0.3 + 0.9 * Math.pow(room, 0.8)) * (1 - 0.35 * this.slide) * dt;
+      this.vf += s.accel * inp.throttle * (0.3 + 0.9 * Math.pow(room, 0.8)) * (1 - 0.35 * this.slide) * (nitro ? NITRO_ACCEL : 1) * dt;
     }
     if (inp.brake > 0) {
       if (this.vf > 0.3) this.vf = Math.max(0, this.vf - s.brake * inp.brake * dt);
@@ -134,7 +156,7 @@ export class Car {
     // passive drag & rolling resistance
     const drag = this.offroad ? 0.9 * (0.6 / offroadK) : 0.035;
     this.vf -= this.vf * drag * dt + Math.sign(this.vf) * Math.min(Math.abs(this.vf), 1.2 * dt);
-    if (this.vf > maxS) this.vf -= (this.vf - maxS) * 2.5 * dt;
+    if (this.vf > effMaxS) this.vf -= (this.vf - effMaxS) * 2.5 * dt;
     if (inp.handbrake) this.vf -= Math.sign(this.vf) * Math.min(Math.abs(this.vf), 7 * dt);
 
     // ---- Tyres: grip regime vs. slide regime ----------------------------
