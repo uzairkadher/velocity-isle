@@ -15,7 +15,7 @@ website, so it is hosted directly on GitHub Pages (or any static host).
 
 - Open-world free roam: a 6 km island with a city, villages, highways and gravel trails
 - 16 original circuits with elevation and 4 point-to-point stages
-- 12 cars, from a 1960s roadster, a 90s GT coupe and V8 muscle to supercars, a hypercar and an open-wheel car, with upgrades and paint. All twelve are real GLB models in `assets/models/` (CC0): five Kenney Car Kit (Gravel King, Raiden RZ, Centro GT, Vortex S9, Hornet SS, separate wheels that spin/steer) and seven Mint (the rest, single-mesh, wheels baked in so they do not spin). Their paint is baked into the model, so the colour picker does not recolour them.
+- 12 cars, from a 1960s roadster, a 90s GT coupe and V8 muscle to supercars, a hypercar and an open-wheel car, with upgrades and paint. All twelve are real GLB models in `assets/models/` (CC0): five Kenney Car Kit (Gravel King, Raiden RZ, Centro GT, Vortex S9, Hornet SS, separate wheels that spin/steer) and seven Mint (the rest, single-mesh, wheels baked in so they do not spin). Paint is re-tinted at runtime (`applyGlbPaint` in `src/glbcars.js` re-colours the body in the shader), so the colour picker repaints the body only — tyres stay black, windows glass, lights and rims white.
 - Split-screen 2-player racing on one keyboard or two gamepads
 - Drifting, crash physics, dynamic AI, championships and a time trial ghost car
 - Plays in the browser on PC and mobile; progress saves locally
@@ -38,7 +38,7 @@ website, so it is hosted directly on GitHub Pages (or any static host).
   boards give star ratings and XP; levels pay out credits. The full-screen map (M) works like the ones
   in Forza Horizon or GTA: shaded terrain, city blocks, road and region names, drag to pan and scroll or
   pinch to zoom, filters per marker type, and a waypoint on any marker or any point on a road. The GPS
-  plans the shortest route along the roads and draws it in purple on the map and on the radar, and the
+  plans the shortest route along the roads and draws it in orange on the map and on the radar, and the
   HUD gives turn-by-turn directions ("Turn right onto Meridian Road · 240 m"). The round radar is heading-up, with the compass built into its rim (N/E/S/W and a heading readout),
   shows terrain, road classes and traffic, and zooms out with speed. Fast travel goes to any place you
   have discovered. Your position and all progress
@@ -73,10 +73,12 @@ website, so it is hosted directly on GitHub Pages (or any static host).
 - Twelve cars, each an original Velocity Isle design with its own dimensions and signature details: a
   1960s-style roadster (the starter), a 90s GT coupe, a late-60s style fastback, a modern V8 pony
   car, a gravel rally car, a 1980s Group B rally car, a V10 coupe, a V10 supercar, a mid-engine V6
-  coupe, a V12 targa, a central-seat V12 hypercar and a ground-effect open-wheel car. Bodies
-  are smooth procedural lofts with real wheel-arch openings, surface-hugging lights, glass and
-  liveries, and wheels with brake discs and calipers. Race cars carry per-car numbers and livery
-  colours. Open `showroom.html` to inspect every car up close.
+  coupe, a V12 targa, a central-seat V12 hypercar and a ground-effect open-wheel car. The twelve
+  roster cars are real GLB models (five Kenney with separate wheels that spin and steer; seven
+  Mint, single-mesh with wheels baked in). The procedural bodies — smooth lofts with real
+  wheel-arch openings, surface-hugging lights, glass and liveries, wheels with brake discs and
+  calipers — are the fallback shown while a GLB is still loading or if one fails to load. Race
+  cars among them carry per-car numbers and livery colours. Open `showroom.html` to inspect every car up close.
 - Arcade driving model with a grip-limited bicycle steering model, off-road grip loss (the
   rally car barely cares), slope gravity and barrier collisions.
 - **Crashes with real impulse physics** (`src/crash.js`): every car is a box with its own mass and
@@ -129,9 +131,50 @@ Two options; both need nothing more than the repository contents.
 **Deploy from a branch**, pick `main` and the `/ (root)` folder. Every push to `main` is
 published automatically. The included `.nojekyll` file makes Pages serve the files as-is.
 
-**Option B — GitHub Actions.** `.github/workflows/deploy.yml` uploads the repository root to
-GitHub Pages. It is manual-only (`workflow_dispatch`) so it does not conflict with Option A; set
-**Source** to **GitHub Actions** and add a `push` trigger if you prefer this route.
+**Option B — GitHub Actions (repository only).** Create `.github/workflows/deploy.yml`
+in a checkout of the repository with these contents (manual-only, so it does
+not conflict with Option A; set **Source** to **GitHub Actions** and add a
+`push` trigger if you prefer this route):
+
+```yaml
+name: Deploy to GitHub Pages
+
+# GitHub Pages is currently configured to deploy from the `main` branch directly
+# (Settings -> Pages -> "Deploy from a branch"), so this workflow is manual-only.
+# Switch the Pages source to "GitHub Actions" and re-add a `push` trigger if you
+# would rather deploy through Actions.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+        with:
+          enablement: true
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .
+      - id: deployment
+        uses: actions/deploy-pages@v4
+```
+
+The workflow file is not part of the shipped game archive (the archive excludes
+`.github/`), so this option only applies to a checkout of the repo, not to a downloaded ZIP.
 
 This game is live at https://uzairkadher.github.io/velocity-isle/ (in general, a fork is served at
 `https://<user>.github.io/<repo>/`). All asset paths are relative,
@@ -185,11 +228,11 @@ style.css             menus and HUD styling
 vendor/three.module.js vendored Three.js (r170) so no CDN is needed
 vendor/addons/         vendored GLTFLoader (r170) + BufferGeometryUtils, for the GLB cars
 assets/models/         twelve GLB cars (CC0): five Kenney (hatchback, sedan-sports, race-future, race, sedan) + seven Mint (vintage, muscle, rally-car, supercar, sports, red-sports, formula-mint)
-src/glbcars.js         loads those five GLBs, scales them to their real cars and builds the body/wheel hierarchy
+src/glbcars.js         loads the twelve roster GLBs and the seven traffic GLBs, scales them to their real cars and builds the body/wheel hierarchy
 src/main.js           app state machine, render loop, race lifecycle
 src/race.js           race manager: physics loop, collisions, laps, ranking, split-screen rendering
 src/car.js            car physics
-src/carmodels.js      the ten car models (proportions, lights, aero, liveries)
+src/carmodels.js      the twelve procedural car models (proportions, lights, aero, liveries) — the fallback bodies when a GLB has not loaded
 src/carkit.js         procedural body toolkit: lofted shells, arch cut-outs, surface panels, wheels
 showroom.html         turntable viewer for every car (drag to orbit, pick colours)
 src/garage3d.js       the 3D garage rooms (dealer showroom, Festival HQ, tuning shop) behind the garage menus
@@ -211,7 +254,7 @@ src/audio.js          procedural Web Audio sound effects
 ## Adding a track
 
 Add an entry to `src/tracks.js` with an `id`, `name`, `theme` (one of `grass`, `coastal`,
-`desert`, `forest`, `alpine`, `city`), `kind` (`real` or `original`), a road `width` and a list
+`desert`, `forest`, `alpine`, `city`), `kind` (`original` for circuits, `stage` for point-to-point stages), a road `width` and a list
 of 2D control `points`. The points are joined by a closed Catmull-Rom spline; keep neighbouring
 points roughly 80–150 m apart and avoid crossings. The car starts at the first point heading
 toward the second. Optionally add `elevation: [[t, height], ...]` keypoints (t is the lap

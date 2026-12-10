@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Velocity Isle – Car Showroom</title>
-  <meta name="description" content="Inspect all 10 cars from Velocity Isle, the free 3D browser racing game, up close: drag to orbit, pick a colour, from hot hatch to open-wheel car." />
+  <meta name="description" content="Inspect all 12 cars from Velocity Isle, the free 3D browser racing game, up close: drag to orbit, pick a colour, from 1960s roadster to open-wheel car." />
   <link rel="canonical" href="https://uzairkadher.github.io/velocity-isle/showroom.html" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Velocity Isle" />
@@ -14,7 +14,7 @@
   <meta property="og:image" content="https://uzairkadher.github.io/velocity-isle/assets/og-image.png" />
   <meta property="og:image:width" content="1200" />
   <meta property="og:image:height" content="630" />
-  <meta property="og:image:alt" content="Velocity Isle logo next to an orange supercar on a glowing turntable" />
+  <meta property="og:image:alt" content="Velocity Isle wordmark over a race screenshot: an orange car leads the field through Sunrise Speedway" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Velocity Isle – Car Showroom" />
   <meta name="twitter:image" content="https://uzairkadher.github.io/velocity-isle/assets/og-image.png" />
@@ -24,18 +24,21 @@
   <link rel="alternate icon" href="./assets/favicon.ico" sizes="16x16 32x32 48x48" />
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" sizes="180x180" />
   <link rel="manifest" href="./site.webmanifest" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Lexend:wght@700;800&family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <meta name="theme-color" content="#ff6b1a" />
   <script type="importmap">
     { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
   </script>
   <style>
-    html, body { margin: 0; height: 100%; background: #0a141a; color: #e8ecf4; font: 14px/1.4 system-ui, sans-serif; overflow: hidden; }
+    html, body { margin: 0; height: 100%; background: #0a141a; color: #e8ecf4; font: 14px/1.4 "Instrument Sans", system-ui, sans-serif; overflow: hidden; }
     canvas { display: block; width: 100%; height: 100%; touch-action: none; }
     #bar { position: fixed; left: 0; right: 0; bottom: 0; display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 12px; background: rgba(10,20,26,.85); border-top: 1px solid #1f3d38; }
     #bar button { flex: none; background: #0d1b1f; color: #e8ecf4; border: 1px solid #33514b; border-radius: 12px; padding: 8px 12px; cursor: pointer; font: inherit; }
     #bar button.on { background: #ff6b1a; border-color: #ff6b1a; color: #0a141a; }
     #info { position: fixed; top: 14px; left: 16px; right: 16px; pointer-events: none; }
-    #info h1 { margin: 0; font-size: 22px; }
+    #info h1 { margin: 0; font-family: "Lexend", "Instrument Sans", sans-serif; font-size: 22px; }
     #info p { margin: 4px 0 0; max-width: 520px; color: #aab3c5; }
     #info a { pointer-events: auto; display: inline-block; margin-bottom: 6px; color: #00e5c7; font-weight: 600; text-decoration: none; }
     #info a:hover, #info a:focus-visible { color: #fff; text-decoration: underline; }
@@ -68,6 +71,7 @@
     import * as THREE from 'three';
     import { CARS, PLAYER_COLORS } from './src/data.js';
     import { buildCarMesh } from './src/car.js';
+    import { disposeCarMesh } from './src/carmodels.js';
     import { preloadGlbCars } from './src/glbcars.js';
 
     const q = new URLSearchParams(location.search);
@@ -101,7 +105,10 @@
     let mesh = null;
 
     function show() {
-      if (mesh) scene.remove(mesh);
+      // AUD5-LOW-06: free the old car's cloned paint materials and
+      // number-plate canvas textures before removing it, or every switch
+      // leaks them (the shared template geometry is left alone by design).
+      if (mesh) { disposeCarMesh(mesh); scene.remove(mesh); }
       mesh = buildCarMesh(CARS.find(c => c.id === carId)?.shape || carId, color);
       scene.add(mesh);
       const car = CARS.find(c => c.id === carId);
@@ -116,7 +123,7 @@
     const cols = document.getElementById('colors');
     for (const c of PLAYER_COLORS) { const i = document.createElement('i'); i.style.background = '#' + c.toString(16).padStart(6, '0'); i.onclick = () => { color = c; show(); }; cols.appendChild(i); }
     // Load the GLB cars first so the showroom shows the real model for the
-    // five GLB cars; show() before that would show the procedural stand-in.
+    // twelve GLB cars; show() before that would show the procedural stand-in.
     preloadGlbCars().then(show);
 
     let drag = null;
