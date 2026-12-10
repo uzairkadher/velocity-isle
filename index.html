@@ -42,14 +42,17 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Lexend:wght@700;800&family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./style.css" />
+  <!-- ?v= bump on every deploy: the entry files are the ones a phone browser
+       can hold past GitHub Pages' 10-minute cache, so a new version forces a
+       fresh fetch of the CSS and the module graph's root (see FIX2-REPORT). -->
+  <link rel="stylesheet" href="./style.css?v=3" />
   <!-- without JavaScript the loading screen would never clear: show the About section instead -->
   <noscript><style>#loading { display: none; }</style></noscript>
   <script type="importmap">
     { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
   </script>
   <link rel="modulepreload" href="./vendor/three.module.js" />
-  <link rel="modulepreload" href="./src/main.js" />
+  <link rel="modulepreload" href="./src/main.js?v=3" />
   <!-- CrazyGames SDK v3: async so it never blocks the page. The platform layer in
        src/platform/ uses it on CrazyGames and falls back to the web platform elsewhere. -->
   <script async src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
@@ -188,6 +191,6 @@
     </div>
   </section>
 
-  <script type="module" src="./src/main.js"></script>
+  <script type="module" src="./src/main.js?v=3"></script>
 </body>
 </html>

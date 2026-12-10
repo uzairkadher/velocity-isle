@@ -161,6 +161,16 @@ kbd { font-family: "Instrument Sans", sans-serif; font-weight: 700; background: 
 .hud .speed small { font-size: 16px; font-weight: 600; margin-left: 4px; color: rgba(255,255,255,.85); }
 .hud .gear-bar { height: 8px; width: 200px; background: rgba(10,20,26,.55); border-radius: 12px; overflow: hidden; margin-top: 8px; margin-left: auto; }
 .hud .gear-bar i { display: block; height: 100%; background: var(--accent); transition: width .05s; }
+/* nitro meter, under the gear bar by the speedometer: amber while usable, dim orange below the re-arm level */
+.hud .nitro-bar { height: 6px; width: 200px; background: rgba(10,20,26,.55); border-radius: 12px; overflow: hidden; margin-top: 4px; margin-left: auto; }
+.hud .nitro-bar i { display: block; height: 100%; background: #ffd23f; transition: width .1s; }
+.hud .nitro-bar.empty { opacity: .45; }
+.hud .nitro-bar.empty i { background: #ff6b1a; }
+.hud .fuel-bar { height: 5px; width: 200px; background: rgba(10,20,26,.55); border-radius: 12px; overflow: hidden; margin-top: 3px; margin-left: auto; }
+.hud .fuel-bar i { display: block; height: 100%; background: #00e5c7; transition: width .2s; }
+.hud .dmg-bar { height: 5px; width: 200px; background: rgba(10,20,26,.55); border-radius: 12px; overflow: hidden; margin-top: 3px; margin-left: auto; }
+.hud .dmg-bar i { display: block; height: 100%; background: #ff3b30; transition: width .2s; }
+.hud .wanted-bar { margin-top: 4px; text-align: right; font-size: 13px; font-weight: 700; color: #ff3b30; letter-spacing: 1px; min-height: 15px; }
 .hud .name { font-size: 12px; text-transform: uppercase; letter-spacing: .2em; color: rgba(255,255,255,.8); text-shadow: 0 2px 8px rgba(0,0,0,.6); }
 .hud .msg { position: absolute; left: 50%; top: 72px; transform: translateX(-50%); font-size: 28px; font-weight: 900; font-style: italic; text-shadow: 0 4px 16px rgba(0,0,0,.7); white-space: nowrap; opacity: 0; transition: opacity .3s; text-align: center; }
 .hud .msg.show { opacity: 1; }
@@ -251,7 +261,7 @@ kbd { display: inline-block; line-height: 1.3; margin: 0; }
 
 /* pedals: one surface for the right thumb. GAS sits where the thumb rests, BRAKE is a slide
    inward, DRIFT a roll up and inward along the thumb's arc. */
-.tc-pedals { position: absolute; right: var(--edge); bottom: 14px; width: 194px; height: 172px; transform: scale(var(--s)); transform-origin: 100% 100%; pointer-events: auto; touch-action: none; }
+.tc-pedals { position: absolute; right: var(--edge); bottom: 14px; width: 194px; height: 224px; transform: scale(var(--s)); transform-origin: 100% 100%; pointer-events: auto; touch-action: none; }
 #touch-controls.swap .tc-pedals { right: auto; left: var(--edge-l); transform-origin: 0 100%; }
 .tc-pedal { position: absolute; bottom: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border-radius: 16px; border: 2px solid rgba(255,255,255,.35); background: rgba(10,20,26,.55); transition: background .08s, transform .08s; }
 .tc-pedal b { font-size: 17px; font-weight: 900; letter-spacing: .06em; }
@@ -259,8 +269,14 @@ kbd { display: inline-block; line-height: 1.3; margin: 0; }
 .tc-pedal.brake { right: 106px; width: 88px; height: 104px; background: rgba(255,107,26,.2); border-color: rgba(255,107,26,.7); }
 .tc-pedal.drift { right: 106px; bottom: 114px; height: 58px; width: 88px; border-radius: 16px; background: rgba(255,107,26,.12); border-color: rgba(255,107,26,.55); }
 .tc-pedal.drift b { font-size: 14px; }
+/* nitro sits above DRIFT, on the same slide surface: a thumb can slide up from
+   GAS onto it without lifting, and the throttle stays on (see input.js) */
+.tc-pedal.nitro { right: 106px; bottom: 180px; height: 44px; width: 88px; border-radius: 16px; background: rgba(255,210,63,.16); border-color: rgba(255,210,63,.65); }
+.tc-pedal.nitro b { font-size: 14px; }
+.tc-pedal.nitro.on { background: rgba(255,210,63,.55); transform: scale(.97); }
+.tc-pedal.nitro.empty { opacity: .45; }
 #touch-controls.swap .tc-pedal.gas { right: auto; left: 0; }
-#touch-controls.swap .tc-pedal.brake, #touch-controls.swap .tc-pedal.drift { right: auto; left: 106px; }
+#touch-controls.swap .tc-pedal.brake, #touch-controls.swap .tc-pedal.drift, #touch-controls.swap .tc-pedal.nitro { right: auto; left: 106px; }
 .tc-pedal.gas.on { background: rgba(0,229,199,.55); transform: scale(.97); }
 .tc-pedal.brake.on { background: rgba(255,107,26,.6); transform: scale(.97); }
 .tc-pedal.drift.on { background: rgba(255,107,26,.5); transform: scale(.97); }
@@ -268,8 +284,10 @@ kbd { display: inline-block; line-height: 1.3; margin: 0; }
 .autogas .tc-pedal.gas { display: none; }
 .autogas .tc-pedal.brake { right: 0; width: 96px; height: 130px; }
 .autogas .tc-pedal.drift { right: 106px; bottom: 0; width: 88px; height: 100px; }
+.autogas .tc-pedal.nitro { right: 106px; bottom: 108px; width: 88px; height: 44px; }
 #touch-controls.swap.autogas .tc-pedal.brake { right: auto; left: 0; }
 #touch-controls.swap.autogas .tc-pedal.drift { right: auto; left: 106px; }
+#touch-controls.swap.autogas .tc-pedal.nitro { right: auto; left: 106px; }
 
 /* two thumbs: left half turns left, right half turns right; gear lever and brake in the
    middle, either side of the car so it stays in view */
@@ -320,8 +338,10 @@ body.touch-ui .hud .bottom-right { right: auto; left: 50%; bottom: 8px; transfor
 body.touch-ui .hud .speed { font-size: 40px; }
 body.touch-ui .hud .speed small { font-size: 13px; }
 body.touch-ui .hud .gear-bar { width: 150px; margin: 6px auto 0; height: 6px; }
+body.touch-ui .hud .nitro-bar { width: 150px; margin: 4px auto 0; height: 5px; }
 body.touch-ui.tc-thumbs .hud .speed { font-size: 30px; }
 body.touch-ui.tc-thumbs .hud .gear-bar { width: 96px; }
+body.touch-ui.tc-thumbs .hud .nitro-bar { width: 96px; }
 body.touch-ui .hud .minimap { bottom: auto; top: 6px; width: 110px; height: 110px; }
 body.touch-ui .hud .msg { top: 122px; font-size: 20px; }   /* races: under the track map */
 body.touch-ui .hud .msg .sub { font-size: 11px; }
@@ -355,7 +375,7 @@ body.touch-ui .hz-xptext { display: none; }
 body.touch-ui .hz-wallet { border-radius: 12px; padding: 3px 10px; }
 body.touch-ui .hz-wallet span { display: none; }
 body.touch-ui .hz-money { font-size: 14px; }
-body.touch-ui .hz-mapbtn { top: 46px; right: var(--hud-r); height: 40px; width: 64px; padding: 0; justify-content: center; }
+
 body.touch-ui .hz-toasts { top: 94px; right: var(--hud-r); }
 body.touch-ui .hz-toast { font-size: 12px; padding: 5px 9px; }
 body.touch-ui .hz-live { top: 8px; padding: 3px 12px; gap: 8px; }
@@ -399,12 +419,13 @@ body.touch-ui .hz-guide b { font-size: 13px; }
   body.touch-ui .hz-xpbar { width: 110px; height: 7px; }
   body.touch-ui .hz-money { font-size: 19px; }
   body.touch-ui .hz-wallet { padding: 5px 14px; }
-  body.touch-ui .hz-mapbtn, body.touch-ui #touch-controls.roam .tc-sys, body.touch-ui #touch-controls.roam .tc-fs { top: 64px; }
+  body.touch-ui #touch-controls.roam .tc-sys, body.touch-ui #touch-controls.roam .tc-fs { top: 64px; }
   body.touch-ui .hz-toasts { top: 116px; }
   body.touch-ui .hz-toast { font-size: 14px; }
   body.touch-ui .hud .speed { font-size: 56px; }
   body.touch-ui .hud .speed small { font-size: 16px; }
   body.touch-ui .hud .gear-bar { width: 200px; height: 8px; }
+  body.touch-ui .hud .nitro-bar { width: 200px; height: 6px; }
   body.touch-ui .hz-prompt { font-size: 16px; padding: 11px 18px; }
   body.touch-ui .hz-guide { left: calc(var(--hud-l) + 220px); right: calc(var(--hud-r) + 330px); top: 16px; }
   body.touch-ui .hz-guide > div { font-size: 13px; }
@@ -442,11 +463,14 @@ body.touch-ui .hz-guide b { font-size: 13px; }
   .tc-mbtns { bottom: 190px; left: 12px; }
   .tc-sys { top: 118px; left: auto; right: var(--edge); }
   .tc-fs { top: 168px; right: var(--edge); }
-  #touch-controls.roam .tc-sys { top: 210px; right: calc(var(--edge) + 72px); }
-  #touch-controls.roam .tc-fs { top: 210px; right: calc(var(--edge) + 176px); }
+  /* free roam: Full / reset / pause sit in one row just below the level pill,
+     where the MAP button used to be — never floating mid-screen over the road */
+  #touch-controls.roam .tc-sys { top: 52px; right: var(--edge); }
+  #touch-controls.roam .tc-fs { top: 52px; right: calc(var(--edge) + 104px); }
   body.touch-ui .hud .bottom-right { bottom: 196px; }
   body.touch-ui .hud .speed { font-size: 34px; }
   body.touch-ui .hud .gear-bar { width: 120px; }
+  body.touch-ui .hud .nitro-bar { width: 120px; }
   body.touch-ui .hud .minimap { width: 96px; height: 96px; top: 8px; }
   body.touch-ui .hud .msg { top: 112px; font-size: 18px; }
   body.touch-ui .hud .standings div:nth-child(n+4):not(.me) { display: none; }
@@ -460,7 +484,7 @@ body.touch-ui .hz-guide b { font-size: 13px; }
   body.touch-ui .hz-prompt { max-width: calc(100% - 32px); top: 30%; }
   body.touch-ui .hud.hz .msg { top: 84px; }
   body.touch-ui .hz-top-right { padding: 3px 3px 3px 10px; }
-  body.touch-ui .hz-mapbtn { top: 52px; }
+
   body.touch-ui .hz-toasts { top: 100px; }
   /* split screen in portrait stacks top/bottom: each half is short, so the
      minimap and standings stay out of the driving view */
@@ -535,7 +559,7 @@ button.roam { border-color: rgba(0,229,199,.35); }
 .hz-guide button { flex: none; font-size: 11px; padding: 5px 9px; }
 .hz-guide.hidden { display: none; }
 @media (max-width: 1100px) { body:not(.touch-ui) .hz-guide { top: 120px; } }
-.hz-radarbox { position: absolute; bottom: 20px; left: 20px; }
+.hz-radarbox { position: absolute; bottom: 20px; left: 20px; pointer-events: auto; cursor: pointer; }
 .hz-radar { display: block; width: 210px; height: 210px; }
 /* region · road caption under the radar: phones only (on big screens it is the title top left) */
 .hz-radarcap { display: none; }
@@ -561,7 +585,7 @@ button.roam { border-color: rgba(0,229,199,.35); }
 .hz-toast.out { opacity: 0; }
 .hz-hint { position: absolute; bottom: 14px; right: 20px; font-size: 11px; color: rgba(255,255,255,.55); }
 .hz-prompt { pointer-events: auto; cursor: pointer; }
-.hz-mapbtn { position: absolute; top: 124px; right: 16px; pointer-events: auto; padding: 6px 12px; font-size: 12px; letter-spacing: .15em; border-radius: 12px; background: rgba(10,20,26,.6); }
+
 .hz-hint kbd { font-size: 10px; padding: 1px 5px; }
 .hud .hz-br { bottom: 48px; }
 .hz-stats div { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px solid var(--panel-border); font-size: 14px; }
