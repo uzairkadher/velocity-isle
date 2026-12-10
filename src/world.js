@@ -35,6 +35,34 @@ export function fbm(x, z, s, oct = 3, seed = 0) {
 }
 export function smoothstep(a, b, x) { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
 
+/** Metres of pavement between a building footprint and the road edge. */
+const ROAD_CLEAR = 4.5;
+
+/** Distance from a point to a segment (xz plane). */
+function pointSegDist(px, pz, ax, az, bx, bz) {
+  const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz;
+  let t = L2 ? ((px - ax) * dx + (pz - az) * dz) / L2 : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  return Math.hypot(px - (ax + t * dx), pz - (az + t * dz));
+}
+
+/** Do two segments (xz plane) cross? (Orientation test.) */
+function segsCross(ax, az, bx, bz, cx, cz, dx, dz) {
+  const d1 = (dx - cx) * (az - cz) - (dz - cz) * (ax - cx);
+  const d2 = (dx - cx) * (bz - cz) - (dz - cz) * (bx - cx);
+  const d3 = (bx - ax) * (cz - az) - (bz - az) * (cx - ax);
+  const d4 = (bx - ax) * (dz - az) - (bz - az) * (dx - ax);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+/** Distance between two segments (xz plane); 0 when they touch or cross. */
+function segSegDist(ax, az, bx, bz, cx, cz, dx, dz) {
+  if (segsCross(ax, az, bx, bz, cx, cz, dx, dz)) return 0;
+  return Math.min(
+    pointSegDist(ax, az, cx, cz, dx, dz), pointSegDist(bx, bz, cx, cz, dx, dz),
+    pointSegDist(cx, cz, ax, az, bx, bz), pointSegDist(dx, dz, ax, az, bx, bz));
+}
+
 // ------------------------------------------------------------------ Coastline
 /** Radius of the plain superellipse coast along direction (c, s) = (cos, sin). */
 function coastBase(c, s) {
@@ -963,6 +991,78 @@ export class World {
    * the centre; the outskirts, one row along the outside of the outer streets, are low
    * warehouses (all along the coast side) and shops. Shared by the 3D world and the maps.
    */
+  /**
+   * Smallest distance from a rotated-rect footprint (centre x,z, size w×d,
+   * heading rot) to any road edge; negative when the footprint touches a
+   * road. Exact where the old rule was not: it approximated the rect by a
+   * circle (half * 0.78), which let a rotated corner through when the
+   * corner, not the centre, faced the road — one shop ended up 1.5 m into
+   * the road. The rect's four edges are measured against the road segments
+   * near each corner (a corner can face a different road at a junction),
+   * plus the centre for a footprint sitting wholly on a road. Returns
+   * Infinity when no road is near. Deterministic: no randomness here.
+   */
+  _rectRoadClear(x, z, w, d, rot) {
+    const hw = w / 2, hd = d / 2, half = Math.hypot(w, d) / 2;
+    const c = Math.cos(rot), s = Math.sin(rot);
+    // corners in world space (three.js rotation.y convention), then the centre
+    const corners = [[1, 1], [1, -1], [-1, -1], [-1, 1]].map(([sx, sz]) => {
+      const lx = sx * hw, lz = sz * hd;
+      return [x + lx * c + lz * s, z - lx * s + lz * c];
+    });
+    const pts = [...corners, [x, z]];
+    // a point inside the (convex) rect, by consistent winding
+    const inRect = (px, pz) => {
+      let sign = 0;
+      for (let i = 0; i < 4; i++) {
+        const [x1, z1] = corners[i], [x2, z2] = corners[(i + 1) % 4];
+        const cr = (x2 - x1) * (pz - z1) - (z2 - z1) * (px - x1);
+        if (cr !== 0) { if (!sign) sign = Math.sign(cr); else if (Math.sign(cr) !== sign) return false; }
+      }
+      return true;
+    };
+    // nearest road per point, de-duplicated by road
+    const ptNear = pts.map(([px, pz]) => ({ px, pz, near: this.nearestGlobal(px, pz, 3) }));
+    const roads = new Map();
+    for (const { near } of ptNear) {
+      if (near.idx < 0) continue;
+      const road = this.roadOf(near.idx);
+      const cur = roads.get(road.id);
+      if (!cur || near.dist < cur.dist) roads.set(road.id, { road, idx: near.idx, dist: near.dist });
+    }
+    if (!roads.size) return Infinity;
+    // fast filter: a point's distance to its nearest sample is an upper bound
+    // on its true distance to the road (samples are 2 m apart, so the
+    // over-estimate is a fraction of a metre); under ROAD_CLEAR - 0.5 it
+    // cannot pass, so reject without the segment walk
+    for (const { near } of ptNear) {
+      if (near.idx >= 0 && near.dist - this.samples[near.idx].hw < ROAD_CLEAR - 0.5) {
+        return near.dist - this.samples[near.idx].hw;
+      }
+    }
+    // exact walk: the rect reaches `half` from its centre, so walk that far
+    // along each nearby road and measure the rect's edges against the segments
+    let best = Infinity;
+    const K = Math.ceil(half / SPACING) + 2;
+    for (const { road, idx } of roads.values()) {
+      for (let k = -K; k < K; k++) {
+        const a = this.roadWrap(road, idx + k), b = this.roadWrap(road, idx + k + 1);
+        if (a < 0 || b < 0) continue;
+        const sa = this.samples[a], sb = this.samples[b];
+        // a segment endpoint inside the footprint touches the road
+        if (inRect(sa.p.x, sa.p.z) || inRect(sb.p.x, sb.p.z)) return -Math.max(sa.hw, sb.hw);
+        let dd = Infinity;
+        for (let i = 0; i < 4; i++) {
+          const [x1, z1] = corners[i], [x2, z2] = corners[(i + 1) % 4];
+          dd = Math.min(dd, segSegDist(x1, z1, x2, z2, sa.p.x, sa.p.z, sb.p.x, sb.p.z));
+        }
+        best = Math.min(best, dd - Math.max(sa.hw, sb.hw));
+        if (best < ROAD_CLEAR) return best;   // early out: it fails either way
+      }
+    }
+    return best;
+  }
+
   _buildCity() {
     this.buildings = [];
     this.plazas = CITY_PLAZAS.map(([i, j]) => {
@@ -978,7 +1078,11 @@ export class World {
       if (near.idx < 0) return false;
       const s = this.samples[near.idx];
       const half = Math.hypot(w, d) / 2;
-      if (near.dist - s.hw - 4.5 < half * 0.78) return false;          // keep a pavement's width off the road
+      // keep a pavement's width off the road: the footprint itself, measured
+      // exactly. The gate skips the exact check only when the centre is so
+      // far from every road that no corner can reach one (a corner is at
+      // most `half` from the centre, and `near` is the globally nearest road).
+      if (near.dist - s.hw < half + ROAD_CLEAR + 6 && this._rectRoadClear(x, z, w, d, s.heading) < ROAD_CLEAR) return false;
       // the outskirts are one row along each side: none diagonally past the rounded corners
       const outX = x < CITY.x0 || x > CITY.x1, outZ = z < CITY.z0 || z > CITY.z1, outskirts = outX || outZ;
       if ((outX && outZ) || (outskirts && near.dist - s.hw > M)) return false;
