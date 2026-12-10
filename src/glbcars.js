@@ -1,12 +1,12 @@
 // GLB cars for Velocity Isle: all twelve roster cars are now real 3D models.
-// Five are Kenney Car Kit models (CC0), seven are Mint models (CC0, AI-generated).
+// Five are Kenney Car Kit models (CC0), seven are Mint models (CC0, from the Mint free catalogue).
 //
 //   Kenney (separate wheels: spin + steer, like the procedural cars):
 //   rally  (Gravel King)   <- sport-hatchback.glb   (hatchback.glb)
 //   raiden (Raiden RZ)     <- spoiler-sport-sedan.glb (sedan-sports.glb)
 //   centro (Centro GT)     <- futuristic-track-car.glb (race-future.glb)
 //   super  (Vortex S9)     <- open-wheel-race-car.glb  (race.glb)
-//   hornet (Hornet SS)     <- sedan.glb
+//   pony   (Hornet SS)     <- sedan.glb
 //
 //   Mint (single mesh: the whole car is one mesh, wheels cannot spin or steer
 //   separately, so the whole car rolls/pitches with the body instead):
@@ -15,7 +15,7 @@
 //   groupb  (Group B)      <- low-poly-rally-car.glb     (rally-car.glb)
 //   mamba   (Mamba GTS)    <- low-poly-supercar.glb      (supercar.glb)
 //   kaze    (Kaze R1)      <- low-poly-sports-car.glb    (sports.glb)
-//   fiamma  (Fiamma V12)   <- low-poly-red-sports-car.glb (red-sports.glb)
+//   v12     (Fiamma V12)   <- low-poly-red-sports-car.glb (red-sports.glb)
 //   formula (Velocity GP)     <- low-poly-formula-race-car.glb (formula-mint.glb)
 //
 // Why this file exists: buildCarMesh() is synchronous everywhere it is used
@@ -41,11 +41,28 @@
 // windows, tyres, lights and rims all turned the paint colour. The texture
 // alone cannot tell the parts apart (the Mint wheels even sample body-colour
 // texels), so each template mesh is classified once at preload, per vertex,
-// into a part attribute `aPart` (0 paint, 1 keep original, 2 white, 3 tyre,
+// into a part attribute `aPart` (0 paint, 1 tyre, 2 white, 3 keep original,
 // 4 glass), using the vertex's own texel colour, position and normal, plus
 // the car's measured body hue and (Mint) wheel-axle positions. The shader
-// then paints only part 0, forces part 2 white (lights, rims), lifts part 4
-// to blue-grey glass, and leaves parts 1/3 alone (trim, stripes, tyres).
+// then paints only part 0, forces part 1 flat near-black (tyres), forces
+// part 2 white (lights, rims), lifts part 4 to blue-grey glass, and leaves
+// part 3 alone (trim, stripes).
+//   Cycle 6: the rim disc is decided per fragment, not from the vertex part
+//   (see paintMaterial): the wheel face is triangulated with 0.1-0.46R edges,
+//   so a vertex-classified disc has a triangle-edge zigzag with black bites.
+//   The fragment shader draws the disc as a true circle from the exact local
+//   position against the measured axles, with a 1-2 px antialiased edge. The
+//   vertex classification stays as the fallback and the harness metric.
+//   The value ORDER matters: a smooth varying blends across every triangle
+// that spans two parts, so parts that touch in the mesh must be adjacent in
+// value, or the blend crosses an unrelated part. Paint (0) touches tyre (1)
+// at every wheel edge and tyre (1) touches white (2) at every rim, so those
+// pairs are adjacent and their boundaries split cleanly with no stripe.
+// The old order (0 paint, 1 keep, 2 white, 3 tyre) put white between paint
+// and tyre, so every wheel edge grew a bright white stripe (AUD7-LOW-01/
+// LOW-02, cycle 5). White is matched on a narrow band (1.8-2.2) around its
+// exact value 2.0, so a paint-to-trim boundary shows mostly a dark
+// (tyre-value) band — a panel gap — not a white outline.
 // Body hue, axles and the classification are all measured from the loaded
 // GLB itself (see classifyGlbParts), so no per-car hand tuning is needed.
 // No liveries or brake lights on GLB cars, unlike the procedural cars.
@@ -60,6 +77,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { PIVOT } from './carkit.js';
+import { markShared } from './scenekit.js';  // AUD7-INFO-01: flag template assets shared
 
 /** Target wheel size: Velocity Isle's WHEEL_R is 0.36 m; 0.34 m keeps the GLB wheels in proportion. */
 const WHEEL_R = 0.34;
@@ -79,7 +97,7 @@ export const GLB_CARS = {
   raiden: { file: 'sedan-sports.glb', glb: { L: 2.54, W: 1.30, H: 1.10 }, target: { L: 4.52, W: 1.81, H: 1.28 } },
   centro: { file: 'race-future.glb', glb: { L: 2.66, W: 1.20, H: 0.83 }, target: { L: 4.29, W: 1.82, H: 1.14 } },
   super: { file: 'race.glb', glb: { L: 2.56, W: 1.20, H: 0.73 }, target: { L: 4.52, W: 1.93, H: 1.17 } },
-  hornet: { file: 'sedan.glb', glb: { L: 2.54, W: 1.50, H: 1.30 }, target: { L: 4.84, W: 1.92, H: 1.38 } },
+  pony: { file: 'sedan.glb', glb: { L: 2.54, W: 1.50, H: 1.30 }, target: { L: 4.84, W: 1.92, H: 1.38 } },
 };
 
 /**
@@ -98,7 +116,7 @@ export const MINT_CARS = {
   groupb: { file: 'rally-car.glb', glb: { L: 1.88, W: 1.08, H: 0.86 }, target: { L: 4.16, W: 1.86, H: 1.35 } },
   mamba: { file: 'supercar.glb', glb: { L: 1.90, W: 0.98, H: 0.49 }, target: { L: 4.49, W: 1.92, H: 1.19 } },
   kaze: { file: 'sports.glb', glb: { L: 1.90, W: 1.20, H: 0.83 }, target: { L: 4.41, W: 1.81, H: 1.17 } },
-  fiamma: { file: 'red-sports.glb', glb: { L: 1.89, W: 0.96, H: 0.52 }, target: { L: 4.48, W: 1.99, H: 1.12 } },
+  v12: { file: 'red-sports.glb', glb: { L: 1.89, W: 0.96, H: 0.52 }, target: { L: 4.48, W: 1.99, H: 1.12 } },
   formula: { file: 'formula-mint.glb', glb: { L: 1.87, W: 1.62, H: 0.88 }, target: { L: 5.60, W: 2.00, H: 0.95 } },
 };
 
@@ -107,6 +125,9 @@ export const isMintShape = (shape) => Object.prototype.hasOwnProperty.call(MINT_
 
 const TEMPLATES = new Map();
 let preloadPromise = null;
+// In-flight single-car loads, so a car started by preloadGlbCar() is never
+// fetched twice when preloadGlbCars() starts while it is still loading.
+const IN_FLIGHT = new Map();
 
 /** Build one template group from a loaded GLTF scene. See the header for the hierarchy. */
 function buildTemplate(scene, cfg, isStatic = false) {
@@ -139,7 +160,7 @@ function buildTemplate(scene, cfg, isStatic = false) {
       classifyGlbParts(node.geometry, node.material, 'mint');
       shell.add(node);
     }
-    return root;
+    return markShared(root);
   }
 
   // The GLB nodes are the meshes themselves (body, spoiler, wheel-*), each
@@ -177,7 +198,34 @@ function buildTemplate(scene, cfg, isStatic = false) {
       shell.add(node);
     }
   }
-  return root;
+  return markShared(root);
+}
+
+/**
+ * Load one roster car's GLB and build its template. AUD4-MED-03: the menu
+ * demo needs only the selected car, so boot loads just that one and the rest
+ * load lazily on first gameplay. Safe to call many times: a finished, failed
+ * or in-flight shape is never fetched twice.
+ */
+export function preloadGlbCar(shape) {
+  const cfg = GLB_CARS[shape] || MINT_CARS[shape];
+  if (!cfg || TEMPLATES.has(shape)) return Promise.resolve(TEMPLATES);
+  if (IN_FLIGHT.has(shape)) return IN_FLIGHT.get(shape);
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  const p = (async () => {
+    try {
+      const gltf = await loader.loadAsync(`./assets/models/${cfg.file}`);
+      TEMPLATES.set(shape, buildTemplate(gltf.scene, cfg, !!MINT_CARS[shape]));
+    } catch (e) {
+      console.warn(`[glbcars] ${cfg.file} failed to load, ${shape} stays procedural:`, e);
+    } finally {
+      IN_FLIGHT.delete(shape);
+    }
+    return TEMPLATES;
+  })();
+  IN_FLIGHT.set(shape, p);
+  return p;
 }
 
 /**
@@ -187,24 +235,8 @@ function buildTemplate(scene, cfg, isStatic = false) {
  */
 export function preloadGlbCars() {
   if (preloadPromise) return preloadPromise;
-  const loader = new GLTFLoader();
-  loader.setMeshoptDecoder(MeshoptDecoder);
-  const all = [
-    ...Object.entries(GLB_CARS).map(([shape, cfg]) => [shape, cfg, false]),
-    ...Object.entries(MINT_CARS).map(([shape, cfg]) => [shape, cfg, true]),
-  ];
-  preloadPromise = (async () => {
-    await Promise.all(all.map(async ([shape, cfg, isStatic]) => {
-      if (TEMPLATES.has(shape)) return;
-      try {
-        const gltf = await loader.loadAsync(`./assets/models/${cfg.file}`);
-        TEMPLATES.set(shape, buildTemplate(gltf.scene, cfg, isStatic));
-      } catch (e) {
-        console.warn(`[glbcars] ${cfg.file} failed to load, ${shape} stays procedural:`, e);
-      }
-    }));
-    return TEMPLATES;
-  })();
+  const all = [...Object.keys(GLB_CARS), ...Object.keys(MINT_CARS)];
+  preloadPromise = Promise.all(all.map((shape) => preloadGlbCar(shape))).then(() => TEMPLATES);
   return preloadPromise;
 }
 
@@ -214,8 +246,8 @@ export const glbReady = (shape) => TEMPLATES.has(shape);
 // ---------------------------------------------------------------------------
 // Part classification (paint v2). Runs once per template mesh at preload and
 // writes a per-vertex `aPart` attribute (same pattern as the procedural cars'
-// `aRole` in carmodels.js): 0 = body paint, 1 = keep original texel, 2 = white
-// (lights, rims), 3 = tyre (keep original dark rubber), 4 = glass.
+// `aRole` in carmodels.js): 0 = body paint, 1 = tyre, 2 = white (lights,
+// rims), 3 = keep original texel, 4 = glass.
 // A vertex is classified from its own texel colour (sRGB), its geometry-space
 // position/normal, the mesh's measured body hue, and (Mint single-mesh cars)
 // the wheel-axle cylinders. Measured from the GLBs on 8 Dec 2026:
@@ -224,7 +256,8 @@ export const glbReady = (shape) => TEMPLATES.has(shape);
 //   Mint atlas: windows light blue (vintage/kaze) or dark grey (muscle,
 //     fiamma, mamba), headlights tiny near-white spots at the front, rims
 //     sample body-colour texels (so colour alone cannot find them — the
-//     axle-distance rule does), tyres near-black, stripes/trim dark.
+//     wheel rules are geometry-only: rim disc by axle distance, sidewall and
+//     tread as tyre, fender arch above the lip as paint; see rule 1).
 // ---------------------------------------------------------------------------
 
 /** sRGB texel helpers (0-255 inputs). */
@@ -337,6 +370,7 @@ function measureMesh(geometry, td, isMint) {
     bodyHue = best * 15 + 7.5;
   }
   const axles = [];
+  const med = (arr) => { const s = [...arr].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
   if (isMint) {
     // Robust axle fit: the corner cluster mixes wheel vertices with fender
     // arch vertices (the arch wraps the tyre at ~1.05-1.2x the tyre radius),
@@ -345,7 +379,6 @@ function measureMesh(geometry, td, isMint) {
     // instead of the paint). Median centre + percentile radius, refiltered
     // twice, converges on the tyre itself: the tread ring is the densest
     // distance in the cluster, the fender is a thin outlier shell.
-    const med = (arr) => { const s = [...arr].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
     for (const key of Object.keys(quad)) {
       let pts = quad[key];
       if (pts.length < 3) continue;
@@ -365,6 +398,36 @@ function measureMesh(geometry, td, isMint) {
       if (R > 0.02) axles.push({ ay, az, R });
     }
   }
+  // AUD7-LOW-02 (cycle 5): per-axle rim/face planes, so the classifier can
+  // tell a recessed rim from the outboard tyre sidewall. rimX is the median
+  // |x| of the rim-disc face verts (|nx| > 0.7, d < 0.6R); faceX is the max
+  // |x| of any side-facing vert in the cylinder (the outermost face: the
+  // tyre's outer face, or the fender arch on fendered cars). A deeply
+  // recessed rim (faceX - rimX > 0.20*hx) means an open wheel with no
+  // fender: measured 0.30-0.40 hx on the formula, <= 0.14 hx on the six
+  // fendered cars, so the 0.20 threshold separates them with margin.
+  // faceX is a MAX, not a median: the ring-face verts' |x| spreads through
+  // the wheel depth and a median lands on the rim plane.
+  if (isMint && axles.length) {
+    const nor = geometry.attributes.normal;
+    if (nor) {
+      for (const a of axles) {
+        const rimXs = [];
+        let faceX = 0;
+        for (let i = 0; i < pos.count; i++) {
+          const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+          const d = Math.hypot(y - a.ay, z - a.az);
+          if (d < 0.98 * a.R && Math.abs(x) > 0.45 * hx && Math.abs(nor.getX(i)) > 0.7) {
+            if (d < 0.6 * a.R) rimXs.push(Math.abs(x));
+            faceX = Math.max(faceX, Math.abs(x));
+          }
+        }
+        a.rimX = rimXs.length ? med(rimXs) : 0;
+        a.faceX = faceX;
+        a.openWheel = rimXs.length > 0 && (faceX - a.rimX) > 0.20 * hx;
+      }
+    }
+  }
   return { hx, hy, hz, bodyHue, bodyIsDark: bodyHue === null, axles };
 }
 
@@ -373,32 +436,43 @@ function classifyBodyVertex(r, g, b, x, y, z, nx, ny, nz, m) {
   const lum = srgbLum(r, g, b);
   const sat = srgbSat(r, g, b);
   const hue = srgbHue(r, g, b);
-  // 1. Mint wheel cylinders: rim disc near the axle, tyre outside it. The
-  //    rim face samples body-colour texels, so distance — not colour — splits
-  //    them. In the tyre band a vertex is tyre only if it is near-black
-  //    achromatic AND shaped like a wheel: the sidewall faces sideways
-  //    (|nx| large) in the lower half, or the tread sits on the outer ring
-  //    (d > 0.85R). The fender arch wraps the top of the wheel (y above the
-  //    axle, d < 0.85R) and the bumper sits in front of it, both with the
-  //    same dark texels as the tyre — without the shape test they stay baked
-  //    black instead of taking the paint. In the upper arc the arch covers
-  //    the sidewall from outside, so even side-facing surfaces there are the
-  //    arch, not the visible tyre; they fall through to the paint rules.
+  // 1. Mint wheel cylinders: geometry decides, never the texel. The Mint
+  //    texture atlas maps wheel faces onto body-colour texels, so colour
+  //    cannot tell rim from tyre from arch — distance from the axle and the
+  //    arch lip can. The rim is the inner disc (d < 0.6R), white; the
+  //    sidewall ring and tread (d >= 0.6R) are tyre, black; the fender arch
+  //    above the lip is bodywork, painted. AUD7-LOW-01/LOW-02 (cycle 5):
+  //    the old rules fired on texel colour inside the cylinder (rim disc
+  //    colour-blind, alloy spokes on grey texels, body-hue texels falling
+  //    through to the paint rule), which painted 27-61% of every wheel and
+  //    forced 26-52% white — the torn wheels on the OG image and the
+  //    formula's tyres. The spoke rule is gone: its grey texels are
+  //    sidewall, and the rim disc stays white without it.
+  //    Open wheels (formula, measured per axle in measureMesh: rim recessed
+  //    0.30+ hx inboard of the outer face, vs <= 0.14 hx on the fendered
+  //    cars) have no fender, so the whole wheel — including the top — is
+  //    rim/tyre: the rim test then also requires the vertex to sit at the
+  //    recessed rim plane, not on the outboard sidewall face. The visible
+  //    tyre top stays black, as the cycle-4 guard was scoped to allow.
   if (m.axles.length) {
     for (const a of m.axles) {
       const d = Math.hypot(y - a.ay, z - a.az);
-      // Cylinder fits the tyre tightly (0.98R): the fender arch clears the
-      // tyre at ~1.05R+, so it falls through to the body rules and is painted.
       if (d < 0.98 * a.R && Math.abs(x) > 0.45 * m.hx) {
-        if (d < 0.6 * a.R) return 2;   // rim disc -> white
-        const upperArch = y > a.ay + 0.3 * a.R && d < 0.85 * a.R;
-        // Alloy rim face (spokes): medium-grey, flat, faces sideways. The
-        // low-profile supercar wheels' spokes reach past 0.6R, and their
-        // grey texels would otherwise read as tyre and stay dark — the
-        // fiamma's rims rendered dark until this rule. White, like the disc.
-        if (lum >= 60 && lum <= 170 && sat < 0.25 && Math.abs(nx) > 0.7) return 2;
-        if (lum < 90 && sat < 0.25 && !upperArch && (Math.abs(nx) > 0.6 || d > 0.85 * a.R)) return 3;
-        break;                          // arch/bumper texels -> paint rules
+        // Above the arch lip: fender on fendered cars, tyre/rim top on open
+        // wheels. The fender hides the top of the wheel, so anything above
+        // the lip on a fendered car is fender, not wheel: skip the wheel
+        // rules and let the paint rules colour it. (AUD6-LOW-05, now for
+        // every body colour, not just dark bodies: the old dark-only guard
+        // left the other six cars' arches torn.)
+        if (y > a.ay + 0.3 * a.R && !a.openWheel) break;
+        // Rim disc -> white. On an open wheel the rim sits deep inside the
+        // tyre, so only vertices near the recessed rim plane are rim; the
+        // outboard sidewall face at the same radius is tyre.
+        if (d < 0.6 * a.R) {
+          if (!a.openWheel || Math.abs(x) < a.rimX + 0.5 * (a.faceX - a.rimX)) return 2;
+          return 1;
+        }
+        return 1;   // sidewall ring / tread / tyre top -> tyre
       }
     }
   }
@@ -446,12 +520,12 @@ function classifyBodyVertex(r, g, b, x, y, z, nx, ny, nz, m) {
     return 0;
   }
   // 8. Everything else (trim, stripes, grey lower panels, plates) stays as baked.
-  return 1;
+  return 3;
 }
 
 /** Classify one vertex of a Kenney wheel mesh: light strip = rim, dark = tyre. */
 function classifyWheelVertex(r, g, b) {
-  return srgbLum(r, g, b) > 120 ? 2 : 3;
+  return srgbLum(r, g, b) > 120 ? 2 : 1;
 }
 
 /**
@@ -469,6 +543,19 @@ function classifyGlbParts(geometry, mat, kind) {
   const isMint = kind === 'mint';
   const m = measureMesh(geometry, td, isMint);
   m.isMint = isMint;
+  // Cycle 6 (AUD8-LOW-01/02): the rim-disc boundary is decided per fragment
+  // from the exact local position (see paintMaterial), so the classifier
+  // records the measured wheel axles on the material for the shader: axle
+  // centre (ay, az), tyre radius R, recessed rim plane rimX, outer face
+  // faceX, open-wheel flag, and the mesh half-width hx. Plain numbers only:
+  // Material.clone() deep-copies userData, so the painted per-car clone
+  // keeps them.
+  if (isMint && m.axles.length) {
+    mat.userData.wheelAxles = {
+      hx: m.hx,
+      axles: m.axles.map((a) => ({ ay: a.ay, az: a.az, R: a.R, rimX: a.rimX || 0, faceX: a.faceX || 0, openWheel: !!a.openWheel })),
+    };
+  }
   const parts = new Float32Array(pos.count);
   for (let i = 0; i < pos.count; i++) {
     const [r, g, b] = texelAt(td, uv.getX(i), uv.getY(i));
@@ -486,47 +573,140 @@ function classifyGlbParts(geometry, mat, kind) {
 /**
  * Re-tint one GLB material to a paint colour, in the shader — but only the
  * body panels (part 0). The per-vertex `aPart` attribute (see
- * classifyGlbParts) keeps the rest honest: lights and rims (part 2) go
- * white, glass (part 4) is lifted to blue-grey, trim/stripes/tyres (parts
- * 1/3) keep their baked texel. The material is cloned per car, so one car's
- * paint never leaks into another car sharing the template; the clone is
- * tagged `glb-paint` so disposeCarMesh() frees it (the template's own
- * material is never touched). Wheels get the same material: their parts are
- * only 2/3, so the paint uniform never touches them.
+ * classifyGlbParts) keeps the rest honest: tyres (part 1) go flat
+ * near-black, lights and rims (part 2) go white, glass (part 4) is lifted
+ * to blue-grey, trim/stripes (part 3) keep their baked texel. The material
+ * is cloned per car, so one car's paint never leaks into another car
+ * sharing the template; the clone is tagged `glb-paint` so disposeCarMesh()
+ * frees it (the template's own material is never touched). Wheels get the
+ * same material: their parts are only 2/1, so the paint uniform never
+ * touches them.
  */
 function paintMaterial(mat, color) {
   const m = mat.clone();
   m.userData.role = 'glb-paint';
+  // AUD8-INFO-01: the template material is flagged shared by markShared, and
+  // Material.clone() copies userData — but this clone is per car and
+  // scene-owned, so it must NOT inherit the shared flag (disposeScene skips
+  // shared materials, and race.js never calls disposeCarMesh).
+  m.userData.shared = false;
   const paint = new THREE.Color(color);   // sRGB hex -> linear working space, matching the decoded map texel
+  // Cycle 6 (AUD8-LOW-01/02): wheel-axle data for the fragment-level rim
+  // disc (measured by classifyGlbParts, stored on the template material).
+  // Zeroed on cars without axles (Kenney), where the override is inert.
+  const wax = mat.userData.wheelAxles || null;
+  const axleVecs = [], axleXVecs = [];
+  for (let i = 0; i < 4; i++) {
+    const a = wax && wax.axles[i];
+    axleVecs.push(new THREE.Vector4(a ? a.ay : 0, a ? a.az : 0, a ? a.R : 0, a && a.openWheel ? 1 : 0));
+    axleXVecs.push(new THREE.Vector4(a ? a.rimX : 0, a ? a.faceX : 0, 0, 0));
+  }
+  const wheelHx = wax ? wax.hx : 0;
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uPaint = { value: paint };
-    sh.vertexShader = 'attribute float aPart;\nvarying float vPart;\n' + sh.vertexShader
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vPart = aPart;');
+    sh.uniforms.uAxles = { value: axleVecs };
+    sh.uniforms.uAxleX = { value: axleXVecs };
+    sh.uniforms.uWheelHx = { value: wheelHx };
+    // AUD7-LOW-01/LOW-02 (cycle 5): vPart is a SMOOTH varying, and the part
+    // values are ordered so parts that touch in the mesh are adjacent in
+    // value (0 paint, 1 tyre, 2 white, 3 keep, 4 glass — see the file
+    // header). A triangle spanning two parts then blends only between those
+    // two, and the boundary splits cleanly at the midpoint. The previous
+    // order put white (2) between paint (0) and tyre (3), so every wheel
+    // edge grew a bright white stripe; a flat varying was tried instead and
+    // made things worse — each boundary triangle rendered as one part, so
+    // the rims got jagged black bites and the formula's disc went mostly
+    // black. White is matched on a narrow band (1.8-2.2) around its exact
+    // value 2.0, so a paint-to-trim boundary shows mostly a dark band (a
+    // panel gap), not a white outline.
+    // Cycle 6 (AUD8-LOW-01/02): the smooth varying still leaves the rim
+    // disc ragged — the wheel face is triangulated with 0.1-0.46R edges
+    // (probe-cycle6), so the white/tyre boundary follows triangle edges
+    // and single tyre vertices carve black bites into the disc. The disc
+    // is therefore decided per fragment below, from the exact local
+    // position (vLocalPos) against the measured axles: a true circle with
+    // a 1-2 px antialiased edge, independent of the triangulation. The
+    // vertex classification stays as the fallback and the harness metric.
+    sh.vertexShader = 'attribute float aPart;\nvarying float vPart;\nvarying vec3 vLocalPos;\n' + sh.vertexShader
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vPart = aPart;\n  vLocalPos = position;');
     // NOTE: uPaint/vPart are declared exactly once, after <common> — declaring
     // them twice (e.g. also as a prefix) fails shader compilation and the car
     // renders invisible (only its shadow shows).
     sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uPaint;\nvarying float vPart;')
+      .replace('#include <common>', '#include <common>\nuniform vec3 uPaint;\nvarying float vPart;\nuniform vec4 uAxles[4];\nuniform vec4 uAxleX[4];\nuniform float uWheelHx;\nvarying vec3 vLocalPos;')
       .replace('#include <map_fragment>', `#include <map_fragment>
       {
         vec3 tex = diffuseColor.rgb;
-        if (vPart < 0.5) {
-          // Body panels: paint colour scaled by the texel's luminance, with a
-          // floor so near-black texels still read as the paint.
-          float lum = dot(tex, vec3(0.299, 0.587, 0.114));
-          diffuseColor.rgb = uPaint * (0.45 + 0.55 * smoothstep(0.0, 0.55, lum));
-        } else if (vPart > 1.5 && vPart < 2.5) {
-          // Lights and rims: white in every paint colour.
-          diffuseColor.rgb = vec3(0.96);
-        } else if (vPart > 3.5) {
-          // Glass: lift the texel towards blue-grey so windows read as glass
-          // instead of solid black, in every paint colour.
-          diffuseColor.rgb = tex * 0.35 + vec3(0.30, 0.42, 0.52) * 0.65;
+        // Rim disc, per fragment (cycle 6): the nearest measured axle in the
+        // y/z plane; the wheel region is the tyre radius (extended to 1.03R
+        // so the tread's outer edge — the orange ring on the formula — is
+        // tyre, not paint; the fender arch wraps the tyre at ~1.05R+, so
+        // 1.03R stays clear of it), outboard of the body centre, and below
+        // the arch lip on fendered cars. The tread's true outer radius runs
+        // to ~1.08R, so the bottom of the tyre (dy < -0.5R, where no
+        // bodywork sits — the floor edge is above that and is occluded by
+        // the tyre where it overlaps) uses 1.08R, which removes the thin
+        // orange line along the tyre's bottom edge without touching the
+        // arch sides. Inside it the rim is a clean disc (d < 0.6R) with a
+        // 1-2 px antialiased edge from fwidth; on an open wheel the rim is
+        // recessed, so the outboard sidewall face stays tyre even inside
+        // the disc radius and the white ends halfway across the depth
+        // skirt to the rim plane. The |x| gate is 0.40hx (not 0.45hx): the
+        // tyre's inner sidewall sits at ~0.45hx, and at 0.45hx its paint-
+        // classified fragments showed as a thin orange band below the disc;
+        // the floor/nose inside 0.40hx are far from every axle (d > wheelR)
+        // or occluded by the tyre, so they stay paint.
+        bool wheelDone = false;
+        {
+          vec4 bestA = vec4(0.0); vec4 bestX = vec4(0.0);
+          float bestD = 1e9;
+          for (int i = 0; i < 4; i++) {
+            vec4 a = uAxles[i];
+            if (a.z <= 0.0) continue;
+            float d = distance(vLocalPos.yz, a.xy);
+            if (d < bestD) { bestD = d; bestA = a; bestX = uAxleX[i]; }
+          }
+          float dy = vLocalPos.y - bestA.x;
+          float wheelR = bestA.z * (dy < -0.5 * bestA.z ? 1.08 : 1.03);
+          if (bestA.z > 0.0 && abs(vLocalPos.x) > 0.40 * uWheelHx && bestD < wheelR
+              && (vLocalPos.y <= bestA.x + 0.3 * bestA.z || bestA.w > 0.5)) {
+            float r = bestD / bestA.z;
+            float aa = fwidth(r) + 0.003;
+            float rimW = 1.0 - smoothstep(0.6 - aa, 0.6 + aa, r);
+            if (bestA.w > 0.5) {
+              float mid = bestX.x + 0.5 * (bestX.y - bestX.x);
+              rimW *= 1.0 - smoothstep(mid, mid + 0.02 * uWheelHx, abs(vLocalPos.x));
+            }
+            diffuseColor.rgb = mix(vec3(0.06), vec3(0.96), rimW);
+            wheelDone = true;
+          }
         }
-        // Parts 1 (trim/stripes/plates) and 3 (tyres) keep the baked texel.
+        if (!wheelDone) {
+          if (vPart < 0.5) {
+            // Body panels: paint colour scaled by the texel's luminance, with a
+            // floor so near-black texels still read as the paint.
+            float lum = dot(tex, vec3(0.299, 0.587, 0.114));
+            diffuseColor.rgb = uPaint * (0.45 + 0.55 * smoothstep(0.0, 0.55, lum));
+          } else if (vPart < 1.5) {
+            // Tyres: flat near-black, NOT the baked texel — the Mint atlas
+            // maps tyre faces onto body-colour texels, so keeping the texel
+            // left orange torn patches on the tyres (AUD7-LOW-02, cycle 5).
+            diffuseColor.rgb = vec3(0.06);
+          } else if (vPart >= 1.8 && vPart < 2.2) {
+            // Lights and rims: white in every paint colour (forces part 2 white (lights, rims)).
+            // Narrow band around the exact value 2.0 (see the note above).
+            diffuseColor.rgb = vec3(0.96);
+          } else if (vPart > 3.5) {
+            // Glass: lift the texel towards blue-grey so windows read as glass
+            // instead of solid black, in every paint colour.
+            diffuseColor.rgb = tex * 0.35 + vec3(0.30, 0.42, 0.52) * 0.65;
+          }
+          // Part 3 (trim/stripes/plates) and the narrow bands either side of
+          // part 2 keep the baked texel.
+        }
       }`);
   };
-  m.customProgramCacheKey = () => 'glb-paint-v2';
+  m.customProgramCacheKey = () => 'glb-paint-v6';
   return m;
 }
 
@@ -568,7 +748,7 @@ export function buildGlbCarMesh(shape, color) {
 }
 
 // ---------------------------------------------------------------------------
-// Traffic vehicles (Polyfork + Kenney, CC0). Separate wheels + steer nodes,
+// Traffic vehicles (Polyfork, CC BY 4.0 + Kenney, CC0). Separate wheels + steer nodes,
 // so they drive like the roster Kenney cars: wheels spin and steer.
 // Files: assets/traffic/*.glb, shrunk with the same meshopt + quantize
 // pipeline as the Mint scenery (Polyfork 5 vehicles 1.16 MB -> 0.41 MB,
@@ -729,7 +909,7 @@ function buildTrafficTemplate(scene, cfg) {
     spin.add(m);
     root.add(pivot);
   }
-  return root;
+  return markShared(root);
 }
 
 /**

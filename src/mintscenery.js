@@ -1,6 +1,6 @@
-// Scenery GLBs (CC0): 12 Mint models (mintdotgg/free-3d-models), 5 Polyfork
-// models (lucas-martinic/polyfork-catalog, Polyfork licence — GLB only, no
-// attribution needed) and 5 3DAssets.dev models (CC0), all optimized with
+// Scenery GLBs (CC0): 12 Mint models (mintdotgg/free-3d-models), 7 Polyfork
+// models (lucas-martinic/polyfork-catalog, CC BY 4.0 — GLB only, credit in
+// CREDITS.md) and 5 3DAssets.dev models (CC0), all optimized with
 // gltf-transform (textures 2048 -> 512 JPEG, meshopt + quantization):
 // Mint 13.18 MB -> 1.91 MB, Polyfork 1.42 MB -> ~0.30 MB, 3DAssets 0.15 MB
 // -> ~0.13 MB, all in assets/scenery/.
@@ -45,6 +45,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { markShared, markSharedPart } from './scenekit.js';   // AUD8-INFO-01: flag template assets shared
 import { coastDist } from './world.js';
 import { SEA_LEVEL } from './worlddef.js';
 
@@ -169,6 +170,10 @@ export function preloadMintScenery() {
           if (cfg.doubleSide) mat.side = THREE.DoubleSide;
           return { geometry: geos[i], material: mat };
         });
+        // AUD8-INFO-01: the template parts are shared by reference with every
+        // InstancedMesh built from them, so disposeScene must never free
+        // their geometry, materials or textures on teardown.
+        for (const part of parts) markSharedPart(part.geometry, part.material);
         TEMPLATES.set(key, parts);
       } catch (e) {
         console.warn(`[mintscenery] ${cfg.file} failed to load, skipped:`, e);
@@ -186,6 +191,9 @@ export function preloadMintScenery() {
         }
       });
       ENTRY_BARRIER.group = gltf.scene;
+      // AUD8-INFO-01: the barrier template is cloned at every start/finish
+      // line, so its assets are shared and must survive disposeScene.
+      markShared(ENTRY_BARRIER.group);
     } catch (e) {
       console.warn(`[mintscenery] ${ENTRY_BARRIER.file} failed to load, skipped:`, e);
     }
@@ -197,7 +205,7 @@ export function preloadMintScenery() {
 /** True once a model's template is loaded and ready to instance. */
 export const mintReady = (key) => TEMPLATES.has(key);
 
-/** How many scenery model types are loaded (23 when preload finished). */
+/** How many scenery model types are loaded (24 when preload finished). */
 export const mintLoadedCount = () => TEMPLATES.size;
 
 /**

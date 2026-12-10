@@ -6,13 +6,13 @@ import { Race } from './race.js';
 import { Horizon } from './horizon.js';
 import { GarageStage } from './garage3d.js';
 import { disposeCarMesh } from './carmodels.js';
-import { preloadGlbCars, preloadTrafficCars } from './glbcars.js';
+import { preloadGlbCar, preloadGlbCars, preloadTrafficCars } from './glbcars.js';
 import { preloadMintScenery } from './mintscenery.js';
 import { preloadRoadTextures } from './roadtex.js';
 import { fitFov } from './scenekit.js';
 import { EVENT_PRIZE } from './worlddef.js';
 import { getTrack } from './tracks.js';
-import { getCar, getSeries, PLAYER_COLORS, effectiveStats } from './data.js';
+import { getCar, getSeries, SERIES, PLAYER_COLORS, effectiveStats } from './data.js';
 import { platform } from './platform/index.js';
 import { safeStorage } from './platform/web.js';
 import {
@@ -37,8 +37,10 @@ const ghostStore = safeStorage();
 const GHOST_MAX_CHARS = 30000;       // per recording
 const GHOST_TOTAL_BUDGET = 200000;   // chars across all ghosts
 const GHOST_MAX_COUNT = 24;          // best ghost per track+car, at most 24 kept
-// one-time copy of pre-rename saves to the new prefix (runs on the web platform,
-// before platform.init() picks the portal adapter; the adapter then copies them on)
+// AUD6-INFO-10: championships completed as a 0-100 percentage — the game's
+// progression milestone for reportGameCompletedPercentage (100 = every
+// championship won). The value only moves forward: a series cannot un-complete.
+const completionPct = (p) => Math.round((SERIES.filter((s) => (p.series[s.id] || {}).complete).length / SERIES.length) * 100);
 function migrateLegacySaves() {
   try {
     if (platform.storage.getItem(SAVE_KEY) === null && platform.storage.getItem(OLD_SAVE_KEY) !== null) {
@@ -57,9 +59,12 @@ function migrateLegacySaves() {
       // Only remove from the platform store when the ghost was actually moved:
       // on the web build the platform store IS local storage, so deleting here
       // would erase ghosts that are already local (they vanished on next boot).
+      // AUD6-MED-02: remove FIRST, then save locally — since the cycle-3
+      // LOW-03 fix, removeItem also drops the local copy, so saving first
+      // and removing after deletes the ghost just written.
       if (v !== null && ghostStore.getItem(k) === null) {
-        ghostStore.setItem(k, v);
         try { platform.storage.removeItem(k); } catch { /* ignore */ }
+        ghostStore.setItem(k, v);
       }
     }
   } catch (e) { /* storage unavailable or full */ }
@@ -70,11 +75,15 @@ function loadGhost(key) {
     const raw = ghostStore.getItem(GHOST_PREFIX + key);
     if (raw) return JSON.parse(raw);
     // One-time migration: a ghost saved to the cloud by an older build moves
-    // to local storage (and off the cloud, freeing its quota).
+    // to local storage (and off the cloud, freeing its quota). AUD6-MED-02:
+    // remove from the cloud FIRST, then save locally — since the cycle-3
+    // LOW-03 fix, removeItem also drops the local copy, so the old order
+    // (save, then remove) deleted the ghost just written and it was lost
+    // on the next boot.
     const cloud = platform.storage.getItem(GHOST_PREFIX + key);
     if (cloud) {
-      ghostStore.setItem(GHOST_PREFIX + key, cloud);
       try { platform.storage.removeItem(GHOST_PREFIX + key); } catch { /* ignore */ }
+      ghostStore.setItem(GHOST_PREFIX + key, cloud);
       return JSON.parse(cloud);
     }
     return null;
@@ -168,19 +177,29 @@ class App {
       this.audio.resume().then((ok) => { if (!ok) this._showAudioNotice(); });
     });
 
-    // Start loading the five GLB cars in the background: the idle menu, garage
-    // and races use them once ready and fall back to procedural cars until then.
-    preloadGlbCars().then(() => this._refreshIdleCars());
-    // Same for the traffic vehicles: Free Roam only picks a traffic shape once
-    // its template is loaded, so a slow preload degrades to the old mix.
-    preloadTrafficCars();
+    // AUD4-MED-03: the first load was ~16-17 MB (all 12 car GLBs + traffic +
+    // scenery) against a 20 MB mobile-homepage ceiling. Only the selected car
+    // is needed for the menu demo, so load just that at boot; the other cars
+    // and traffic load lazily on first gameplay, and the scenery loads when
+    // the demo or a race asks for it (see _mintReadySoon). Everything still
+    // falls back to procedural cars until its GLB lands.
+    // AUD6-MED-01: preload by SHAPE, not car id — the GLB maps are keyed by
+    // shape and two cars (Hornet SS 'pony', Fiamma V12 'v12') have a shape
+    // that differs from their id, so preloading by id downloaded their GLBs
+    // into templates nothing ever looked up.
+    preloadGlbCar(getCar(this.profile.selected).shape).then(() => this._refreshIdleCars());
     // Same for the road surface textures (Poly Haven asphalt, CC0, 512 px):
     // tracks and world roads draw them when loaded, flat colour until then.
     preloadRoadTextures();
-    // Same for the Mint scenery props: races and Free Roam add them once ready.
-    // A race or world built before the templates land would have no Mint props
-    // at all, so startRace/startHorizon wait for this (capped, never blocking play).
-    this._mintReady = preloadMintScenery();
+    // Scenery and the deferred car/traffic preloads start lazily (see
+    // _ensureScenery / _ensureDeferredPreloads). A race or world built
+    // before the Mint templates land would have no Mint props at all, so
+    // startRace/startHorizon wait for them (capped, never blocking play).
+    this._mintReady = null;
+    this._deferredPreloads = null;
+    // If the player idles on the menu, warm the rest in the background so a
+    // later race starts instantly; the first-load measurement is long done.
+    this._deferredTimer = setTimeout(() => this._ensureDeferredPreloads(), 30000);
     this._buildIdleScene();
     this.ui.mainMenu();
     // VEL-003: if storage is memory-only, say so up front, not just on save.
@@ -245,9 +264,11 @@ class App {
     // latest one adds its car (otherwise two calls in a row would stack two cars)
     const token = this.idle.token = (this.idle.token || 0) + 1;
     import('./car.js').then(async ({ buildCarMesh }) => {
-      // Wait for the GLB cars so the menu shows the real model, not the
-      // procedural stand-in, when the player's car is one of the five.
-      await preloadGlbCars();
+      // Wait for the GLB car so the menu shows the real model, not the
+      // procedural stand-in, when the player's car is one of the twelve.
+      // AUD4-MED-03: only the selected car — the idle showroom shows one car.
+      // AUD6-MED-01: preload by shape, not car id (see the boot preload).
+      await preloadGlbCar(getCar(this.profile.selected).shape);
       if (token !== this.idle.token) return;
       const car = getCar(this.profile.selected);
       const m = buildCarMesh(car.shape, PLAYER_COLORS[paintOf(this.profile)]);
@@ -325,7 +346,9 @@ class App {
   }
 
   frame() {
-    const dt = Math.min(this.clock.getDelta(), 0.1);
+    // AUD4-HIGH-01: a zero-delta frame (virtual-time / fast-forward) would make
+    // car physics divide 0/0 and poison the game with NaN; never pass dt = 0 on.
+    const dt = Math.min(Math.max(this.clock.getDelta(), 1e-4), 0.1);
     if (this.race || this.horizon) {
       this._touchGuard();
       let pauseKey = this.input.justPressed('Escape') || this.input.touch.pause;
@@ -480,11 +503,15 @@ class App {
     const hz = this.horizon;
     if (this.garage3d) this.garage3d.dispose();
     document.body.classList.add('in-garage');   // hides the driving HUD
+    // AUD6-LOW-03: the delayed stage build must not fire after the player has
+    // moved on (e.g. closed the garage and opened another world panel within
+    // 60 ms): only the latest openGarage call builds, mirroring raceSetup.
+    const gen = (this._garageGen = (this._garageGen || 0) + 1);
     // Skeleton while the 3D room builds, so the tap never lands on a blank screen.
     this._worldPanel((close) => {
       this.ui.skeletonScreen('Garage');
       setTimeout(() => {
-        if (!this.ui.worldPanelClose) return;   // the panel was closed already
+        if (this._garageGen !== gen || !this.ui.worldPanelClose) return;   // stale call, or the panel was closed already
         this.garage3d = new GarageStage(this.renderer, marker.type);
         this.ui.garage({ inWorld: true, mode: marker.type, name: marker.name, stage: this.garage3d, onClose: close });
       }, 60);
@@ -530,27 +557,62 @@ class App {
       { mode: 'career', seriesId, trackName: track.name, laps: ev.laps, trackId: track.id, carId: car.id, marker });
   }
 
+  /** Start the Mint scenery preload once; the demo and races wait for it (capped). */
+  _ensureScenery() {
+    if (!this._mintReady) this._mintReady = preloadMintScenery();
+    return this._mintReady;
+  }
+
   /** Wait for the Mint scenery templates; capped so a slow load never holds up play. */
   _mintReadySoon() {
+    this._ensureScenery();
     return Promise.race([this._mintReady, new Promise((r) => setTimeout(r, 5000))]).catch(() => {});
+  }
+
+  /** Start the deferred car + traffic preloads once (scenery has its own trigger above). */
+  _ensureDeferredPreloads() {
+    if (this._deferredPreloads) return this._deferredPreloads;
+    if (this._deferredTimer) { clearTimeout(this._deferredTimer); this._deferredTimer = null; }
+    this._deferredPreloads = Promise.all([
+      preloadGlbCars().then(() => this._refreshIdleCars()),
+      preloadTrafficCars(),
+    ]).catch(() => {});
+    return this._deferredPreloads;
+  }
+
+  /** Wait for the deferred car/traffic preloads; capped so a slow load never holds up play. */
+  _deferredSoon() {
+    this._ensureDeferredPreloads();
+    return Promise.race([this._deferredPreloads, new Promise((r) => setTimeout(r, 5000))]).catch(() => {});
   }
 
   // ------------------------------------------------------------ Free Roam
   async startHorizon() {
-    this._stopDemo();
-    await this._mintReadySoon();
-    this.disposeRace();
-    this.disposeHorizon();
-    this.ui.hide();
-    this.audio.init();
-    this.horizon = new Horizon({
-      renderer: this.renderer, input: this.input, audio: this.audio, profile: this.profile, quality: this.profile.settings.quality,
-      onEvent: (marker) => this.onWorldMarker(marker),
-      onSave: () => this.save(),
-      onLevel: () => this._refreshIdleCars(),
-    });
-    this.paused = false;
-    platform.gameplayStart();
+    // AUD5-LOW-05: starting is async (preloads first); a second call while a
+    // build is in flight would build the world twice and dispose the first
+    // mid-flight. Drop re-entrant starts; the player can retry once it lands.
+    if (this._startingHorizon) return;
+    this._startingHorizon = true;
+    try {
+      this._stopDemo();
+      // AUD4-MED-03: first gameplay — load everything the world needs (other
+      // cars, traffic, scenery) before building it; both waits are capped.
+      await Promise.all([this._mintReadySoon(), this._deferredSoon()]);
+      this.disposeRace();
+      this.disposeHorizon();
+      this.ui.hide();
+      this.audio.init();
+      this.horizon = new Horizon({
+        renderer: this.renderer, input: this.input, audio: this.audio, profile: this.profile, quality: this.profile.settings.quality,
+        onEvent: (marker) => this.onWorldMarker(marker),
+        onSave: () => this.save(),
+        onLevel: () => this._refreshIdleCars(),
+      });
+      this.paused = false;
+      platform.gameplayStart();
+    } finally {
+      this._startingHorizon = false;
+    }
   }
 
   /** Drive-up event inside Free Roam: run the circuit as a race, then return to the world. */
@@ -629,20 +691,35 @@ class App {
   }
 
   async startRace(config, ctx) {
-    this._stopDemo();
-    await this._mintReadySoon();
-    this.disposeRace();
-    this.lastRaceConfig = { config, ctx };
-    this.raceCtx = ctx;
-    this.ui.hide();
-    this.audio.init();
-    this.race = new Race({ renderer: this.renderer, config, input: this.input, audio: this.audio, onFinish: (results) => this.onRaceFinished(results) });
-    this.paused = false;
-    platform.gameplayStart();
+    // AUD5-LOW-05: same guard as startHorizon — starting is async, so a
+    // second call while a build is in flight would build the race twice and
+    // dispose the first mid-flight. Drop re-entrant starts.
+    if (this._startingRace) return;
+    this._startingRace = true;
+    try {
+      this._stopDemo();
+      // AUD4-MED-03: first gameplay — load everything the race needs (other
+      // cars, traffic, scenery) before building it; both waits are capped.
+      await Promise.all([this._mintReadySoon(), this._deferredSoon()]);
+      this.disposeRace();
+      this.lastRaceConfig = { config, ctx };
+      this.raceCtx = ctx;
+      this.ui.hide();
+      this.audio.init();
+      this.race = new Race({ renderer: this.renderer, config, input: this.input, audio: this.audio, onFinish: (results) => this.onRaceFinished(results) });
+      this.paused = false;
+      platform.gameplayStart();
+    } finally {
+      this._startingRace = false;
+    }
   }
 
   onRaceFinished(results) {
     platform.gameplayStop();
+    // GAME-001: freeze the race and silence it the moment results are final.
+    // update() also returns early once finished, so the simulation cannot
+    // keep running behind the results screen; setPaused stops the engines.
+    if (this.race) this.race.setPaused(true);
     const ctx = { ...this.raceCtx };
     const me = results.find(r => r.isPlayer && r.playerIndex === 0);
     if (me && me.bestLap && ctx.carId) {
@@ -668,6 +745,8 @@ class App {
     if (ctx.mode === 'career') {
       ctx.career = applyCareerResult(this.profile, ctx.seriesId, results);
       if (!ctx.career.cloudOk) this._reportSaveFailure(true); // VEL-AUD-001: points/prize kept locally, cloud sync failed
+      // AUD6-INFO-10: a finished championship is a progression milestone.
+      if (ctx.career.seriesComplete) platform.reportGameCompletedPercentage(completionPct(this.profile));
       this._refreshIdleCars();
     }
     if (ctx.mode === 'horizon' && me && this.horizon) {
@@ -803,6 +882,29 @@ const loadingSub = document.querySelector('#loading .sub');
 if (loadingSub) loadingSub.textContent = 'Starting engine…';
 await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
 
+// AUD4-HIGH-01: an uncaught runtime error (e.g. in the frame loop) would otherwise
+// freeze the game silently with no recovery. Show the same fallback
+// the boot catch shows, once only. (No console.error here: the browser
+// already logs the uncaught error/rejection, and the boot catch logs its
+// own error — a second entry would only duplicate it.)
+let _fatalShown = false;
+function showFatalError(message) {
+  if (_fatalShown) return;
+  _fatalShown = true;
+  // VEL-AUD-002: close the loading lifecycle exactly once, guarded in platform.loadingStop.
+  try { platform.loadingStop(); } catch { /* loadingStop must never break the fallback */ }
+  document.getElementById('loading')?.remove();
+  const about = document.getElementById('about');
+  if (about) {
+    about.querySelectorAll('.about-backbar, .about-back, .about-done').forEach((b) => b.remove());
+    about.querySelector('.about-panel')?.insertAdjacentHTML('afterbegin', `<p class="notice">${message}</p>`);
+    about.classList.remove('hidden');
+  }
+}
+const FATAL_MESSAGE = 'Velocity Isle hit a problem and had to stop. Please reload the page; if it keeps happening, try a current version of Chrome, Edge, Firefox or Safari, with hardware acceleration turned on.';
+window.addEventListener('error', () => showFatalError(FATAL_MESSAGE));
+window.addEventListener('unhandledrejection', () => showFatalError(FATAL_MESSAGE));
+
 try {
   // Platform first: the save system (career.js) reads through platform.storage,
   // so init must finish before the App loads the profile. Never throws: on the
@@ -818,24 +920,65 @@ try {
     const fs = document.getElementById('about-fullscreen-note');
     if (fs) fs.textContent = 'Play with the phone sideways; use the site’s full-screen button to play full screen.';
     const save = document.getElementById('about-save-answer');
-    if (save) save.textContent = 'On CrazyGames your career is saved to your CrazyGames account, so it follows you between devices. Time-trial ghosts stay on this device only. Nothing else is uploaded.';
+    if (save) save.textContent = 'On CrazyGames your career is saved through the platform Data module, so it follows you between devices when you are logged in (guests keep progress on this device). Time-trial ghosts stay on this device only. Nothing else is uploaded.';
   }
   // VEL-001: loadingStart already fired inside platform.init() the moment the
   // SDK was usable; this call is a deduped no-op on CrazyGames and keeps the
   // web path (no SDK) unchanged.
   platform.loadingStart();
   window.app = new App();
+  // AUD6-INFO-10: report the player's current championship progress when the
+  // game loads (docs: report the correct percentage on game start, so a
+  // returning player who already finished series is not shown as 0%).
+  // No-op on plain web; guarded in the adapter on CrazyGames.
+  platform.reportGameCompletedPercentage(completionPct(window.app.profile));
+
+  // AUD4-MED-02 / AUD5-INFO-02 (R30): show the signed-in CrazyGames username
+  // AND avatar on the main menu. username() + avatar() are fetched together
+  // and may resolve after the first menu render; when they do, re-render the
+  // menu only if it is still the screen showing. Either may be null (guest,
+  // or an account without a picture) - the menu then shows username-only or
+  // nothing, never an error and never a broken image (the <img> drops
+  // itself on error). On plain web the adapter returns null for both, so
+  // nothing appears. refreshPortalUser is also called on each menu visit, so
+  // a sign-in that happens after boot shows up the next time the menu opens.
+  const showPortalUser = (name, avatarUrl) => {
+    if (!name && !avatarUrl) return;
+    if (window.app.portalUsername === name && window.app.portalAvatar === avatarUrl) return;
+    window.app.portalUsername = name || null;
+    window.app.portalAvatar = avatarUrl || null;
+    // AUD6-LOW-06: update only the user line in place — never re-render the
+    // whole menu, or a late-resolving avatar would yank the player out of
+    // Settings, About, TOS/Privacy or race setup and drop their position.
+    window.app.ui.updatePortalUserLine();
+  };
+  window.app.refreshPortalUser = () => Promise.all([platform.username(), platform.avatar()]).then(([name, avatarUrl]) => { window.app.portalUserFetched = true; showPortalUser(name, avatarUrl); }).catch(() => { window.app.portalUserFetched = true; });
+  window.app.refreshPortalUser();
+  // AUD6-LOW-06 / INFO-03: a mid-session sign-in re-fetches once. The
+  // per-visit re-check in mainMenu() only fires while no fetch has run yet
+  // this session, so a logged-in player without a picture is not re-fetched
+  // on every menu visit.
+  platform.onLogin?.(() => { window.app.portalUserFetched = false; window.app.refreshPortalUser(); });
+
+  // AUD4-LOW-08: minimal debug hook so the project e2e suite (tools/e2e/)
+  // can drive the game. Only behind ?debug, so a normal player never sees it.
+  // Read-only state plus two guarded controls; nothing here touches saves,
+  // money or the platform.
+  if (new URLSearchParams(location.search).has('debug')) {
+    window.__game = {
+      get state() { const a = window.app; if (!a) return null; return (a.race || a.horizon) ? (a.paused ? 'paused' : 'playing') : 'menu'; },
+      get screen() { return document.querySelector('.screen')?.className ?? ''; },
+      get platform() { return platform.name; },
+      get paused() { return !!window.app?.paused; },
+      get adActive() { return !!window.app?._adPaused; },
+      pause() { const a = window.app, live = a?.race || a?.horizon; if (live && !a.paused) { a.paused = true; live.setPaused(true); } },
+      resume() { const a = window.app, live = a?.race || a?.horizon; if (live && a.paused) { a.paused = false; live.setPaused(false); } },
+    };
+  }
 } catch (err) {
   // No WebGL (or another start-up failure): close the loading lifecycle
   // (VEL-AUD-002: exactly once, guarded in platform.loadingStop), clear the
   // loading screen and show the About page instead.
   console.error(err);
-  try { platform.loadingStop(); } catch { /* loadingStop must never break the fallback */ }
-  document.getElementById('loading')?.remove();
-  const about = document.getElementById('about');
-  if (about) {
-    about.querySelectorAll('.about-backbar, .about-back, .about-done').forEach((b) => b.remove());
-    about.querySelector('.about-panel')?.insertAdjacentHTML('afterbegin', '<p class="notice">Velocity Isle could not start: this browser or device does not seem to support WebGL. Try a current version of Chrome, Edge, Firefox or Safari, with hardware acceleration turned on.</p>');
-    about.classList.remove('hidden');
-  }
+  showFatalError('Velocity Isle could not start: this browser or device does not seem to support WebGL. Try a current version of Chrome, Edge, Firefox or Safari, with hardware acceleration turned on.');
 }

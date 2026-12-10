@@ -311,6 +311,9 @@ export class Track {
         const d = dx * dx + dz * dz;
         if (d < bestD) { bestD = d; best = i; }
       }
+      // AUD4-HIGH-01: with a NaN position every distance is NaN and best stays
+      // -1; never return -1 (lateral() would throw on samples[-1]).
+      if (best === -1) return 0;
       return best;
     }
     for (let k = -window; k <= window; k++) {
@@ -321,12 +324,15 @@ export class Track {
       const d = dx * dx + dz * dz;
       if (d < bestD) { bestD = d; best = i; }
     }
+    // AUD4-HIGH-01: see above; fall back to the clamped hint, or 0.
+    if (best === -1) return hint !== null && hint !== undefined ? Math.max(0, Math.min(N - 1, hint | 0)) : 0;
     return best;
   }
 
   /** Signed lateral offset from centreline (positive = left). */
   lateral(pos, idx) {
-    const s = this.samples[idx];
+    // AUD4-HIGH-01: tolerate an out-of-range index instead of throwing.
+    const s = this.samples[Math.max(0, Math.min(this.samples.length - 1, idx | 0))];
     return (pos.x - s.p.x) * s.n.x + (pos.z - s.p.z) * s.n.z;
   }
 
@@ -337,7 +343,8 @@ export class Track {
    * the local curvature; without this the height/progress jump at each sample.
    */
   _param(pos, idx) {
-    const s = this.samples[idx];
+    // AUD4-HIGH-01: tolerate an out-of-range index instead of throwing.
+    const s = this.samples[Math.max(0, Math.min(this.samples.length - 1, idx | 0))];
     const dx = pos.x - s.p.x, dz = pos.z - s.p.z;
     let f = (dx * s.t.x + dz * s.t.z) / SPACING;
     const lat = dx * s.n.x + dz * s.n.z;
@@ -645,7 +652,7 @@ export function makeBannerTexture(name, theme) {
   const ctx = c.getContext('2d');
   ctx.fillStyle = theme.night ? '#12142a' : '#1a1c22';
   ctx.fillRect(0, 0, 1024, 96);
-  ctx.fillStyle = '#ff5a1f'; ctx.fillRect(0, 0, 1024, 10); ctx.fillRect(0, 86, 1024, 10);
+  ctx.fillStyle = '#ff6b1a'; ctx.fillRect(0, 0, 1024, 10); ctx.fillRect(0, 86, 1024, 10);
   ctx.fillStyle = '#fff';
   ctx.font = 'italic 900 52px Arial';
   ctx.textAlign = 'center'; ctx.textBaseline = 'middle';

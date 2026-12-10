@@ -1,4 +1,4 @@
-import { fmtTime } from './race.js';
+import { fmtTime, escapeHtml } from './race.js';
 
 const ORD = (n) => n + (['th', 'st', 'nd', 'rd'][((n % 100) - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
 
@@ -17,7 +17,7 @@ export class HUD {
       if (i >= nPlayers) continue;
       el.innerHTML = `
         <div class="top-left">
-          <div class="name">${config.players[i].name}</div>
+          <div class="name">${escapeHtml(config.players[i].name)}</div>
           <div class="pos"><b>-</b>${cars.length > 1 ? `<span class="of">/ ${cars.length}</span>` : ''}</div>
           <div class="lap">${track.open ? 'STAGE <b></b><span></span>' : `LAP <b>0</b><span>/${config.laps}</span>`}</div>
           <div class="time"><span>${track.open ? 'TIME' : 'LAP'}</span> <b>0:00.000</b></div>
@@ -127,7 +127,7 @@ export class HUD {
         const list = race.ranking || race.cars;
         const top = list.slice(0, 5);
         if (!top.includes(car)) top.push(car);
-        p.standings.innerHTML = top.map(c => `<div class="${c === car ? 'me' : ''}"><span>${c.rank}</span><span>${c.name}</span>${c.finished ? '<span> · done</span>' : ''}</div>`).join('');
+        p.standings.innerHTML = top.map(c => `<div class="${c === car ? 'me' : ''}"><span>${c.rank}</span><span>${escapeHtml(c.name)}</span>${c.finished ? '<span> · done</span>' : ''}</div>`).join('');
       }
     });
   }

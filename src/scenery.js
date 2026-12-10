@@ -151,10 +151,10 @@ export function buildScenery(track, quality = 'high') {
   return g;
 }
 
-const NEON = [0xff2d95, 0x00e5ff, 0xb46bff, 0xff8a00, 0x39ff88];
+const NEON = [0xff2d95, 0x00e5ff, 0x00e5c7, 0xff8a00, 0x39ff88];
 
 /**
- * Night towers: dark blue-violet blocks with bright windows in three palettes, neon strips
+ * Night towers: dark blue blocks with bright windows in three palettes, neon strips
  * round the roof line and up a corner, and neon signs. The strips and signs skip tone
  * mapping so they stay vivid, and are merged into one mesh per colour. The towers are
  * merged into one mesh per window palette: each tower's colour is in its vertices and its
@@ -296,7 +296,7 @@ function buildGrandstand(th, rand) {
   const g = new THREE.Group();
   const base = new THREE.Mesh(new THREE.BoxGeometry(60, 1, 14), new THREE.MeshStandardMaterial({ color: 0x777c88 }));
   base.position.y = 0.5; g.add(base);
-  const seatColors = [0xff5a1f, 0x2f7bff, 0xffd23f, 0x3ddc84];
+  const seatColors = [0xff6b1a, 0x2f7bff, 0xffd23f, 0x3ddc84];
   for (let r = 0; r < 6; r++) {
     const row = new THREE.Mesh(new THREE.BoxGeometry(60, 1.2, 2.2), new THREE.MeshStandardMaterial({ color: seatColors[r % seatColors.length] }));
     row.position.set(0, 1.6 + r * 1.1, -2 + r * 2.1);
@@ -304,10 +304,16 @@ function buildGrandstand(th, rand) {
     // crowd dots
     const crowd = new THREE.InstancedMesh(new THREE.SphereGeometry(0.35, 5, 5), new THREE.MeshStandardMaterial({ color: 0xffffff }), 40);
     const m = new THREE.Matrix4(); const c = new THREE.Color();
+    // crowd dots — AUD5-LOW-08: hues are palette-only (orange, yellow,
+    // green, teal, blue, plus white). A full random hue put off-palette dots
+    // in the grandstand.
+    const CROWD_HUES = [0.07, 0.13, 0.37, 0.48, 0.60];
     for (let i = 0; i < 40; i++) {
       m.makeTranslation(-29 + i * 1.5 + rand() * 0.5, 2.6 + r * 1.1, -2 + r * 2.1);
       crowd.setMatrixAt(i, m);
-      c.setHSL(rand(), 0.7, 0.55); crowd.setColorAt(i, c);
+      if (rand() < 0.12) c.setHSL(0, 0, 0.92);
+      else c.setHSL(CROWD_HUES[Math.floor(rand() * CROWD_HUES.length)], 0.7, 0.55);
+      crowd.setColorAt(i, c);
     }
     g.add(crowd);
   }
@@ -346,7 +352,7 @@ function makeBoardTexture(rand) {
   c.width = 512; c.height = 112;
   const ctx = c.getContext('2d');
   const names = ['VELOCITY ISLE', 'OCTANE OIL', 'NITRO TYRES', 'VELOCITA', 'GRIP&GO', 'PIT STOP CAFE'];
-  const colors = ['#ff5a1f', '#2f7bff', '#3ddc84', '#ffd23f', '#b04cff', '#ffffff'];
+  const colors = ['#ff6b1a', '#2f7bff', '#3ddc84', '#ffd23f', '#00e5c7', '#ffffff'];
   const i = Math.floor(rand() * names.length);
   ctx.fillStyle = '#14161c'; ctx.fillRect(0, 0, 512, 112);
   ctx.fillStyle = colors[i]; ctx.fillRect(0, 0, 512, 12); ctx.fillRect(0, 100, 512, 12);

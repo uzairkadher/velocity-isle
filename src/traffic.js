@@ -11,9 +11,9 @@ import { specOf, contact, resolve, applyToCar, carBody } from './crash.js';
 const multiLane = (road) => road.kind === 'highway' || road.kind === 'road';
 
 const SHAPES = ['pony', 'raiden', 'kaze', 'classic', 'muscle', 'raiden', 'pony', 'kaze', 'mamba', 'super'];
-/** Real GLB traffic vehicles (Polyfork + Kenney, CC0): town cars, a cab, a police cruiser, a bus, a truck, an SUV and a van. Bus/truck are rarer (one entry each). */
+/** Real GLB traffic vehicles (Polyfork, CC BY 4.0 + Kenney, CC0): town cars, a cab, a police cruiser, a bus, a truck, an SUV and a van. Bus/truck are rarer (one entry each). */
 const TRAFFIC_SHAPES = ['townCar', 'yellowCab', 'police', 'townCar', 'yellowCab', 'deliveryTruck', 'suvLuxury', 'van', 'townCar', 'cityBus'];
-const COLORS = [0xd9d9df, 0x2b2e36, 0x8c939e, 0xb52a2a, 0x1f4e9c, 0xe6e6e6, 0x3f3f46, 0x6c8f3a, 0xc27a1a, 0x7a2d6d];
+const COLORS = [0xd9d9df, 0x2b2e36, 0x8c939e, 0xb52a2a, 0x1f4e9c, 0xe6e6e6, 0x3f3f46, 0x6c8f3a, 0xc27a1a, 0x00e5c7];
 const KIND_SPEED = { highway: 29, road: 22, lane: 17, dirt: 12, street: 13 };
 const SPAWN_MIN = 200, SPAWN_MAX = 520, DESPAWN = 640;
 
@@ -296,7 +296,10 @@ export class Traffic {
     car.pos.x += k.vx * dt; car.pos.z += k.vz * dt;
     car.heading -= k.w * dt;
     k.idx = W.nearestIndex(car.pos, k.idx);
-    car.pos.y = W.heightAtPos(car.pos, k.idx) + 0.02;
+    // AUD4-LOW-03: the road mesh is raised by road.yOff (world.js), so a
+    // knocked car must sit on the raised road, not the terrain height.
+    const kRoad = W.roadOf(k.idx);
+    car.pos.y = W.heightAtPos(car.pos, k.idx) + (kRoad ? kRoad.yOff : 0) + 0.02;
     car.mesh.position.copy(car.pos);
     car.mesh.rotation.set(0, car.heading, 0, 'YXZ');
     car.spin += (vf / 0.36) * dt;

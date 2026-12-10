@@ -3,7 +3,7 @@ import { CARS, SERIES, UPGRADES, PLAYER_COLORS, PAINT_NAMES, PAINT_COST, getCar,
 import { listControls, getControl, connectedPads, gamepadDiagnostics, TOUCH_DEFAULTS, requestTiltPermission } from './input.js';
 import { seriesState, seriesLock, standings, canBuyUpgrade, paintOf, setPaint } from './career.js';
 import { levelForXp } from './worlddef.js';
-import { fmtTime } from './race.js';
+import { fmtTime, escapeHtml } from './race.js';
 import { WorldMap } from './worldmap.js';
 
 const hex = (c) => '#' + c.toString(16).padStart(6, '0');
@@ -56,6 +56,23 @@ export class UI {
     if (!about) return;
     about.classList.add('hidden');
     const panel = about.querySelector('.about-panel');
+    // PROMO-001: on CrazyGames, remove every path to the external playable
+    // build. The GitHub link in the About text goes, with its lead-in and the
+    // separator left dangling behind it. Terms of Service and Privacy Policy
+    // links stay: they open the in-game legal pages.
+    if (this.app.isCrazyGames) {
+      const links = about.querySelector('.about-links');
+      if (links) {
+        const gh = links.querySelector('a[href*="github.com"]');
+        if (gh) {
+          const kids = [...links.childNodes];
+          const gi = kids.indexOf(gh);
+          gh.remove();
+          if (kids[gi - 1]?.nodeType === 3) kids[gi - 1].remove(); // "Velocity Isle is open source: "
+          if (kids[gi + 1]?.nodeType === 3 && /^\s*·\s*$/.test(kids[gi + 1].textContent)) kids[gi + 1].remove();
+        }
+      }
+    }
     // One way back, at the top: the bottom "Back to the menu" button did the
     // same thing and only pushed the panel taller on phones. The bar is sticky,
     // so Back stays reachable while the (long) article scrolls.
@@ -166,6 +183,9 @@ export class UI {
   legal(kind, fromAbout = false) {
     const tos = kind === 'tos';
     const back = () => { this.app.audio.click(); if (fromAbout) this.openAbout(); else this.mainMenu(); };
+    // PROMO-001: on CrazyGames, no contact line may point at the external
+    // playable build (the GitHub repo README links to it).
+    const contactLine = this.app.isCrazyGames ? 'contact us through the CrazyGames game page.' : 'see the project page at github.com/uzairkadher/velocity-isle.';
     this.rerender = null;
     this.show(`
       <div class="panel narrow legal">
@@ -176,9 +196,9 @@ export class UI {
         <h3>Free to play</h3>
         <p>The full game is free. Virtual credits (cr) have no real-world value: they cannot be bought, sold, exchanged or cashed out. There are no real-money purchases in the game. On CrazyGames, short platform advertisements may play between races. Those ads are served by the platform, not by the game.</p>
         <h3>Your progress</h3>
-        <p>Progress is saved in your browser, or, on CrazyGames, in your CrazyGames account through the platform Data module. Time-trial ghost recordings stay on your device only.</p>
+        <p>Progress is saved in your browser, or, on CrazyGames, through the platform Data module (in your CrazyGames account when you are logged in, otherwise on your device). Time-trial ghost recordings stay on your device only.</p>
         <h3>Ownership and licences</h3>
-        <p>The game code is based on Turbo Tour by Sahil Koditkar, released under the MIT licence, and is used here with that licence notice kept. The changes that make Velocity Isle are by Punjabi Studio (CPM Punjabi). The 3D models are third-party assets under their own licences: Kenney (CC0), Mint (CC0), Polyfork (CC BY 4.0 or Polyfork licence), Poly Haven (CC0) and 3DAssets.dev (CC0). The Lexend and Instrument Sans fonts are under the SIL Open Font License. Full credits are in CREDITS.md and the licence evidence shipped with the game.</p>
+        <p>The game code is based on Turbo Tour by Sahil Koditkar, released under the MIT licence, and is used here with that licence notice kept. The changes that make Velocity Isle are by Punjabi Studio (CPM Punjabi). The 3D models are third-party assets under their own licences: Kenney (CC0), Mint (CC0), Polyfork (CC BY 4.0), Poly Haven (CC0) and 3DAssets.dev (CC0). The Lexend and Instrument Sans fonts are under the SIL Open Font License. Full credits are in CREDITS.md and the licence evidence shipped with the game.</p>
         <h3>Acceptable use</h3>
         <p>Play fairly. Do not try to break, copy or resell the game, and do not use it to harm others.</p>
         <h3>No warranty</h3>
@@ -186,21 +206,21 @@ export class UI {
         <h3>Platform terms</h3>
         <p>When you play on CrazyGames, the CrazyGames terms of service and privacy policy also apply.</p>
         <h3>Contact</h3>
-        <p>Questions about the game: see the project page at github.com/uzairkadher/velocity-isle.</p>` : `
+        <p>Questions about the game: ${contactLine}</p>` : `
         <h3>What the game collects</h3>
-        <p>Nothing. Velocity Isle collects no personal information, has no analytics, no tracking and no account system of its own. There is no chat and no user content.</p>
+        <p>Nothing personal. Velocity Isle collects no personal information, has no analytics, no tracking and no account system of its own. There is no chat and no user content.</p>
         <h3>Where progress is stored</h3>
-        <p>Your career, cars, settings and best laps are stored on your device in your browser local storage, or, when you play on CrazyGames, in the CrazyGames Data module tied to your CrazyGames account. Time-trial ghost recordings are stored on your device only and are never sent to the cloud.</p>
+        <p>Your career, cars, settings and best laps are stored on your device in your browser local storage. When you play on CrazyGames and are logged in, they are also stored in the CrazyGames Data module tied to your CrazyGames account, so your progress can sync across your devices, which means your gameplay progress is sent to CrazyGames and stored there. Guests on CrazyGames keep progress on the device only. Time-trial ghost recordings are stored on your device only and are never sent to the cloud.</p>
         <h3>Third-party services</h3>
-        <p>The game loads the Lexend and Instrument Sans fonts from Google Fonts, which means your browser contacts Google servers to fetch them. On CrazyGames, the CrazyGames SDK loads from the platform, and the platform may collect data under its own privacy policy. The game itself sends no data to any server.</p>
+        <p>The game loads the Lexend and Instrument Sans fonts from Google Fonts, which means your browser contacts Google servers to fetch them. On CrazyGames, the CrazyGames SDK loads from the platform, and the platform may collect data under its own privacy policy. Apart from the progress sync described above, the game sends no personal information to any server.</p>
         <h3>What is shared</h3>
-        <p>The game sells no data and shares no data with anyone, because it collects none.</p>
+        <p>The game sells no data. When you are logged in on CrazyGames, the only thing it shares is your gameplay progress with CrazyGames, as described above, so your progress can sync. Guests share nothing. No personal information is shared with anyone.</p>
         <h3>Children</h3>
-        <p>The game is a racing game with no chat, no user content and no data collection.</p>
+        <p>The game is a racing game with no chat, no user content and no personal data collection.</p>
         <h3>Changes</h3>
-        <p>If the game ever starts collecting data, this policy will be updated here first.</p>
+        <p>If the game ever starts collecting personal data, this policy will be updated here first.</p>
         <h3>Contact</h3>
-        <p>Questions about privacy: see the project page at github.com/uzairkadher/velocity-isle.</p>`}
+        <p>Questions about privacy: ${contactLine}</p>`}
         <div class="row end" style="margin-top:18px"><button class="primary" data-back>Back</button></div>
       </div>`, { title: tos ? 'Terms of Service' : 'Privacy Policy' });
     this.on('[data-back]', 'click', back);
@@ -218,6 +238,7 @@ export class UI {
         <div class="logo">VELOCITY <span>ISLE</span></div>
         <div class="tagline">3D arcade racing · open world${phone ? '' : ' · split screen'}</div>
         ${this._walletBar()}
+        ${this.app.isCrazyGames && this.app.portalUsername ? `<div class="cg-user">${this.app.portalAvatar ? `<img class="cg-avatar" src="${escapeHtml(this.app.portalAvatar)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}Signed in as ${escapeHtml(this.app.portalUsername)}</div>` : ''}
         </div>
         <div class="menu">
           <button class="primary" data-go="horizon">Play <span class="hint" style="color:#fff;opacity:.85">Open-world career · championships, events, garage</span></button>
@@ -239,6 +260,12 @@ export class UI {
     // The menu sits over the live attract-mode demo: start it (a no-op when a
     // race or the world is already running, or the demo is already on).
     this.app._startDemo?.();
+    // AUD4-MED-02 / AUD5-INFO-02: re-check the portal username AND avatar on
+    // each menu visit (covers a sign-in that happened after boot); the line
+    // above renders when they land. AUD6-LOW-06: only while no fetch has run
+    // yet this session — a logged-in player without a picture is not
+    // re-fetched on every visit (a mid-session sign-in re-fetches via onLogin).
+    if (this.app.isCrazyGames && !this.app.portalUserFetched) this.app.refreshPortalUser?.();
     this.on('[data-go]', 'click', (e, el) => {
       const go = el.dataset.go;
       // Direct gameplay: one click from the menu to driving. Play goes
@@ -253,6 +280,24 @@ export class UI {
       else if (go === 'split') this.raceSetup(go);
       else this.quickStart(go);
     });
+  }
+
+  /** AUD6-LOW-06: refresh the "Signed in as ..." line where it sits, without
+   * re-rendering the menu. A late-resolving avatar must not discard
+   * in-progress menu interaction (an open Settings/About/TOS/race setup, or
+   * a scroll position in About). No-op when the main menu is not showing or
+   * the player is a guest: the next mainMenu() render includes the line. */
+  updatePortalUserLine() {
+    const head = document.querySelector('.mainmenu .mm-head');
+    if (!head) return;
+    const name = this.app.portalUsername, avatar = this.app.portalAvatar;
+    if (!name) return;
+    const html = `<div class="cg-user">${avatar ? `<img class="cg-avatar" src="${escapeHtml(avatar)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}Signed in as ${escapeHtml(name)}</div>`;
+    const existing = head.querySelector('.cg-user');
+    if (existing) { existing.outerHTML = html; return; }
+    const wallet = head.querySelector('.wallet-bar');
+    if (wallet) wallet.insertAdjacentHTML('afterend', html);
+    else head.insertAdjacentHTML('beforeend', html);
   }
 
   /** One wallet for the whole game: credits, level, cars, championship titles. */
@@ -296,7 +341,10 @@ export class UI {
     // Skeleton first: the setup screen renders a beat later, so the tap never
     // lands on a blank panel.
     this.skeletonScreen({ quick: 'Quick Race', split: 'Split Screen', timetrial: 'Time Trial' }[mode]);
-    setTimeout(() => this._renderRaceSetup(mode, fromPause, st), 60);
+    // AUD4-LOW-06: the delayed re-render must not fire after the player has
+    // moved on (e.g. back to the menu): only the latest raceSetup call renders.
+    const gen = (this._setupGen = (this._setupGen || 0) + 1);
+    setTimeout(() => { if (this._setupGen === gen) this._renderRaceSetup(mode, fromPause, st); }, 60);
   }
 
   _renderRaceSetup(mode, fromPause, st) {
@@ -328,7 +376,7 @@ export class UI {
               <div class="card rs-card">
                 <h4>${nPlayers > 1 ? `Player ${i + 1}` : 'Your car'}</h4>
                 <div class="rs-id">
-                <div class="field"><label>Name</label><input type="text" maxlength="14" value="${pl.name}" data-name="${i}"></div>
+                <div class="field"><label>Name</label><input type="text" maxlength="14" value="${escapeHtml(pl.name)}" data-name="${i}"></div>
                 <div class="field"><label>Car</label><select data-car="${i}">${CARS.map(c => `<option value="${c.id}" ${c.id === pl.carId ? 'selected' : ''}>${c.name}</option>`).join('')}</select></div>
                 </div>
                 <div class="field"><label>Controls</label>${this._controlChips(pl.control, `data-control="${i}"`, i)}</div>
@@ -367,14 +415,15 @@ export class UI {
     const list = listControls().filter(c => !c.touchOnly || (touch && playerIndex === 0));
     const pads = connectedPads();
     const selectedMissing = /^pad\d+$/.test(current || '') && !list.some(c => c.id === current);
-    const chips = list.map(c => `<div class="chip ${current === c.id ? 'active' : ''}" ${attr} data-id="${c.id}" title="${c.keys}">${c.name}${c.sub ? ` <span class="badge done">${c.sub}</span>` : ''}</div>`);
-    if (selectedMissing) chips.push(`<div class="chip active" ${attr} data-id="${current}" title="Reconnect the controller">${getControl(current).name} <span class="badge locked">disconnected</span></div>`);
+    // SEC-001: control names can be gamepad device names, which are untrusted: escape them.
+    const chips = list.map(c => `<div class="chip ${current === c.id ? 'active' : ''}" ${attr} data-id="${c.id}" title="${escapeHtml(c.keys)}">${escapeHtml(c.name)}${c.sub ? ` <span class="badge done">${escapeHtml(c.sub)}</span>` : ''}</div>`);
+    if (selectedMissing) chips.push(`<div class="chip active" ${attr} data-id="${current}" title="Reconnect the controller">${escapeHtml(getControl(current).name)} <span class="badge locked">disconnected</span></div>`);
     const hint = pads.length === 0
       ? '<div class="meta ctl-hint" style="margin-top:6px">No gamepad detected. Plug one in and press any button on it; it will appear here.</div>'
       : `<div class="meta ctl-hint" style="margin-top:6px">${pads.length} gamepad${pads.length > 1 ? 's' : ''} detected.</div>`;
     // At <=380 px the chip row becomes a select (same options, same state):
     // six chips need four rows in a 220 px card, a select needs one.
-    const sel = `<select class="ctl-sel" ${attr} aria-label="Controls">${list.map(c => `<option value="${c.id}" ${current === c.id ? 'selected' : ''}>${c.name}</option>`).join('')}${selectedMissing ? `<option value="${current}" selected>${getControl(current).name} (disconnected)</option>` : ''}</select>`;
+    const sel = `<select class="ctl-sel" ${attr} aria-label="Controls">${list.map(c => `<option value="${c.id}" ${current === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}${selectedMissing ? `<option value="${current}" selected>${escapeHtml(getControl(current).name)} (disconnected)</option>` : ''}</select>`;
     return `<div class="chips ctl-chips">${chips.join('')}</div>${sel}${hint}`;
   }
 
@@ -439,7 +488,7 @@ export class UI {
   _standingsTable(seriesId, limit = 12) {
     const rows = standings(this.app.profile, seriesId).slice(0, limit);
     return `<table style="margin-top:12px"><tr><th>#</th><th>Driver</th><th class="num">Points</th></tr>
-      ${rows.map((r, i) => `<tr class="${r.isPlayer ? 'you' : ''}"><td>${i + 1}</td><td>${r.name}</td><td class="num">${r.points}</td></tr>`).join('')}</table>`;
+      ${rows.map((r, i) => `<tr class="${r.isPlayer ? 'you' : ''}"><td>${i + 1}</td><td>${escapeHtml(r.name)}</td><td class="num">${r.points}</td></tr>`).join('')}</table>`;
   }
 
   // ------------------------------------------------------------ Garage
@@ -765,11 +814,11 @@ export class UI {
       } else {
         for (const p of pads) {
           const pressed = p.buttons.map((b, i) => b ? `B${i}${b === 1 ? '' : ':' + b}` : null).filter(Boolean).join(' ') || 'none';
-          html += `<div style="margin-top:8px"><b>#${p.index + 1}</b> ${p.id}<br><span class="meta">mapping: ${p.mapping || 'none'} · connected: ${p.connected}</span><br>axes: <code>${p.axes.join(' ')}</code><br>pressed: <code>${pressed}</code></div>`;
+          html += `<div style="margin-top:8px"><b>#${p.index + 1}</b> ${escapeHtml(p.id)}<br><span class="meta">mapping: ${p.mapping || 'none'} · connected: ${p.connected}</span><br>axes: <code>${p.axes.join(' ')}</code><br>pressed: <code>${pressed}</code></div>`;
         }
         html += `<div class="meta" style="margin-top:6px">Move the sticks and press buttons: the values above should change. Steering uses axis 0; gas is B7 (right trigger) or B0; brake is B6 or B2.</div>`;
       }
-      if (d.error) html += `<div class="meta">error: ${d.error}</div>`;
+      if (d.error) html += `<div class="meta">error: ${escapeHtml(d.error)}</div>`;
       box.innerHTML = html;
     };
     render();
@@ -850,8 +899,13 @@ export class UI {
   }
 
   _launchHorizon() {
+    // AUD5-LOW-05: the skeleton has no Back button, so a rapid double-tap is
+    // the only way to launch twice — drop the second tap outright. (main.js
+    // startHorizon has the same guard as a backstop.)
+    if (this._horizonLaunchPending) return;
+    this._horizonLaunchPending = true;
     this.skeletonScreen('Free Roam');
-    setTimeout(() => this.app.startHorizon(), 60);
+    setTimeout(() => { this._horizonLaunchPending = false; this.app.startHorizon(); }, 60);
   }
 
   /** Full-screen world map: pan/zoom, GPS waypoints, fast travel and progress. */
@@ -877,7 +931,7 @@ export class UI {
     const players = results.filter(r => r.isPlayer);
     const heading = ctx.mode === 'timetrial' ? 'Time Trial Complete'
       : players.length === 1 ? `${ORD(players[0].rank)} place`
-      : `${players.sort((a, b) => a.rank - b.rank)[0].name} wins the duel!`;
+      : `${escapeHtml(players.sort((a, b) => a.rank - b.rank)[0].name)} wins the duel!`;
     const bestOverall = Math.min(...results.filter(r => r.bestLap).map(r => r.bestLap));
     let careerHtml = '';
     if (ctx.career) {
@@ -899,10 +953,10 @@ export class UI {
         <h1>${heading}</h1>
         <div class="tagline">${ctx.trackName} · ${ctx.stage ? 'point-to-point stage' : `${ctx.laps} lap${ctx.laps === 1 ? '' : 's'}`}${ctx.dynamic ? ' · dynamic AI' : ''}</div>
         <div class="results-main${ctx.mode === 'timetrial' ? ' no-podium' : ''}">
-        ${ctx.mode !== 'timetrial' ? `<div class="podium">${top3.map(r => `<div class="step p${r.rank}"><div class="n">${r.rank}</div><div class="who"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${hex(r.color)};margin-right:5px"></span>${r.name}</div></div>`).join('')}</div>` : ''}
+        ${ctx.mode !== 'timetrial' ? `<div class="podium">${top3.map(r => `<div class="step p${r.rank}"><div class="n">${r.rank}</div><div class="who"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${hex(r.color)};margin-right:5px"></span>${escapeHtml(r.name)}</div></div>`).join('')}</div>` : ''}
         <table>
           <tr><th>#</th><th>Driver</th><th class="num">Time</th><th class="num">${ctx.stage ? 'Stage time' : 'Best lap'}</th></tr>
-          ${results.map(r => `<tr class="${r.isPlayer ? 'you' : ''}"><td>${r.rank}</td><td><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${hex(r.color)};margin-right:8px"></span>${r.name}</td>
+          ${results.map(r => `<tr class="${r.isPlayer ? 'you' : ''}"><td>${r.rank}</td><td><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${hex(r.color)};margin-right:8px"></span>${escapeHtml(r.name)}</td>
             <td class="num">${r.finished ? (r.rank === 1 || !winner.finished ? fmtTime(r.time) : '+' + (r.time - winner.time).toFixed(3)) : (r.stagePct !== null && r.stagePct !== undefined ? `${r.stagePct}% of stage` : `${r.laps}/${ctx.laps} laps`)}</td>
             <td class="num" style="${r.bestLap === bestOverall ? 'color:var(--accent-2);font-weight:700' : ''}">${fmtTime(r.bestLap)}</td></tr>`).join('')}
         </table>

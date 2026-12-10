@@ -206,6 +206,10 @@ export class Race {
 
   update(dt) {
     if (this.paused) return;
+    // GAME-001: once the results are final, the simulation freezes. Cars, AI,
+    // effects, cameras, HUD and engine/crowd audio all stop behind the results
+    // screen; the final result and ghost data are already recorded by then.
+    if (this.state === 'finished') return;
     dt = Math.min(dt, 1 / 20);
     this.elapsed += dt;
 
@@ -215,7 +219,7 @@ export class Race {
       const n = Math.ceil(this.countdown);
       if (n !== this.lastCount) {
         this.lastCount = n;
-        if (n >= 1 && n <= 3) { this.hud.showCountdown(String(n)); if (!this.attract) this.audio.countdown(n); this.track.setStartLights(4 - n, false); }
+        if (n >= 1 && n <= 3) { this.hud.showCountdown(String(n)); if (!this.attract) this.audio.countdown(n); this.track.setStartLights(5, false); }
         if (n <= 0) {
           this.hud.showCountdown('GO!', true); if (!this.attract) this.audio.countdown(0); this.track.setStartLights(0, true); this.state = 'racing'; this.time = 0;
           for (const c of this.cars) c.lapStart = 0;
@@ -449,7 +453,6 @@ export class Race {
 
   render() {
     const r = this.renderer;
-    const H = window.innerHeight;
     r.setScissorTest(true);
     this.viewports.forEach((v, i) => {
       r.setViewport(v.x, v.y, v.w, v.h);
@@ -458,7 +461,6 @@ export class Race {
       r.render(this.scene, this.cameras[i]);
     });
     r.setScissorTest(false);
-    void H;
   }
 
   setPaused(p) { this.paused = p; if (p) this.audio.stopEngines(); else if (!this.attract) this._setupAudio(); }
@@ -478,4 +480,11 @@ export function fmtTime(t) {
   if (t === null || t === undefined || !isFinite(t)) return '--:--.---';
   const m = Math.floor(t / 60), s = Math.floor(t % 60), ms = Math.floor((t * 1000) % 1000);
   return `${m}:${String(s).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
+}
+
+/** Escape user-controlled text before it is interpolated into HTML (SEC-001):
+ *  player names, gamepad device names and waypoint names must render as plain
+ *  text, never as markup. */
+export function escapeHtml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }

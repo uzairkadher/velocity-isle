@@ -203,7 +203,9 @@ export function applyCareerResult(profile, seriesId, results) {
   profile.stats.earned += summary.money;
   profile.stats.races++;
   if (summary.position === 1) profile.stats.wins++;
-  if (summary.position <= 3) profile.stats.podiums++;
+  // AUD4-LOW-04: position starts at 0 (no player entry); 0 <= 3 would count
+  // a phantom podium. Only count a real finish.
+  if (summary.position >= 1 && summary.position <= 3) profile.stats.podiums++;
   st.results.push({ event: st.event, position: summary.position });
   st.event++;
   if (st.event >= series.events.length) {

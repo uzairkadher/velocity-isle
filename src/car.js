@@ -198,8 +198,11 @@ export class Car {
     const rearK = handbrake ? P.rearHb : P.rearOff - (P.rearOff - P.rearOn) * inp.throttle;
     const muR = maxLat * rearK * (1 + P.bite * Math.max(0, Math.abs(alphaR) - P.biteAt));
     // Each axle can at most cancel its own slip within a step (keeps big frames stable).
-    const capF = Math.abs(slipF - vFwd * Math.tan(delta * dir)) / dt * 0.5;
-    const capR = Math.abs(slipR) / dt * 0.5;
+    // AUD4-HIGH-01: dt can be exactly 0 (virtual-time / fast-forward frames); a 0/0
+    // division here poisons vf/vr with NaN and freezes the game, so never divide by 0.
+    const dtSafe = dt > 0 ? dt : 1e-4;
+    const capF = Math.abs(slipF - vFwd * Math.tan(delta * dir)) / dtSafe * 0.5;
+    const capR = Math.abs(slipR) / dtSafe * 0.5;
     const FF = -Math.sign(alphaF) * Math.min((muF / P.peakF) * Math.abs(alphaF), muF, capF);
     const FR = -Math.sign(alphaR) * Math.min((muR / P.peakR) * Math.abs(alphaR), muR, capR);
     const latAccD = FF + FR;

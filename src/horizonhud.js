@@ -316,7 +316,7 @@ export class HorizonHUD {
       if (e.y < ty + th + r && Math.abs(e.x - cw / 2) < tw / 2 + r) continue;
       ctx.fillStyle = l === 'N' ? 'rgba(10,14,22,0.9)' : 'rgba(10,14,22,0.7)';
       ctx.beginPath(); ctx.arc(e.x, e.y, l === 'N' ? r : r - 1, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = l === 'N' ? '#ff5a1f' : 'rgba(255,255,255,0.9)';
+      ctx.fillStyle = l === 'N' ? '#ff6b1a' : 'rgba(255,255,255,0.9)';
       ctx.font = font(l === 'N' ? (small ? 9 : 10) : (small ? 8 : 9));
       ctx.fillText(l, e.x, e.y + 0.5);
     }
@@ -324,7 +324,7 @@ export class HorizonHUD {
     ctx.fillStyle = 'rgba(10,14,22,0.85)';
     ctx.beginPath(); ctx.roundRect(tx, ty, tw, th, th / 2); ctx.fill();
     ctx.beginPath(); ctx.moveTo(cw / 2 - 4, ty + th); ctx.lineTo(cw / 2 + 4, ty + th); ctx.lineTo(cw / 2, ty + th + 4); ctx.closePath(); ctx.fill();
-    ctx.fillStyle = card === 'N' ? '#ff5a1f' : '#fff';
+    ctx.fillStyle = card === 'N' ? '#ff6b1a' : '#fff';
     ctx.font = font(small ? 9 : 11);
     ctx.fillText(label, cw / 2, ty + th / 2 + 0.5);
   }

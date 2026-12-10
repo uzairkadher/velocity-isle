@@ -24,6 +24,10 @@ const THEMES = {
 
 // The camera's fixed bearing and how far it may tilt / zoom: the rooms are built to fill this view.
 const YAW = 0.32, PITCH = [0.06, 0.5], DIST = [7.5, 13];
+// AUD6-LOW-02: the show() mesh cache is bounded — flicking through cars and
+// paints keeps at most this many meshes (the displayed one plus recent ones),
+// the rest are disposed, so a long garage visit cannot grow memory without limit.
+const GARAGE_CACHE_MAX = 6;
 
 export class GarageStage {
   /**
@@ -123,7 +127,7 @@ export class GarageStage {
         x.fillStyle = layer ? '#0b1224' : '#16213d'; x.globalAlpha = 1; x.fillRect(bx, 512 - h, w, h);
         x.globalAlpha = alpha;
         for (let wy = 512 - h + 10; wy < 500; wy += 14) for (let wx = bx + 6; wx < bx + w - 8; wx += 11) {
-          if (rnd() < 0.42) { x.fillStyle = rnd() < 0.8 ? '#ffd58a' : '#7dd3fc'; x.fillRect(wx, wy, 5, 7); }
+          if (rnd() < 0.42) { x.fillStyle = rnd() < 0.8 ? '#ffd58a' : '#00e5c7'; x.fillRect(wx, wy, 5, 7); }
         }
         x.globalAlpha = 1;
         bx += w + 4 + rnd() * 18;
@@ -133,7 +137,8 @@ export class GarageStage {
     this.owned.push(city.geometry, city.material);
     city.position.set(-4, 11, -34); scene.add(city);
     // the glass wall: tinted panes between slim dark mullions, then the room around it
-    const glass = this._mat({ color: 0x9fd8ff, roughness: 0.05, metalness: 0.2, transparent: true, opacity: 0.12, depthWrite: false });
+    // AUD6-INFO-01: pale teal glass, not sky blue (palette: teal/orange/dark only).
+    const glass = this._mat({ color: 0x9fe8dc, roughness: 0.05, metalness: 0.2, transparent: true, opacity: 0.12, depthWrite: false });
     const frame = this._mat({ color: 0x0f172a, roughness: 0.35, metalness: 0.8 });
     const wall = this._mat({ color: 0x141c2c, roughness: 0.7, metalness: 0.2 });
     for (let i = -6; i <= 6; i++) {
@@ -150,7 +155,7 @@ export class GarageStage {
     const sx2 = s.getContext('2d');
     sx2.fillStyle = '#0b1224'; sx2.fillRect(0, 0, 1024, 128);
     sx2.font = 'italic 900 84px Segoe UI, Roboto, Helvetica, Arial, sans-serif'; sx2.textAlign = 'center'; sx2.textBaseline = 'middle';
-    sx2.shadowColor = '#38bdf8'; sx2.shadowBlur = 24; sx2.fillStyle = '#e0f2fe'; sx2.fillText('VELOCITY MOTORS', 512, 68);
+    sx2.shadowColor = '#00e5c7'; sx2.shadowBlur = 24; sx2.fillStyle = '#e6fff9'; sx2.fillText('VELOCITY MOTORS', 512, 68);
     const sign = new THREE.Mesh(new THREE.PlaneGeometry(10, 1.25), new THREE.MeshBasicMaterial({ map: this._tex(s) }));
     this.owned.push(sign.geometry, sign.material);
     sign.position.set(-2, 11.3, -13.75); scene.add(sign);
@@ -211,11 +216,25 @@ export class GarageStage {
       m.userData.key = key;
       m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
       this.meshes.set(key, m);
+    } else {
+      // Cache hit: most recently used — move it to the end so eviction below
+      // drops the least recently used meshes first.
+      this.meshes.delete(key);
+      this.meshes.set(key, m);
     }
     const sameShape = this.current && this.current.userData.key.split(':')[0] === shape;
     if (this.current) this.pivot.remove(this.current);
     this.pivot.add(m);
     this.current = m;
+    // AUD6-LOW-02: the cache is bounded — evict the least recently used
+    // meshes past the cap, freeing their cloned paint and number-plate
+    // materials. The mesh on display is never evicted.
+    while (this.meshes.size > GARAGE_CACHE_MAX) {
+      const oldest = this.meshes.keys().next().value;
+      if (oldest === key) break; // only the displayed mesh is left
+      disposeCarMesh(this.meshes.get(oldest));
+      this.meshes.delete(oldest);
+    }
     if (!sameShape) this.pop = 0;   // a new car drops in; a repaint just swaps
   }
 

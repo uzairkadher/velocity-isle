@@ -315,9 +315,9 @@ export class Horizon {
     this.props = g;
     const hub = W.hub;
     const hs = W.samples[hub.idx];
-    const hubG = makeGantry(hs.hw * 2 + 10, 'HORIZON FESTIVAL', '#ff5a1f', '#fff', 7.5);
+    const hubG = makeGantry(hs.hw * 2 + 10, 'HORIZON FESTIVAL', '#ff6b1a', '#fff', 7.5);
     hubG.position.set(hs.p.x, hs.p.y, hs.p.z); hubG.rotation.y = hs.heading; g.add(hubG);
-    const flagColors = [0xff5a1f, 0x2f7bff, 0x3ddc84, 0xffd23f, 0xb04cff, 0xff4d9d];
+    const flagColors = [0xff6b1a, 0x2f7bff, 0x3ddc84, 0xffd23f, 0x00e5c7, 0xff4d9d];
     for (let i = 0; i < 12; i++) {
       const side = i % 2 ? 1 : -1, s = W.samples[W.roadWrap(W.roadOf(hub.idx), hub.idx + (i - 6) * 9, true)];
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 9, 5), new THREE.MeshStandardMaterial({ color: 0xdddddd }));
@@ -326,13 +326,13 @@ export class Horizon {
       const flag = new THREE.Mesh(new THREE.BoxGeometry(0.1, 3.2, 1.6), new THREE.MeshStandardMaterial({ color: flagColors[i % flagColors.length], side: THREE.DoubleSide }));
       flag.position.set(x, s.p.y + 7.4, z + 0.8); g.add(flag);
     }
-    g.add(makeBeam(0xff5a1f, hub.x, hub.y, hub.z, 90));
+    g.add(makeBeam(0xff6b1a, hub.x, hub.y, hub.z, 90));
 
     // Events: roadside sign, light beam and a glowing start ring on the road
     this.eventRings = [];
     for (const e of W.events) {
       const s = W.samples[e.idx];
-      g.add(makeSign(e.name, e.track.kind === 'stage' ? '#3ddc84' : '#ff5a1f', e.x, e.y, e.z, s.heading + Math.PI / 2 * e.side));
+      g.add(makeSign(e.name, e.track.kind === 'stage' ? '#3ddc84' : '#ff6b1a', e.x, e.y, e.z, s.heading + Math.PI / 2 * e.side));
       g.add(makeBeam(e.track.kind === 'stage' ? 0x3ddc84 : 0xff8a3d, e.x, e.y, e.z, 70));
       const ring = new THREE.Mesh(new THREE.RingGeometry(Math.max(6, s.hw + 1) - 1.4, Math.max(6, s.hw + 1), 48), new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false }));
       ring.rotation.x = -Math.PI / 2; ring.position.set(s.p.x, s.p.y + W.roadOf(e.idx).yOff + 0.06, s.p.z);
@@ -350,7 +350,9 @@ export class Horizon {
       g.add(ring); this.eventRings.push(ring);
     }
     // Garages: a coloured pad on the forecourt (drive onto it) and a beam to find it from afar
-    const GARAGE_COLOR = { hq: 0x22d3b5, dealer: 0x38bdf8, tuning: 0xf97316 };
+    // AUD6-INFO-01: the dealer pad used to be sky blue — palette is teal/orange/dark
+    // plus white, so the dealer pad/beam is white (distinct from teal HQ and orange tuning).
+    const GARAGE_COLOR = { hq: 0x22d3b5, dealer: 0xffffff, tuning: 0xf97316 };
     for (const gr of W.garages) {
       const col = GARAGE_COLOR[gr.type];
       const ring = new THREE.Mesh(new THREE.RingGeometry(5.4, 7, 48), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.75, side: THREE.DoubleSide, depthWrite: false }));
@@ -369,7 +371,7 @@ export class Horizon {
       const drift = z.kind === 'drift';
       for (const [i, label] of [[z.i0, drift ? 'DRIFT ZONE' : 'SPEED ZONE'], [z.i1, 'END']]) {
         const s = W.samples[i];
-        const gz = makeGantry(s.hw * 2 + 6, label, drift ? '#4a1d7a' : '#135a66', drift ? '#e3a7ff' : '#9df3ff', 5.8);
+        const gz = makeGantry(s.hw * 2 + 6, label, drift ? '#ff6b1a' : '#135a66', drift ? '#0a141a' : '#9df3ff', 5.8);
         gz.position.set(s.p.x, s.p.y, s.p.z); gz.rotation.y = s.heading; g.add(gz);
       }
     }
@@ -694,8 +696,11 @@ export class Horizon {
   }
 
   padIndex() {
+    // AUD4-LOW-01: the chosen control scheme wins. A connected gamepad must
+    // not hijack driving when the player picked keys: races already respect
+    // the scheme via getControl() (pad: -1 for wasd/arrows); free roam did not.
     const m = /^pad(\d+)$/.exec(this.profile.settings.p1Control || '');
-    return m ? +m[1] : (this.input.gamepad(0) ? 0 : -1);
+    return m ? +m[1] : -1;
   }
 
   _padJust(button) {

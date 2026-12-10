@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { readSurface } from './surface.js';
 import { Kit, detail, sharedMaterials, rect, quad, ellipse, roundRect, ellipsePts } from './carkit.js';
 import { isGlbShape, glbReady, buildGlbCarMesh, isTrafficShape, trafficReady, buildTrafficCarMesh } from './glbcars.js';
+import { markShared } from './scenekit.js';  // AUD7-INFO-01: flag template assets shared
 
 const MODELS = {};
 
@@ -1003,10 +1004,17 @@ function template(shape, quality) {
   const key = shape + ':' + quality;
   if (!TEMPLATES.has(key)) {
     detail.f = quality === 'low' ? 0.6 : 1;
-    const k = new Kit();
-    (MODELS[shape] || MODELS.classic)(k);
-    TEMPLATES.set(key, k.finish());
-    detail.f = 1;
+    try {
+      const k = new Kit();
+      (MODELS[shape] || MODELS.classic)(k);
+      // AUD7-INFO-01: the template's geometry/textures are shared by every
+      // clone; flag them so disposeScene never frees them on teardown.
+      TEMPLATES.set(key, markShared(k.finish()));
+    } finally {
+      // AUD4-LOW-05: a throwing model build must not leave the global detail
+      // factor at 0.6 for every later model.
+      detail.f = 1;
+    }
   }
   return TEMPLATES.get(key);
 }
@@ -1054,6 +1062,11 @@ function instanceMaterials(color, style) {
   const n = (Math.imul(color >>> 0, 2654435761) >>> 0) % 98 + 2;
   const plate = S.plate.clone(); plate.map = numberTexture(n, true);
   const num = S.num.clone(); num.map = numberTexture(n, false);
+  // AUD8-INFO-01: these are per-car clones of the shared template materials,
+  // and Material.clone() copies userData — but they are scene-owned, so they
+  // must NOT inherit the template's shared flag (disposeScene skips shared
+  // materials, and race.js never calls disposeCarMesh for race cars).
+  for (const mm of [paint, accent, accent2, tail, glow, plate, num]) mm.userData.shared = false;
   return { paint, accent, accent2, tail, glow, plate, num };
 }
 

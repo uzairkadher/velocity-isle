@@ -17,7 +17,7 @@ export const ROAD_STYLE = {
 const ROAD_ORDER = ['dirt', 'lane', 'street', 'road', 'highway'];
 export const ROUTE_COLOR = '#ff6b1a';
 
-export const MARKER_COLORS = { hub: '#ffd23f', event: '#ff5a1f', stage: '#2fcf78', trap: '#2f7bff', drift: '#b04cff', zone: '#00c2e8', board: '#3ddc84', custom: '#ffd23f', series: '#e8b923', garage: '#14b8a6', dealer: '#0ea5e9', tuning: '#f97316' };
+export const MARKER_COLORS = { hub: '#ffd23f', event: '#ff6b1a', stage: '#2fcf78', trap: '#2f7bff', drift: '#00e5c7', zone: '#00c2e8', board: '#3ddc84', custom: '#ffd23f', series: '#e8b923', garage: '#00e5c7', dealer: '#ffffff', tuning: '#ff6b1a' };
 export const markerCategory = (m) => m.kind === 'event' ? (m.track.kind === 'stage' ? 'stage' : 'event') : m.kind === 'garage' ? (m.type === 'hq' || !m.type ? 'garage' : m.type) : m.kind;
 
 // ------------------------------------------------------------------ Terrain layer
@@ -319,12 +319,12 @@ export function drawPlayerArrow(ctx, x, y, angle, size = 10, pulse = 0) {
   ctx.save();
   ctx.translate(x, y);
   if (pulse > 0) {
-    ctx.strokeStyle = `rgba(255,90,31,${0.6 * (1 - pulse)})`; ctx.lineWidth = 2;
+    ctx.strokeStyle = `rgba(255,107,26,${0.6 * (1 - pulse)})`; ctx.lineWidth = 2;
     ctx.beginPath(); ctx.arc(0, 0, size * (1.2 + pulse * 1.6), 0, Math.PI * 2); ctx.stroke();
   }
   ctx.rotate(angle);
   ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 4;
-  ctx.fillStyle = '#ff5a1f'; ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1.5, size * 0.18);
+  ctx.fillStyle = '#ff6b1a'; ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1.5, size * 0.18);
   ctx.beginPath(); ctx.moveTo(0, -size); ctx.lineTo(size * 0.72, size * 0.8); ctx.lineTo(0, size * 0.35); ctx.lineTo(-size * 0.72, size * 0.8); ctx.closePath();
   ctx.fill(); ctx.shadowColor = 'transparent'; ctx.stroke();
   ctx.restore();

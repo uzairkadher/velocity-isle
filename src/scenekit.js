@@ -103,19 +103,58 @@ export function releaseShadowTextures(renderer) {
 }
 
 /**
+ * Flag one template geometry + material pair as shared (template assets not
+ * held in a scene graph, e.g. Mint scenery parts in mintscenery.js).
+ * Geometry, materials and their textures are shared by reference with every
+ * clone/instance, so disposeScene must never free them.
+ */
+export function markSharedPart(geometry, material) {
+  if (geometry) geometry.userData.shared = true;
+  if (!material) return;
+  for (const m of [].concat(material)) {
+    m.userData.shared = true;
+    for (const k of Object.keys(m)) if (m[k] && m[k].isTexture) m[k].userData.shared = true;
+    if (m.uniforms) for (const u of Object.values(m.uniforms)) if (u && u.value && u.value.isTexture) u.value.userData.shared = true;
+  }
+}
+
+/**
+ * Mark a template root's assets as shared: geometry, materials and textures
+ * are shared by reference with every clone of the template, so disposeScene
+ * must never free them. Materials ARE flagged (AUD8-INFO-01, cycle 6):
+ * template materials are reused by every clone (traffic shares them
+ * directly), so freeing them on teardown only buys a recompile on the next
+ * entry. Per-car material clones must NOT inherit the flag — paintMaterial
+ * (glbcars.js) and instanceMaterials (carmodels.js) clear it on the clone,
+ * because those clones are scene-owned and race.js never calls
+ * disposeCarMesh. Same convention as horizon.js disposeGroup and the LITE
+ * geometry (userData.shared). AUD7-INFO-01 (cycle 5) flagged geometry +
+ * textures; AUD8-INFO-01 extends it to materials and Mint scenery.
+ */
+export function markShared(root) {
+  if (!root) return root;
+  root.traverse((o) => { markSharedPart(o.geometry, o.material); });
+  return root;
+}
+
+/**
  * Free everything a scene holds on the GPU when a race or the open world closes: geometry,
  * every texture a material uses (map, emissiveMap, ...), the materials, and the lights'
- * shadow maps. Shared car-model geometry freed here is simply uploaded again when next used.
+ * shadow maps. Geometry, textures and materials marked shared (markShared: the GLB/procedural
+ * car templates, whose clones share them by reference, and the Mint scenery templates) are
+ * NOT freed here — freeing them broke the next scene that cloned the template (AUD7-INFO-01)
+ * and forced a re-upload/recompile on every entry (AUD8-INFO-01). Per-car paint clones are
+ * scene-owned (shared flag cleared at clone time) and are freed.
  */
 export function disposeScene(root) {
   root.traverse((o) => {
-    if (o.geometry) o.geometry.dispose();
+    if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose();
     if (o.isLight && o.dispose) o.dispose();
     if (!o.material) return;
     for (const m of [].concat(o.material)) {
-      for (const k of Object.keys(m)) if (m[k] && m[k].isTexture) m[k].dispose();
-      if (m.uniforms) for (const u of Object.values(m.uniforms)) if (u && u.value && u.value.isTexture) u.value.dispose();
-      m.dispose();
+      for (const k of Object.keys(m)) if (m[k] && m[k].isTexture && !m[k].userData.shared) m[k].dispose();
+      if (m.uniforms) for (const u of Object.values(m.uniforms)) if (u && u.value && u.value.isTexture && !u.value.userData.shared) u.value.dispose();
+      if (!m.userData.shared) m.dispose();
     }
   });
 }

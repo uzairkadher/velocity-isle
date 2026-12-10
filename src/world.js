@@ -308,7 +308,13 @@ export class World {
           if (d2(s, o) > 36) continue;
           const key = `${s.road}:${o.road}`;
           const last = lastHit.get(key);
-          if (last !== undefined && Math.abs(last - i) < 60) continue;
+          // AUD5-INFO-10: the skip window must stay below the minimum blend
+          // radius (50 samples, below): a crossing skipped here is at most
+          // 40 samples from a recorded pair of the same road pair, so it
+          // always lies inside that pair's blend. The old window (60) could
+          // skip a distinct crossing 50-60 samples out, just past the
+          // blend's edge, leaving its height step unreconciled.
+          if (last !== undefined && Math.abs(last - i) < 40) continue;
           lastHit.set(key, i);
           // the first pair within 6 m is not the crossing itself: walk both roads to the closest pair
           const ra = this.roads[s.road], rb = this.roads[o.road];
@@ -1059,7 +1065,7 @@ export class World {
 
 // ------------------------------------------------------------ Roadside props
 const BILLBOARDS = [
-  { text: 'VELOCITY ISLE FESTIVAL', bg: '#ff5a1f', fg: '#fff' }, { text: 'DRIFT KINGS · RED MESA', bg: '#2a1440', fg: '#e3a7ff' },
+  { text: 'VELOCITY ISLE FESTIVAL', bg: '#ff6b1a', fg: '#fff' }, { text: 'DRIFT KINGS · RED MESA', bg: '#0a141a', fg: '#00e5c7' },
   { text: 'NEON NIGHTS · VELOCITY CITY', bg: '#0d1b3d', fg: '#3df2ff' }, { text: 'FROSTPEAK SKI LODGE', bg: '#e9f1f7', fg: '#1d3f66' },
   { text: 'AZURE SHORE RESORT', bg: '#1d7fc4', fg: '#fff' }, { text: 'ISLE COLA', bg: '#c8102e', fg: '#fff' },
   { text: 'GRIP TYRES', bg: '#111', fg: '#ffd23f' }, { text: 'MESA MOTORS', bg: '#d4ab6e', fg: '#3a2410' },
