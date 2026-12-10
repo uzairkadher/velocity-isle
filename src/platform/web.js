@@ -88,12 +88,20 @@ export function createWebPlatform(hooks = {}) {
     gameplayStop() {},
     happytime() {},
     async midgameAd() {
-      await ad('midgame');
+      return ad('midgame');
     },
     rewardedAd: () => ad('rewarded'),
     async username() {
       return null;
     },
+    /** No portal account on plain web, so no avatar either. */
+    async avatar() {
+      return null;
+    },
+    /** AUD6-INFO-10: no portal on plain web, so no completion to report. */
+    reportGameCompletedPercentage() {},
+    /** No sign-in on plain web. */
+    onLogin() {},
     onMute() {},
   };
 }

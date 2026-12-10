@@ -32,6 +32,38 @@ function loadAdapter() {
   return onCrazyGames ? createCrazyGamesPlatform : null;
 }
 
+/** CG-SDK-001: the SDK tag loads async, so a one-shot check can miss a late
+ *  SDK global. If a CrazyGames script tag is still in flight, wait briefly
+ *  for the SDK to appear before finalising the web adapter. Bounded (3 s)
+ *  and cut short by a script error, so a missing or blocked SDK never stalls
+ *  the boot; plain-web play is unchanged when the SDK never arrives. */
+const SDK_WAIT_MS = 3000;
+function waitForSdkTag(timeoutMs = SDK_WAIT_MS) {
+  if (typeof document === 'undefined') return Promise.resolve(false);
+  const tag = document.querySelector('script[src*="crazygames-sdk"]');
+  if (!tag) return Promise.resolve(false);
+  if (globalThis.window?.CrazyGames?.SDK) return Promise.resolve(true);
+  try {
+    // The tag already finished loading (or failed) without producing the
+    // SDK global: it will not appear later, so do not wait the full window.
+    const entries = performance.getEntriesByName(tag.src);
+    if (entries.some((e) => e.responseEnd > 0)) return Promise.resolve(false);
+  } catch { /* fall through to polling */ }
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    tag.addEventListener('error', () => finish(false), { once: true });
+    tag.addEventListener('load', () => finish(!!globalThis.window?.CrazyGames?.SDK), { once: true });
+    const t0 = Date.now();
+    const check = () => {
+      if (globalThis.window?.CrazyGames?.SDK) return finish(true);
+      if (Date.now() - t0 > timeoutMs) return finish(false);
+      setTimeout(check, 100);
+    };
+    setTimeout(check, 100);
+  });
+}
+
 let impl = createWebPlatform(hooks);
 const web = impl;
 /** The loading lifecycle has exactly one completion event (VEL-AUD-002). */
@@ -76,7 +108,14 @@ export const platform = {
   async init() {
     let timer = 0;
     try {
-      const create = loadAdapter();
+      let create = loadAdapter();
+      if (!create && new URLSearchParams(location.search).get('platform') !== 'web') {
+        // CG-SDK-001: the SDK tag loads async; if it is still in flight, the
+        // one-shot check above can miss it. Wait briefly, then check again —
+        // never silently finalise the web adapter while the SDK may still
+        // arrive. An explicit ?platform=web is never overridden.
+        if (await waitForSdkTag()) create = loadAdapter();
+      }
       const candidate = create?.(hooks);
       if (!candidate) return true;
       const ready = await Promise.race([
@@ -108,12 +147,14 @@ export const platform = {
   /** A moment worth celebrating (boss down, record beaten). */
   happytime: () => call('happytime'),
 
-  /** An ad at a natural break. Resolves when the game may continue, whatever happened. */
+  /** An ad at a natural break. Resolves true when the ad ran, false when it
+   * failed, timed out or was skipped — whatever happened, the game continues. */
   async midgameAd() {
     try {
-      await call('midgameAd');
+      return !!(await call('midgameAd'));
     } catch {
       // an ad must never stop the game
+      return false;
     }
   },
   /** Resolves true only when the player watched the whole ad. */
@@ -131,6 +172,23 @@ export const platform = {
     } catch {
       return null;
     }
+  },
+  /** The signed-in portal player's profile picture URL, or null. */
+  async avatar() {
+    try {
+      return (await call('avatar')) ?? null;
+    } catch {
+      return null;
+    }
+  },
+  /** AUD6-INFO-10: progression milestones, 0-100 (docs.crazygames.com/sdk/game/).
+   * No-op on plain web; guarded in the adapter on CrazyGames. */
+  reportGameCompletedPercentage(pct) {
+    call('reportGameCompletedPercentage', pct);
+  },
+  /** A mid-session sign-in (the SDK reloads the page on logout). */
+  onLogin(cb) {
+    call('onLogin', cb);
   },
   /** The site's own mute button: cb(true) must silence the game. */
   onMute: (cb) => call('onMute', cb),
