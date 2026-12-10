@@ -146,7 +146,7 @@ export class Horizon {
     const enter = touch ? 'tap the prompt' : 'press Enter';
     if (g === 'new') return { title: 'Welcome to Velocity Isle', text: `This is Festival HQ, your garage. Drive onto the glowing pad by its doors and ${enter} to see your cars.` };
     if (g === 'moved') return { title: 'New: your garage is on the island', text: `Cars, upgrades and championships now live in the world. Festival HQ is your garage: follow the orange route and ${enter} on its pad.` };
-    if (g === 'event') return { title: 'One wallet for everything', text: 'Credits from events, championships, speed traps, drift zones and bonus boards all go to the wallet top right. Follow the route to your first event.' };
+    if (g === 'event') return { title: 'One wallet for everything', text: 'Coins from events, championships, speed traps, drift zones and bonus boards all go to the wallet top right. Follow the route to your first event.' };
     if (g === 'race') return { title: touch ? 'Tap the prompt to race' : 'Press Enter to race', text: `Championships are the gold trophy markers on the map (${touch ? 'MAP' : 'M'}). Higher levels unlock the bigger ones.` };
     return null;
   }
@@ -845,7 +845,7 @@ export class Horizon {
     if (newStars <= 0) return;
     this.addXp(newStars * xpPerStar);
     this.profile.money += newStars * 250;
-    this.hud.toast(`+${(newStars * 250).toLocaleString()} cr → wallet`);
+    this.hud.toast(`+${(newStars * 250).toLocaleString()} coins → wallet`);
     this.saveState();
   }
 
@@ -856,7 +856,7 @@ export class Horizon {
     const after = levelForXp(this.prog.xp).level;
     if (after > before) {
       this.profile.money += 2000 * (after - before);
-      setTimeout(() => this.hud.popup(`LEVEL ${after}`, `+${(2000 * (after - before)).toLocaleString()} cr → wallet`), 900);
+      setTimeout(() => this.hud.popup(`LEVEL ${after}`, `+${(2000 * (after - before)).toLocaleString()} coins → wallet`), 900);
       this.audio.finish();
       this.onLevel(after);
     }

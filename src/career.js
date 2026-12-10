@@ -102,7 +102,7 @@ export function canBuyUpgrade(profile, carId, upId) {
   const up = UPGRADES.find(u => u.id === upId);
   if (lvl >= up.maxLevel) return { ok: false, reason: 'MAX', cost: 0 };
   const cost = upgradeCost(car, upId, lvl);
-  return { ok: profile.money >= cost, cost, reason: profile.money >= cost ? '' : 'Not enough credits' };
+  return { ok: profile.money >= cost, cost, reason: profile.money >= cost ? '' : 'Not enough coins' };
 }
 
 /**

@@ -7,7 +7,7 @@ import { fmtTime, escapeHtml } from './race.js';
 import { WorldMap } from './worldmap.js';
 
 const hex = (c) => '#' + c.toString(16).padStart(6, '0');
-const money = (n) => `${Math.round(n).toLocaleString()} cr`;
+const money = (n) => `${Math.round(n).toLocaleString()} coins`;
 const ORD = (n) => n + (['th', 'st', 'nd', 'rd'][((n % 100) - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
 
 // Browser-tab titles. The main menu keeps the full SEO title from index.html; other screens get
@@ -194,7 +194,7 @@ export class UI {
         <h3>The game</h3>
         <p>Velocity Isle is a free single-player browser racing game. No account is needed to play. Two-player split screen is local only, on one screen, with no online play.</p>
         <h3>Free to play</h3>
-        <p>The full game is free. Virtual credits (cr) have no real-world value: they cannot be bought, sold, exchanged or cashed out. There are no real-money purchases in the game. On CrazyGames, short platform advertisements may play between races. Those ads are served by the platform, not by the game.</p>
+        <p>The full game is free. Virtual coins have no real-world value: they cannot be bought, sold, exchanged or cashed out. There are no real-money purchases in the game. On CrazyGames, short platform advertisements may play between races. Those ads are served by the platform, not by the game.</p>
         <h3>Your progress</h3>
         <p>Progress is saved in your browser, or, on CrazyGames, through the platform Data module (in your CrazyGames account when you are logged in, otherwise on your device). Time-trial ghost recordings stay on your device only.</p>
         <h3>Ownership and licences</h3>
@@ -481,7 +481,7 @@ export class UI {
     this.on('[data-close]', 'click', () => onClose());
     this.on('[data-race]', 'click', () => onRace());
     this.on('[data-restart]', 'click', () => {
-      if (confirm('Replay this series from round 1? Standings will be reset (your credits and cars are kept).')) { app.restartSeries(id); this.seriesPanel(id, { onClose, onRace }); }
+      if (confirm('Replay this series from round 1? Standings will be reset (your coins and cars are kept).')) { app.restartSeries(id); this.seriesPanel(id, { onClose, onRace }); }
     });
   }
 
@@ -502,14 +502,11 @@ export class UI {
    */
   garage(opts = {}) {
     const app = this.app, p = app.profile, stage = opts.stage;
-    const mode = opts.mode || 'hq';
+    // mode is mutable: the garage lets the player switch between Festival HQ
+    // (own cars) and the Velocity Motors dealership (buy) without driving
+    // across the island to find the other building.
+    let mode = opts.mode || 'hq';
     this.rerender = null;
-    const eyebrow = { hq: 'Garage', dealer: 'Dealership', tuning: 'Tuning shop' }[mode];
-    const elsewhere = {
-      hq: 'New cars are sold at Velocity Motors in Velocity City. Tuning shops do upgrades too.',
-      dealer: 'Paint, switch cars and upgrade at Festival HQ · upgrades at any tuning shop.',
-      tuning: 'Switch cars and paint at Festival HQ · buy new cars at Velocity Motors.',
-    }[mode];
     // what the strip offers: the dealer every car, Festival HQ the ones you own, a tuning shop the one you came in
     const listFor = () => mode === 'dealer' ? CARS : mode === 'hq' ? CARS.filter(c => p.cars.includes(c.id)) : [getCar(p.selected)];
     const st = { carId: p.selected, preview: {} };
@@ -535,17 +532,26 @@ export class UI {
       const owned = p.cars.includes(car.id), driving = car.id === p.selected;
       const paint = paintFor(car);
       if (stage) stage.show(car.shape, PLAYER_COLORS[paint]);
+      const eyebrow = { hq: 'Garage', dealer: 'Dealership', tuning: 'Tuning shop' }[mode];
+      const elsewhere = {
+        hq: 'New cars are sold at Velocity Motors in Velocity City. Tuning shops do upgrades too.',
+        dealer: 'Paint, switch cars and upgrade at Festival HQ · upgrades at any tuning shop.',
+        tuning: 'Switch cars and paint at Festival HQ · buy new cars at Velocity Motors.',
+      }[mode];
+      const garageName = mode === 'dealer' ? 'Velocity Motors' : (opts.name || 'Festival HQ');
       const badge = driving ? '<span class="badge gold">Driving</span>' : owned ? '<span class="badge done">Owned</span>' : `<span class="badge">${money(car.price)}</span>`;
       let section = '';
       if (mode === 'dealer') {
-        section = owned
+        section = `<button class="ghost gx-mode" data-mode="hq">← Back to my garage</button>`
+          + (owned
           ? `<div class="gx-note">${driving ? 'You are driving this one.' : 'In your garage. Switch to it at Festival HQ.'}</div>`
           : `<h3>Colour · <span class="gx-pname">${PAINT_NAMES[paint]}</span></h3>${chips(paint, 'data-preview')}
              <button class="primary gx-buy" data-buy="${car.id}" ${p.money < car.price ? 'disabled' : ''}>Buy · ${money(car.price)}</button>
-             ${p.money < car.price ? `<div class="gx-note">You need ${money(car.price - p.money)} more. Win events and championships to earn it.</div>` : ''}`;
+             ${p.money < car.price ? `<div class="gx-note">You need ${money(car.price - p.money)} more. Win events and championships to earn it.</div>` : ''}`);
       } else if (mode === 'hq') {
         const tryingPaint = paint !== paintOf(p, car.id);
-        section = `${driving ? '' : `<button class="primary gx-buy" data-select="${car.id}">Drive this one</button>`}
+        section = `<button class="primary gx-buy" data-mode="dealer">Buy new cars · Velocity Motors →</button>`
+          + `${driving ? '' : `<button class="primary gx-buy" data-select="${car.id}">Drive this one</button>`}
           <h3>Paint · <span class="gx-pname">${PAINT_NAMES[paint]}</span>${tryingPaint ? '<span class="gx-cost">preview</span>' : `<span class="gx-cost">respray ${money(PAINT_COST)}</span>`}</h3>${chips(paint, 'data-paint')}
           ${tryingPaint ? `<div class="gx-respray">
               <button class="primary" data-respray ${p.money < PAINT_COST ? 'disabled' : ''}>Respray · ${money(PAINT_COST)}</button>
@@ -569,7 +575,7 @@ export class UI {
       this.show(`
         <div class="gx gx-${mode}">
           <div class="gx-top">
-            <div><div class="meta eyebrow">${eyebrow}</div><h2>${opts.name || 'Festival HQ'}</h2></div>
+            <div><div class="meta eyebrow">${eyebrow}</div><h2>${garageName}</h2></div>
             <div class="gx-wallet"><div class="money">${money(p.money)}</div><div class="meta">your wallet</div></div>
           </div>
           <div class="gx-side${trying ? ' trying' : ''}">
@@ -600,6 +606,14 @@ export class UI {
       addEventListener('resize', reframe);
       this._screenCleanup = () => { removeEventListener('keydown', keys); removeEventListener('resize', reframe); };
       this.on('[data-back]', 'click', () => (opts.onClose ? opts.onClose() : this.mainMenu()));
+      this.on('[data-mode]', 'click', (e, el) => {
+        mode = el.dataset.mode;
+        st.preview = {};
+        // dealer opens on the first car the player does not own yet, so the
+        // Buy button and prices are in front of them at once; HQ opens on the car they drive
+        st.carId = mode === 'dealer' ? (CARS.find(c => !p.cars.includes(c.id)) || getCar(p.selected)).id : p.selected;
+        render();
+      });
       this.on('[data-car]', 'click', (e, el) => goTo(el.dataset.car));
       this.on('[data-step]', 'click', (e, el) => step(+el.dataset.step));
       this.on('[data-preview]', 'click', (e, el) => { st.preview[car.id] = +el.dataset.preview; render(); });

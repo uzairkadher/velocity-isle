@@ -36,7 +36,7 @@ export class HorizonHUD {
         <div class="hz-level">LEVEL <b>1</b></div>
         <div class="hz-xpbar"><i style="width:0%"></i></div>
         <div class="hz-xptext">0 / 1,500 XP</div>
-        <div class="hz-wallet"><span>WALLET</span><b class="hz-money">0 cr</b><i class="hz-gain"></i></div>
+        <div class="hz-wallet"><span>WALLET</span><b class="hz-money">0 coins</b><i class="hz-gain"></i></div>
       </div>
       <div class="bottom-right hz-br">
         <div class="speed"><b>0</b><small>km/h</small></div>
@@ -103,18 +103,18 @@ export class HorizonHUD {
       q.level.textContent = lv.level;
       q.xp.style.width = `${Math.round((lv.into / lv.need) * 100)}%`;
       q.xptext.textContent = `${Math.round(lv.into).toLocaleString()} / ${lv.need.toLocaleString()} XP to level ${lv.level + 1}`;
-      q.money.textContent = `${Math.round(hz.profile.money).toLocaleString()} cr`;
+      q.money.textContent = `${Math.round(hz.profile.money).toLocaleString()} coins`;
       // the guide banner
       const g = hz.guideText();
       q.guide.classList.toggle('hidden', !g);
       if (g && q.guideTitle.textContent !== g.title) { q.guideTitle.textContent = g.title; q.guideText.textContent = g.text; }
     }
-    // a "+N cr" pop beside the wallet whenever money comes in
+    // a "+N coins" pop beside the wallet whenever money comes in
     const money = Math.round(hz.profile.money);
     if (this.lastMoney !== undefined && money > this.lastMoney) {
-      q.gain.textContent = `+${(money - this.lastMoney).toLocaleString()} cr → wallet`;
+      q.gain.textContent = `+${(money - this.lastMoney).toLocaleString()} coins → wallet`;
       q.gain.classList.remove('pop'); void q.gain.offsetWidth; q.gain.classList.add('pop');
-      q.money.textContent = `${money.toLocaleString()} cr`;
+      q.money.textContent = `${money.toLocaleString()} coins`;
     }
     this.lastMoney = money;
 
