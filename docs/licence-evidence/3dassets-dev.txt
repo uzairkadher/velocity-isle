@@ -27,6 +27,7 @@ shrunk with meshoptimizer and stored in the game under assets/scenery/):
 
 1. Mature stylized oak
    - Pack (as listed on the site): Stylized Trees and Rocks Kit
+   - Source page: https://3dassets.dev/assets/stylized-trees-and-rocks-kit-oak-mature-658d06b2
    - Downloaded as: oak-mature.glb (38,304 bytes, 531 triangles, 2 meshes)
    - In the game: assets/scenery/oak.glb
    - Used in: instanced trees beside race tracks (forest, meadow and alpine
@@ -36,6 +37,7 @@ shrunk with meshoptimizer and stored in the game under assets/scenery/):
 
 2. Entry barrier with lifting arm
    - Pack (as listed on the site): Car Park and Road Vehicle Fleet
+   - Source page: https://3dassets.dev/assets/car-park-and-road-vehicle-fleet-entry-barrier-7cb4f555
    - Downloaded as: entry-barrier.glb (18,632 bytes, 404 triangles, 5 meshes)
    - In the game: assets/scenery/entry-barrier.glb
    - Used in: one barrier at each race start/finish line, with the arm raised.
@@ -45,6 +47,7 @@ shrunk with meshoptimizer and stored in the game under assets/scenery/):
 
 3. Stylized fern
    - Pack (as listed on the site): Stylized Trees and Rocks Kit
+   - Source page: https://3dassets.dev/assets/stylized-trees-and-rocks-kit-fern-single-db912ec2
    - Downloaded as: fern.glb (14,232 bytes, 321 triangles, 1 mesh)
    - In the game: assets/scenery/fern.glb
    - Used in: instanced ground nature beside race tracks (forest and meadow
@@ -54,6 +57,7 @@ shrunk with meshoptimizer and stored in the game under assets/scenery/):
 
 4. Marram dune grass tuft
    - Pack (as listed on the site): Beach Surf and Paddle Kit
+   - Source page: https://3dassets.dev/assets/beach-surf-and-paddle-kit-dune-grass-tuft-ae12b134
    - Downloaded as: dune-grass-tuft.glb (27,800 bytes, 1,380 triangles, 3 meshes)
    - In the game: assets/scenery/dune-grass.glb
    - Used in: instanced beside race tracks (coast biome) and scattered in the
@@ -63,6 +67,7 @@ shrunk with meshoptimizer and stored in the game under assets/scenery/):
 
 5. Beach umbrella
    - Pack (as listed on the site): Beach Surf and Paddle Kit
+   - Source page: https://3dassets.dev/assets/beach-surf-and-paddle-kit-beach-umbrella-fb839e7d
    - Downloaded as: beach-umbrella.glb (52,048 bytes, 2,052 triangles, 5 meshes)
    - In the game: assets/scenery/umbrella.glb
    - Used in: instanced beside race tracks (coast biome) and scattered in the
@@ -70,14 +75,18 @@ shrunk with meshoptimizer and stored in the game under assets/scenery/):
      See src/mintscenery.js: umbrella table entry, trackside
      S('umbrella', ...) for the coast biome, and scatterWorld('umbrella', ...).
 
-Provenance note (stated plainly): the per-model source page URLs on
-3dassets.dev were NOT recorded when the five files were downloaded on
-8 Dec 2026 — the downloads came through the site's API/CDN by model title,
-and only the pack names above were recorded at the time. No per-model URL is
-invented here. The models are identified above by their site titles, pack
-names, downloaded filenames, sizes and triangle counts, which is the record
-that was kept. The site-wide CC0 1.0 licence quoted above applies to every
-model on 3dassets.dev, so each of the five is covered by it regardless.
+Provenance note: the per-model source page URLs above were NOT recorded when
+the five files were downloaded on 8 Dec 2026 (the downloads came through the
+site's API/CDN by model title). They were located afterwards by the third
+independent forensic audit report, "Velocity Isle — CrazyGames Publication
+Readiness Audit" (audit date 9 December 2026, audit ID
+VAI-CG-AUDIT-2026-12-09-01, file
+Velocity_Isle_CrazyGames_Audit_Report_2026-12-09_1.pdf), Appendix D "Asset
+licence references checked", and match the site titles, pack names, downloaded
+filenames, sizes and triangle counts recorded at download time. Site terms:
+https://3dassets.dev/terms. The site-wide CC0 1.0 licence quoted above
+applies to every model on 3dassets.dev, so each of the five is covered by it
+regardless.
 
 No other 3DAssets.dev models are in the game. (The Car Park fleet vehicles
 from the same site were checked during the 8 Dec audit and deliberately NOT

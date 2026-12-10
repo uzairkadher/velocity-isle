@@ -1,0 +1,48 @@
+Polyfork models shipped in Velocity Isle — CC BY 4.0 branch
+============================================================
+
+Polyfork offers every free low-poly model's mesh files under CC BY 4.0 OR
+under the Polyfork licence, whichever suits the user ("Use whichever suits
+you; you never have to tell us which"). The Polyfork-licence branch forbids
+redistributing "the files themselves", and this build serves each GLB as a
+directly downloadable file on static hosting, so Velocity Isle uses the
+CC BY 4.0 branch for all 12 Polyfork models: use, share, modify, re-upload
+and sell them, commercially too, as long as Polyfork is credited and changes
+are noted. The full licensing page text is saved in polyfork-licence.txt
+in this folder. The .mjs source modules and HD editions are NOT used — they
+are Polyfork-licence-only and are not in this build.
+
+Per-model credits (name by Polyfork, CC BY 4.0; model page linked where
+possible). Each file also carries this credit in its embedded glTF
+asset.copyright field:
+
+Traffic (5) — assets/traffic/
+- Town Car by Polyfork (https://polyfork.dev/asset/town-car-56eeb6), CC BY 4.0
+- Yellow Cab by Polyfork (https://polyfork.dev/asset/yellow-cab-8df4a0), CC BY 4.0
+- Police Cruiser by Polyfork (https://polyfork.dev/asset/police-cruiser-a2d25e), CC BY 4.0
+- City Bus by Polyfork (https://polyfork.dev/asset/city-bus-49fd97), CC BY 4.0
+- Delivery Truck by Polyfork (https://polyfork.dev/asset/delivery-truck-a9537e), CC BY 4.0
+
+Road props (5) — assets/scenery/
+- Guardrail by Polyfork (https://polyfork.dev/asset/guardrail-d3bd42), CC BY 4.0
+- Crash Barrier Run by Polyfork (https://polyfork.dev/asset/crash-barrier-run-b47d1d), CC BY 4.0
+- Checkered-flag by Polyfork (https://polyfork.dev/asset/checkered-flag-81784a), CC BY 4.0
+- Roadside Billboard by Polyfork (https://polyfork.dev/asset/roadside-billboard-c3c053), CC BY 4.0
+- Street Sign Post by Polyfork (https://polyfork.dev/asset/street-sign-post-c621b4), CC BY 4.0
+
+Nature (2) — assets/scenery/
+- Pine Tree by Polyfork (https://polyfork.dev/asset/pine-tree-3ea075), CC BY 4.0
+- Saguaro Cactus by Polyfork (https://polyfork.dev/asset/saguaro-cactus-6b27eb), CC BY 4.0
+
+Changes made to the models
+- Optimised for the web build with glTF-Transform (meshopt compression and
+  texture downscale where applied) — the meshes are otherwise unmodified.
+  No model was re-textured or re-modelled; colours are applied at runtime
+  by the game's traffic palette only where the model has a tintable body.
+- The 12 files above are the complete set of Polyfork models shipped in
+  this build: 5 traffic + 5 road props + 2 nature = 12 of the 43 GLBs in
+  the game. Verified against the files in assets/traffic/ and
+  assets/scenery/ on 2026-12-09.
+
+Licence: https://creativecommons.org/licenses/by/4.0/
+Polyfork licensing page: https://polyfork.dev/licensing
