@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<!-- Full-bleed variant of favicon.svg (no rounded corners): the source for
+     maskable-512.png and apple-touch-icon.png, which must be opaque to the edge. -->
+<rect width="512" height="512" fill="#0a141a"/>
+<rect width="512" height="512" fill="#00e5c7" opacity="0.18"/>
+<path fill="#fff" d="M118 128 L256 384 L394 128 L332 128 L256 296 L180 128 Z"/>
+<path fill="none" stroke="#fff" stroke-width="16" stroke-linecap="round" opacity=".55" d="M72 428 Q 164 392 256 428 T 440 428"/>
+<path fill="none" stroke="#ff6b1a" stroke-width="10" stroke-linecap="round" opacity=".8" d="M96 452 Q 176 424 256 452 T 416 452"/>
+</svg>
