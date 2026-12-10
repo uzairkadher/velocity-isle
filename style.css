@@ -379,8 +379,11 @@ body.touch-ui .hz-guide b { font-size: 13px; }
 @media (max-width: 700px) { body.touch-ui .has-prompt .hz-guide, body.touch-ui .has-zone .hz-guide { display: none; } }
 /* narrow phones: no room beside the level pill, so the zone pill and banners drop a row */
 @media (max-width: 700px) { body.touch-ui .hz-live { top: 50px; } body.touch-ui .hud.hz .msg { top: 84px; } }
-/* tablets: the same thumb-safe arrangement at desktop sizes */
-@media (min-height: 600px) {
+/* tablets: the same thumb-safe arrangement at desktop sizes. The width guard
+   matters: a portrait phone is tall (>= 600px) but narrow, and the big tablet
+   sizes made its level pill ~345px wide, so the radar covered LEVEL and the
+   XP bar; the portrait rules below size narrow screens instead. */
+@media (min-height: 600px) and (min-width: 701px) {
   body.touch-ui .hz-radar { width: 200px; height: 200px; }
   body.touch-ui .hz-radarbox { top: 16px; }
   body.touch-ui .hz-radarcap { width: 320px; margin-top: 6px; }
@@ -447,8 +450,11 @@ body.touch-ui .hz-guide b { font-size: 13px; }
   body.touch-ui .hud .minimap { width: 96px; height: 96px; top: 8px; }
   body.touch-ui .hud .msg { top: 112px; font-size: 18px; }
   body.touch-ui .hud .standings div:nth-child(n+4):not(.me) { display: none; }
-  body.touch-ui .hz-radar { width: 112px; height: 112px; }
-  body.touch-ui .hz-radarcap { width: 150px; }
+  body.touch-ui .hz-radar { width: 96px; height: 96px; }
+  /* the caption needs the full road name: at 150px with the tablet fonts it
+     clipped to a single letter ("Velocity City N."). 200px fits the longest
+     region + road ("Velocity City" + "Harbour Road North"). */
+  body.touch-ui .hz-radarcap { width: 200px; }
   body.touch-ui .hz-waypoint { top: 140px; max-width: 200px; }
   body.touch-ui .hz-guide { top: 8px; left: calc(var(--hud-l) + 128px); right: calc(var(--hud-r) + 8px); }
   body.touch-ui .hz-prompt { max-width: calc(100% - 32px); top: 30%; }
@@ -460,6 +466,14 @@ body.touch-ui .hz-guide b { font-size: 13px; }
      minimap and standings stay out of the driving view */
   .hud.half-top .minimap, .hud.half-bottom .minimap { width: 84px; height: 84px; left: auto; right: 8px; bottom: auto; top: 8px; transform: none; }
   .hud.half-top .bottom-right, .hud.half-bottom .bottom-right { bottom: 8px; }
+}
+/* the narrowest portrait phones (360px): the level pill is ~232px wide, so
+   at 360px it starts ~4px from the 96px radar. Shrink the radar and the XP
+   bar a little instead — the XP bar stays visible, and the gap stays wide
+   enough for a two-digit level and a bigger wallet. */
+@media (orientation: portrait) and (max-width: 380px) {
+  body.touch-ui .hz-radar { width: 84px; height: 84px; }
+  body.touch-ui .hz-xpbar { width: 36px; }
 }
 
 /* Layout chooser (Settings, pause menu, first drive on a touch screen) */
