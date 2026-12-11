@@ -21,6 +21,7 @@ import { CITY, PEAKS, RIVER, LAKES, PONDS, RAILWAY, ROADS } from './worlddef.js'
 import { mulberry32, distToPolyline, coastDist } from './world.js';
 
 let T = null; // THREE, set by buildPlaces
+let Wref = null; // World, set by buildPlaces (sign grounding)
 const ANIM = { wheels: [], carousels: [], drops: [], blink: [], fires: [], socks: [] };
 const PLACED = []; // { x, z, r } footprints already claimed by this module
 export const PLACES_FOOTPRINTS = [];
@@ -203,7 +204,10 @@ function makeSign(parent, text, x, y, z, ry = 0, o = {}) {
     new T.MeshStandardMaterial({ map: textTexture(text, o.bg || '#15171d', o.fg || '#ffd23f', o.tw || 512, o.th || 128, o.font), roughness: 0.6, ...(o.emissive ? { emissive: 0xffffff, emissiveMap: null, emissiveIntensity: 0 } : {}) }));
   board.position.y = postH - 0.2;
   g.add(board);
-  g.position.set(x, y, z);
+  // Ground at the sign's own position (callers pass the landmark anchor's
+  // height, which floats/buries offset signs on slopes); o.lift keeps a
+  // sign on a slab/apron above the terrain.
+  g.position.set(x, Wref ? Wref.terrainHeight(x, z) + (o.lift || 0) : y, z);
   g.rotation.y = ry;
   parent.add(g);
   return g;
@@ -763,7 +767,7 @@ function buildBusTerminal(group, W, spot) {
     const bx = spot.x + i * 14;
     box(group, 12, 0.25, 5, 0x3c4148, bx, spot.y + 0.72, spot.z + 14); // bay apron
     box(group, 12, 0.06, 0.3, 0xf2f2f2, bx, spot.y + 0.9, spot.z + 16.2);
-    makeSign(group, `BAY ${i + 2}`, bx + 5, spot.y + 0.6, spot.z + 17, 0, { w: 3.4, h: 1.1, bg: '#2456e6', fg: '#ffffff', font: '900 56px Arial' });
+    makeSign(group, `BAY ${i + 2}`, bx + 5, spot.y + 0.6, spot.z + 17, 0, { w: 3.4, h: 1.1, lift: 0.6, bg: '#2456e6', fg: '#ffffff', font: '900 56px Arial' });
   }
   bus(group, spot.x - 14, spot.y + 0.6, spot.z + 14, 0, 0x2456e6);
 }
@@ -1547,7 +1551,7 @@ function buildMilitaryOutpost(group, W, spot) {
 
 // ------------------------------------------------------------------ assembly
 export function buildPlaces(scene, W, THREE) {
-  T = THREE;
+  T = THREE; Wref = W;
   ANIM.wheels.length = 0; ANIM.carousels.length = 0; ANIM.drops.length = 0;
   ANIM.blink.length = 0; ANIM.fires.length = 0; ANIM.socks.length = 0;
   PLACED.length = 0; PLACES_FOOTPRINTS.length = 0;

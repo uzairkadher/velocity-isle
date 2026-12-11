@@ -65,6 +65,10 @@ export class Car {
     this.wallHit = 0;        // impulse magnitude this frame (for fx/audio)
     this.carHit = 0;         // change of speed (m/s) from the last car-to-car hit (see crash.js)
     this.spinTime = 0;       // seconds the rear stays loose after a hard or off-centre hit
+    this.falling = false;    // airborne after driving off a deck/cliff edge
+    this.vy = 0;             // vertical speed while falling (m/s, negative down)
+    this.landImpact = 0;     // vertical speed of the last landing (m/s)
+    this.waterDepth = 0;     // water depth under the car this frame (open world)
     this.autopilot = false;  // finished players cruise under AI control
 
     // race bookkeeping
@@ -100,6 +104,7 @@ export class Car {
     this.vf = this.vr = 0;
     this.yawRate = 0; this.latAccel = 0; this.longAccel = 0;
     this.slide = 0; this.drifting = false; this.spinTime = 0;
+    this.falling = false; this.vy = 0; this.landImpact = 0;
     this.vel.set(0, 0, 0);
     this.updateMesh();
   }
@@ -157,6 +162,17 @@ export class Car {
     const drag = this.offroad ? 0.9 * (0.6 / offroadK) : 0.035;
     this.vf -= this.vf * drag * dt + Math.sign(this.vf) * Math.min(Math.abs(this.vf), 1.2 * dt);
     if (this.vf > effMaxS) this.vf -= (this.vf - effMaxS) * 2.5 * dt;
+    // Water (open world only; env.waterDepth is passed by Horizon): off the
+    // road in a lake/pond/river the water drags hard and caps the speed -
+    // a shallow river crossing stays possible but slow, deep water is a
+    // crawl. On a bridge deck the car is on-road, so crossings are unaffected.
+    this.waterDepth = (env.waterDepth && this.offroad && !this.falling) ? env.waterDepth(this.pos.x, this.pos.z) : 0;
+    if (this.waterDepth > 0) {
+      const cap = clamp(7 - this.waterDepth * 2, 1.8, 7);   // m/s
+      if (Math.abs(this.vf) > cap) this.vf -= Math.sign(this.vf) * (Math.abs(this.vf) - cap) * Math.min(1, 12 * dt);
+      this.vf -= this.vf * 3 * dt;
+      this.vr *= Math.exp(-2 * dt);
+    }
     if (inp.handbrake) this.vf -= Math.sign(this.vf) * Math.min(Math.abs(this.vf), 7 * dt);
 
     // ---- Tyres: grip regime vs. slide regime ----------------------------
@@ -315,12 +331,34 @@ export class Car {
       }
     }
 
-    // Elevation: sit on the road surface, pitch with it, and feel gravity on climbs
+    // Elevation: sit on the road surface, pitch with it, and feel gravity on climbs.
+    // If the ground drops away sharply (driving off a viaduct/bridge/cliff
+    // edge) the car falls under gravity instead of snapping to the ground
+    // far below, and landing scrubs speed (and reports a wallHit so the
+    // damage system feels a hard landing). Normal slopes, ramps, tunnels
+    // and jumps never drop the ground more than the threshold in one step.
     const dot = fx * samp.t.x + fz * samp.t.z;
     const grade = track.slopeAtPos(this.pos, this.trackIdx) * dot; // positive = climbing in the direction we face
-    this.pos.y = track.heightAtPos(this.pos, this.trackIdx) + 0.12;
-    this.pitch += (-Math.atan(grade) - this.pitch) * Math.min(1, dt * 12);
-    this.vf -= 9.81 * grade * 0.6 * dt;
+    const groundY = track.heightAtPos(this.pos, this.trackIdx) + 0.12;
+    if (!this.falling && groundY < this.pos.y - 2.5) { this.falling = true; this.vy = 0; }
+    if (this.falling) {
+      this.vy -= 22 * dt;
+      this.pos.y += this.vy * dt;
+      this.pitch += (clamp(this.vy * 0.01, -0.35, 0) - this.pitch) * Math.min(1, dt * 4);
+      if (this.pos.y <= groundY) {
+        this.pos.y = groundY;
+        this.landImpact = -this.vy;
+        this.falling = false; this.vy = 0;
+        if (this.landImpact > 6) {
+          this.vf *= clamp(1 - this.landImpact * 0.012, 0.35, 1);
+          this.wallHit = Math.max(this.wallHit, this.landImpact * 0.35);
+        }
+      }
+    } else {
+      this.pos.y = groundY;
+      this.pitch += (-Math.atan(grade) - this.pitch) * Math.min(1, dt * 12);
+      this.vf -= 9.81 * grade * 0.6 * dt;
+    }
 
     // Wrong way detection
     this.wrongWay = this.vf > 3 && dot < -0.3;

@@ -39,6 +39,13 @@ export function loadProfile() {
     if (!raw) return defaultProfile();
     const p = JSON.parse(raw);
     const d = defaultProfile();
+    // Hostile/corrupt values must not poison the wallet or renderer:
+    // money is a finite, non-negative number; quality is an enum.
+    if (!Number.isFinite(p.money) || p.money < 0) p.money = d.money;
+    p.settings = { ...(p.settings || {}) };
+    if (!['high', 'low'].includes(p.settings.quality)) p.settings.quality = d.settings.quality;
+    if (!Number.isFinite(p.settings.volume)) p.settings.volume = d.settings.volume;
+    p.settings.volume = Math.max(0, Math.min(1, p.settings.volume));
     const hz = { ...d.horizon, ...(p.horizon || {}) };
     hz.stats = { ...d.horizon.stats, ...(hz.stats || {}) };
     return migrateCars({ ...d, ...p, settings: { ...d.settings, ...(p.settings || {}) }, stats: { ...d.stats, ...(p.stats || {}) }, horizon: hz });

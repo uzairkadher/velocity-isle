@@ -7,6 +7,7 @@
 // Interface: buildTransport(scene, W, THREE) -> group (group.userData.transport
 // carries a verification summary), TRANSPORT_FOOTPRINTS, updateTransport(dt, t).
 import { RAILWAY, RAILWAY_STATION, FREIGHT_YARD } from './worlddef.js';
+import { inWater } from './world.js';
 
 export const TRANSPORT_FOOTPRINTS = [
   { x: 1200, z: 700, r: 45, label: 'Velocity Central Station' },
@@ -34,7 +35,7 @@ export const TRANSPORT_FOOTPRINTS = [
 const anim = { gondolas: [], funicular: null };
 
 // ------------------------------------------------------------------ small helpers (all use the passed THREE)
-function makeHelpers(THREE) {
+function makeHelpers(THREE, W) {
   const mats = {};
   const mat = (key, opts) => (mats[key] ||= new THREE.MeshStandardMaterial(opts));
   const box = (w, h, d, material) => new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
@@ -69,7 +70,9 @@ function makeHelpers(THREE) {
         `bold ${Math.round(1024 * bh / bw * 0.5)}px Arial`), roughness: 0.6,
     }));
     board.position.y = postH + bh / 2 + 0.1; g.add(board);
-    g.position.set(x, y, z); g.rotation.y = heading;
+    // Ground the sign at its own position, not the anchor's height: on a
+    // steep slope an offset sign otherwise floats metres in the air.
+    g.position.set(x, W && !opts.keepY ? W.terrainHeight(x, z) : y, z); g.rotation.y = heading;
     return g;
   }
 
@@ -151,7 +154,7 @@ function makePath(pts) {
 
 // ------------------------------------------------------------------ main build
 export function buildTransport(scene, W, THREE) {
-  const H = makeHelpers(THREE);
+  const H = makeHelpers(THREE, W);
   const { mat, box, cyl, place } = H;
   const g = new THREE.Group();
   g.name = 'transport';
@@ -174,6 +177,37 @@ export function buildTransport(scene, W, THREE) {
   // ---------------------------------------------------------- 1. railway + crossings
   const railPts = resamplePolyline(RAILWAY.points, 2);   // every 2 m, with heading
   const railGround = railPts.map(p => ({ ...p, y: W.terrainHeight(p.x, p.z) }));
+  // River bridge: where the line crosses water the track no longer dips
+  // through the river bed. Each in-water run gets a deck at bank height
+  // (+0.5 m) and the profile blends up to it over ~30 m of approach, so
+  // rails, sleepers and the train stay continuous over the span.
+  const railY = railGround.map(p => p.y);
+  const railBridges = [];
+  for (let i = 0; i < railPts.length;) {
+    if (!inWater(railPts[i].x, railPts[i].z)) { i++; continue; }
+    let j = i;
+    while (j + 1 < railPts.length && inWater(railPts[j + 1].x, railPts[j + 1].z)) j++;
+    const bankA = railGround[Math.max(0, i - 8)].y, bankB = railGround[Math.min(railPts.length - 1, j + 8)].y;
+    const deckY = Math.max(bankA, bankB) + 0.5;
+    const APPROACH = 15;   // samples (2 m each) of blend on either side
+    for (let k = Math.max(0, i - APPROACH); k <= Math.min(railPts.length - 1, j + APPROACH); k++) {
+      const edge = k < i ? (k - (i - APPROACH)) / APPROACH : k > j ? ((j + APPROACH) - k) / APPROACH : 1;
+      const t = edge * edge * (3 - 2 * edge);
+      railY[k] = Math.max(railY[k], railGround[k].y * (1 - t) + deckY * t);
+    }
+    railBridges.push({ i0: i, i1: j, deckY });
+    i = j + 1;
+  }
+  railGround.forEach((p, i) => { p.y = railY[i]; });
+  const railYAt = (x, z) => {
+    // nearest profile sample (railPts are every 2 m; linear scan is build-time only)
+    let best = 0, bd = Infinity;
+    for (let i = 0; i < railPts.length; i++) {
+      const d = (railPts[i].x - x) ** 2 + (railPts[i].z - z) ** 2;
+      if (d < bd) { bd = d; best = i; }
+    }
+    return railY[best];
+  };
   // rails: instanced boxes along 5 m resampled runs (short runs hug the terrain)
   const railRuns = resamplePolyline(RAILWAY.points, 5);
   {
@@ -186,7 +220,7 @@ export function buildTransport(scene, W, THREE) {
       const a = railRuns[i], b = railRuns[i + 1];
       const len = Math.hypot(b.x - a.x, b.z - a.z) || 0.001;
       const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
-      const my = (W.terrainHeight(a.x, a.z) + W.terrainHeight(b.x, b.z)) / 2 + 0.15;
+      const my = (railYAt(a.x, a.z) + railYAt(b.x, b.z)) / 2 + 0.15;
       const heading = Math.atan2(b.x - a.x, b.z - a.z);
       const nx = Math.cos(heading), nz = -Math.sin(heading); // lateral unit (normal)
       for (const side of [1, -1]) {
@@ -209,7 +243,7 @@ export function buildTransport(scene, W, THREE) {
       const a = railPts[i], b = railPts[i + 1];
       for (let k = 0; k < 2; k++) {
         const t = k / 2, x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
-        dummy.position.set(x, W.terrainHeight(x, z) + 0.06, z);
+        dummy.position.set(x, railY[i] * (1 - t) + railY[i + 1] * t + 0.06, z);
         dummy.rotation.set(0, a.heading, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
@@ -219,6 +253,29 @@ export function buildTransport(scene, W, THREE) {
     sleepers.count = si;
     sleepers.instanceMatrix.needsUpdate = true;
     g.add(sleepers);
+    // bridge decks + pillars under each water span
+    for (const br of railBridges) {
+      const a = railPts[br.i0], b = railPts[br.i1];
+      const len = Math.hypot(b.x - a.x, b.z - a.z) + 12;
+      const heading = Math.atan2(b.x - a.x, b.z - a.z);
+      const deck = box(3.6, 0.4, len, concrete);
+      deck.position.set((a.x + b.x) / 2, br.deckY - 0.22, (a.z + b.z) / 2);
+      deck.rotation.y = heading;
+      deck.name = 'railway-bridge-deck';
+      g.add(deck);
+      const nP = Math.max(2, Math.round(len / 12));
+      for (let k = 0; k <= nP; k++) {
+        const t = k / nP, px = a.x + (b.x - a.x) * t, pz = a.z + (b.z - a.z) * t;
+        const bed = W.terrainHeight(px, pz);
+        const h = Math.max(0.5, br.deckY - 0.4 - bed);
+        const pillar = cyl(0.55, 0.7, h, concrete, 8);
+        pillar.position.set(px, bed + h / 2, pz);
+        pillar.name = 'railway-bridge-pillar';
+        g.add(pillar);
+      }
+      summary.railBridges = summary.railBridges || [];
+      summary.railBridges.push({ x: +((a.x + b.x) / 2).toFixed(1), z: +((a.z + b.z) / 2).toFixed(1), deckY: +br.deckY.toFixed(2), spanM: +len.toFixed(1) });
+    }
   }
   // crossings: a road crosses the railway when a road sample comes within 3 m
   // of a rail point (2 m sampling on both sides, so a true crossing always lands
@@ -683,7 +740,7 @@ export function buildTransport(scene, W, THREE) {
       const y = W.terrainHeight(p.x, p.z);
       const px = 0.707, pz = -0.707; // perpendicular to the (-0.707,-0.707) track direction
       const hut = box(5, 3.2, 4, mat('funichut', { color: 0x6b4a2e, roughness: 0.85 }));
-      place(hut, p.x + px * 8, y + 1.6, p.z + pz * 8, 0.6);
+      place(hut, p.x + px * 8, W.terrainHeight(p.x + px * 8, p.z + pz * 8) + 1.6, p.z + pz * 8, 0.6);
       g.add(hut);
       g.add(H.makeSign(label, p.x + px * 8, y, p.z + pz * 8, 0.6, { w: 4, h: 1.0, bg: '#6b4a2e', fg: '#ffffff' }));
     };

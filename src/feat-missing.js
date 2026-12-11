@@ -11,7 +11,7 @@ import { PLACES_FOOTPRINTS } from './feat-places.js';
 
 export const MISSING_FOOTPRINTS = [];
 export const TREASURE_SPOTS = [
-  { id: 'treasure-1', name: 'Hidden Treasure', x: -2221, z: -1779 },
+  { id: 'treasure-1', name: 'Hidden Treasure', x: -2105, z: -1800 },   // Hidden Lake east shore (was in the lake)
   { id: 'treasure-2', name: 'Hidden Treasure', x: 826, z: -2474 },
   { id: 'treasure-3', name: 'Hidden Treasure', x: 2400, z: -800 },
   { id: 'treasure-4', name: 'Hidden Treasure', x: -1900, z: 2200 },
@@ -171,9 +171,19 @@ export function buildMissing(scene, W, THREE) {
         const p = new THREE.Mesh(new THREE.BoxGeometry(0.18, 2.2, 0.18), fenceMat);
         p.position.set(fx, gy(fx, fz) + 1.1, fz); group.add(p);
       }
-      const rail = box(len, 0.12, 0.12, 0x777777);
-      rail.position.set((x0 + x1) / 2, gy((x0 + x1) / 2, (z0 + z1) / 2) + 2.1, (z0 + z1) / 2);
-      rail.rotation.y = Math.atan2(-(z1 - z0), x1 - x0); group.add(rail);
+      // segmented top rail following the post heights (one straight rail
+      // floated/buried where the ground rolls under the fence line)
+      for (let i = 0; i < n; i++) {
+        const ax = x0 + (x1 - x0) * i / n, az = z0 + (z1 - z0) * i / n;
+        const bx = x0 + (x1 - x0) * (i + 1) / n, bz = z0 + (z1 - z0) * (i + 1) / n;
+        const ay = gy(ax, az) + 2.1, by = gy(bx, bz) + 2.1;
+        const segLen = Math.hypot(bx - ax, bz - az, by - ay);
+        const rail = box(segLen, 0.12, 0.12, 0x777777);
+        rail.position.set((ax + bx) / 2, (ay + by) / 2, (az + bz) / 2);
+        rail.rotation.y = Math.atan2(-(bz - az), bx - ax);
+        rail.rotation.z = Math.atan2(by - ay, Math.hypot(bx - ax, bz - az));
+        group.add(rail);
+      }
     };
     fenceRun(2720, -1370, 2720, -1030); fenceRun(2720, -1370, 2785, -1370); fenceRun(2720, -1030, 2785, -1030);
     const s = sign('ISLE AIRBASE', 14, 1.6, 3.2);
@@ -190,7 +200,7 @@ export function buildMissing(scene, W, THREE) {
     put(group, box(14, 0.6, 10, 0xff6b1a), s.x, y + 5.3, s.z); // canopy
     for (const px of [-3, 3]) { put(group, box(1, 1.6, 0.8, 0xd8d3c8), s.x + px, y + 0.8, s.z); put(group, box(1.1, 0.5, 0.9, 0xff6b1a), s.x + px, y + 1.85, s.z); }
     const sg = sign('PETROL', 8, 1.4, 3.4);
-    sg.position.set(s.x, y, s.z + 12); group.add(sg);
+    sg.position.set(s.x, gy(s.x, s.z + 12), s.z + 12); group.add(sg);
     fp(label, s.x, s.z, 18);
     return s;
   };
@@ -213,7 +223,7 @@ export function buildMissing(scene, W, THREE) {
     }
     put(group, box(10, 4, 6, 0xc8b89a), s.x + 16, y + 2, s.z + 8); // rest building
     const sg = sign('TRUCK STOP', 10, 1.5, 3.4);
-    sg.position.set(s.x, y, s.z + 19); group.add(sg);
+    sg.position.set(s.x, gy(s.x, s.z + 19), s.z + 19); group.add(sg);
     fp('truck-stop', s.x, s.z, 28);
   }
 
@@ -226,7 +236,7 @@ export function buildMissing(scene, W, THREE) {
     put(group, box(16.5, 0.7, 10.5, 0x6a7a6a), s.x, y + 6.3, s.z - 4);
     put(group, box(8, 4.5, 0.5, 0x3a4a5a), s.x, y + 2.25, s.z + 1.2); // roller door
     const sg = sign('WORKSHOP', 9, 1.5, 3.4);
-    sg.position.set(s.x, y, s.z + 12); group.add(sg);
+    sg.position.set(s.x, gy(s.x, s.z + 12), s.z + 12); group.add(sg);
     fp('workshop', s.x, s.z, 16);
   }
 
@@ -249,7 +259,7 @@ export function buildMissing(scene, W, THREE) {
     put(group, box(0.1, 8, 0.1, 0x333333), kx - 10, ky + 22, kz);
     put(group, box(1, 1, 1, 0x333333), kx - 10, ky + 17.5, kz);
     const sg = sign('CONSTRUCTION', 10, 1.5, 3.2);
-    sg.position.set(s.x, y, s.z + 14); group.add(sg);
+    sg.position.set(s.x, gy(s.x, s.z + 14), s.z + 14); group.add(sg);
     fp(label, s.x, s.z, 20);
   };
   construction(1577, 1890, 'construction-1');
@@ -284,7 +294,7 @@ export function buildMissing(scene, W, THREE) {
     // sandbags for the military posts
     if (military) for (let i = 0; i < 6; i++) put(group, box(1.2, 0.5, 0.7, 0x8a7a5a), bx + nx * (i - 2.5) * 1.4, by + 0.25, bz + nz * (i - 2.5) * 1.4, rotY);
     const sg = sign(military ? 'MILITARY CHECKPOINT' : 'POLICE CHECKPOINT', 14, 1.6, 3.2);
-    sg.position.set(px + nx * (s ? s.hw + 4 : 8), y, pz + nz * (s ? s.hw + 4 : 8)); sg.rotation.y = rotY; group.add(sg);
+    sg.position.set(px + nx * (s ? s.hw + 4 : 8), gy(px + nx * (s ? s.hw + 4 : 8), pz + nz * (s ? s.hw + 4 : 8)), pz + nz * (s ? s.hw + 4 : 8)); sg.rotation.y = rotY; group.add(sg);
     fp(label, px, pz, 14);
   };
   checkpoint(1900, 2125, 'police-city', false);   // Cannery Row, city south road

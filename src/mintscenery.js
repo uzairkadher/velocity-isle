@@ -505,7 +505,7 @@ export function addMintSceneryForWorld(group, world, city, quality = 'high') {
   const shopSpot = (x, z, rot) => {
     for (const [dx, dz] of [[0, 0], [-25, 0], [25, 0], [0, -25], [0, 25], [-50, 0], [50, 0], [-25, -25], [25, 25], [-50, -50], [50, 50]]) {
       const cx = x + dx, cz = z + dz;
-      if (!nearRoad(cx, cz, 12) && !inCity(cx, cz)) return { x: cx, z: cz, rot, s: 1, y: hAt(cx, cz) };
+      if (!nearRoad(cx, cz, 12) && !inCity(cx, cz) && !inWater(cx, cz, 6)) return { x: cx, z: cz, rot, s: 1, y: hAt(cx, cz) };
     }
     return null;
   };
@@ -523,7 +523,7 @@ export function addMintSceneryForWorld(group, world, city, quality = 'high') {
     const s = world.samples[i];
     const side = (Math.floor(i / 40) % 2) ? 1 : -1;
     const x = s.p.x + s.n.x * side * (s.hw + 1.6), z = s.p.z + s.n.z * side * (s.hw + 1.6);
-    if (inCity(x, z)) continue;
+    if (inCity(x, z) || inWater(x, z, 2)) continue;   // never plant roadside props in a lake/river (bridge decks)
     lamps.push({ x, z, rot: rand() * Math.PI * 2, s: 1, y: hAt(x, z) });
   }
   place('lamp', lamps);
@@ -555,7 +555,7 @@ export function addMintSceneryForWorld(group, world, city, quality = 'high') {
     if (!road || road.kind !== 'highway') continue;
     const side = (Math.floor(i / 8) % 2) ? 1 : -1;
     const x = s.p.x + s.n.x * side * (s.hw + 1.8), z = s.p.z + s.n.z * side * (s.hw + 1.8);
-    if (inCity(x, z)) continue;
+    if (inCity(x, z) || inWater(x, z, 2)) continue;
     rails.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
   }
   place('guardrail', rails);
@@ -566,7 +566,7 @@ export function addMintSceneryForWorld(group, world, city, quality = 'high') {
     const road = world.roadOf(i);
     if (!road || road.kind !== 'highway') continue;
     const x = s.p.x + s.n.x * (s.hw + 8), z = s.p.z + s.n.z * (s.hw + 8);
-    if (inCity(x, z)) continue;
+    if (inCity(x, z) || inWater(x, z, 2)) continue;
     boards.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
   }
   place('billboard', boards);
@@ -576,7 +576,7 @@ export function addMintSceneryForWorld(group, world, city, quality = 'high') {
     const s = world.samples[i];
     const side = (Math.floor(i / 150) % 2) ? 1 : -1;
     const x = s.p.x + s.n.x * side * (s.hw + 1.2), z = s.p.z + s.n.z * side * (s.hw + 1.2);
-    if (inCity(x, z)) continue;
+    if (inCity(x, z) || inWater(x, z, 2)) continue;
     signs.push({ x, z, rot: s.heading + Math.PI, s: 1, y: hAt(x, z) });
   }
   place('streetSign', signs);

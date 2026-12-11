@@ -8,6 +8,7 @@ import { HUD } from './hud.js';
 import { DriftFx, FlameFx } from './fx.js';
 import { buildSun, aimSun, buildEnvironment, disposeEnvironment, disposeScene, releaseShadowTextures, updateChaseCamera, snapChaseCamera, fitFov } from './scenekit.js';
 import { buildSky, buildBackdrop } from './sky.js';
+import { fmtTime } from './util.js';
 
 const clamp = THREE.MathUtils.clamp;
 

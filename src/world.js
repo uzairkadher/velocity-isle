@@ -131,6 +131,19 @@ export function inWater(x, z, margin = 0) {
   }
   return false;
 }
+/** Approximate water depth (m) at (x, z): 0 on dry land, ~1-3 in the river
+ * channel, up to the lake/pond bowl depth at the centre. Used for water
+ * drag on the car; not a rendering height. */
+export function waterDepth(x, z) {
+  let depth = 0;
+  for (const L of [...LAKES, ...PONDS]) {
+    const d = Math.hypot(x - L.x, z - L.z);
+    if (d < L.r) depth = Math.max(depth, L.depth * (1 - d / L.r));
+  }
+  const rd = distToPolyline(x, z, RIVER.points), rw = RIVER.width / 2;
+  if (rd < rw) depth = Math.max(depth, RIVER.depth * (1 - rd / rw));
+  return depth;
+}
 /** A point `offset` metres seaward of the coast at angle th. */
 export function coastPointAt(th, offset = 0) {
   const c = Math.cos(th), s = Math.sin(th);
@@ -1085,7 +1098,10 @@ export class World {
     // crossing a pad pulls the ground down to the road's height, so a runway
     // there would dip where the road crosses it. These two strips are clear.
     pad(-700, 2500, 600, 30, false);  // airport runway (E-W)
-    pad(2800, -1200, 500, 30, true);  // airbase runway (N-S)
+    // airbase runway (N-S): the pad is widened west to cover the apron,
+    // hangars, jets and fence (x 2715-2820), not just the 30 m runway
+    // strip, so none of them float over or bury into the rolling desert.
+    this.pads.push({ x0: 2715, z0: -1450, x1: 2820, z1: -950, y: this.baseHeight(2800, -1200) });
   }
 
   /** A venue per championship on a quiet stretch of its road, with a gantry across it like an event. */

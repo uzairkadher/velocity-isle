@@ -23,7 +23,7 @@
 // player. Fuel empty -> coast, R reset refuels to 25%. Damage never disables
 // the car. Busted -> respawn + fine, free to drive again.
 import * as THREE from 'three';
-import { mulberry32 } from './world.js';
+import { mulberry32, inWater } from './world.js';
 import { RAILWAY, RIVER } from './worlddef.js';
 import { CARS } from './data.js';
 
@@ -830,7 +830,14 @@ export class Systems {
     for (let i = 0; i < 3; i++) {
       const p = this._railPointAt(Math.max(0, tr.s - i * 12 * tr.dir));
       const car = tr.cars[i];
-      car.position.set(p.x, this._groundY(p.x, p.z) + 0.5, p.z);
+      // over the river bridge the train rides at deck (bank) height, not
+      // down through the river bed with the terrain
+      let gy = this._groundY(p.x, p.z);
+      if (inWater(p.x, p.z)) {
+        const sx = Math.sin(p.heading) * 22, sz = Math.cos(p.heading) * 22;
+        gy = Math.max(gy, this._groundY(p.x + sx, p.z + sz) + 0.5, this._groundY(p.x - sx, p.z - sz) + 0.5);
+      }
+      car.position.set(p.x, gy + 0.5, p.z);
       car.rotation.y = p.heading + (tr.dir < 0 ? Math.PI : 0);
     }
   }

@@ -2,7 +2,7 @@
 // player, with the circuits as drive-up events, speed traps, drift zones, speed
 // zones and bonus boards. Progress lives in profile.horizon.
 import * as THREE from 'three';
-import { World, fbm, smoothstep, mulberry32, coastDist, inWater } from './world.js';
+import { World, fbm, smoothstep, mulberry32, coastDist, inWater, waterDepth } from './world.js';
 import { Car } from './car.js';
 import { disposeCarMesh } from './carmodels.js';
 import { DriftFx, FlameFx } from './fx.js';
@@ -186,6 +186,24 @@ export class Horizon {
     this._makeCar();
     this.car.trackIdx = idx;
     this.car.place(x, z, heading, y);
+    // Systems (police/missions/fuel/damage/business) captured the old car
+    // object at build time: point them at the new car, move the meshes they
+    // parented to the old car (spoiler, bus/truck shells) across, and rebase
+    // the damage/vehicle-switch stat copies on the new car's stats.
+    if (this.systems) {
+      const sys = this.systems;
+      sys.car = this.car;
+      for (const m of [sys._spoiler, sys._busShell, sys._truckShell]) if (m) this.car.mesh.add(m);
+      if (sys.vehicleMode && sys.vehicleMode !== 'car') {
+        sys.vehicleMode = 'car';
+        if (sys._busShell) sys._busShell.visible = false;
+        if (sys._truckShell) sys._truckShell.visible = false;
+      }
+      sys._savedStats = { ...this.car.stats };
+      sys._baseMax = this.car.stats.maxSpeed;
+      sys._baseGrip = this.car.stats.grip;
+      sys._prevVf = 0;
+    }
     snapChaseCamera(this.camera, this.car, this.tmp2);
   }
 
@@ -480,7 +498,7 @@ export class Horizon {
     this.eventRings = [];
     for (const e of W.events) {
       const s = W.samples[e.idx];
-      g.add(makeSign(e.name, e.track.kind === 'stage' ? '#3ddc84' : '#ff6b1a', e.x, e.y, e.z, s.heading + Math.PI / 2 * e.side));
+      g.add(makeSign(e.name, e.track.kind === 'stage' ? '#3ddc84' : '#ff6b1a', e.x, W.terrainHeight(e.x, e.z), e.z, s.heading + Math.PI / 2 * e.side));
       g.add(makeBeam(e.track.kind === 'stage' ? 0x3ddc84 : 0xff8a3d, e.x, e.y, e.z, 70));
       const ring = new THREE.Mesh(new THREE.RingGeometry(Math.max(6, s.hw + 1) - 1.4, Math.max(6, s.hw + 1), 48), new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false }));
       ring.rotation.x = -Math.PI / 2; ring.position.set(s.p.x, s.p.y + W.roadOf(e.idx).yOff + 0.06, s.p.z);
@@ -491,7 +509,7 @@ export class Horizon {
       const s = W.samples[c.idx];
       const gt = makeGantry(s.hw * 2 + 8, c.name, '#4a3600', '#ffd23f', 7.4);
       gt.position.set(s.p.x, s.p.y, s.p.z); gt.rotation.y = s.heading; g.add(gt);
-      g.add(makeSign(c.name, '#ffd23f', c.x, c.y, c.z, s.heading + Math.PI / 2));
+      g.add(makeSign(c.name, '#ffd23f', c.x, W.terrainHeight(c.x, c.z), c.z, s.heading + Math.PI / 2));
       g.add(makeBeam(0xffd23f, c.x, c.y, c.z, 110));
       const ring = new THREE.Mesh(new THREE.RingGeometry(Math.max(6, s.hw + 1) - 1.4, Math.max(6, s.hw + 1), 48), new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.7, side: THREE.DoubleSide, depthWrite: false }));
       ring.rotation.x = -Math.PI / 2; ring.position.set(s.p.x, s.p.y + W.roadOf(c.idx).yOff + 0.06, s.p.z);
@@ -838,7 +856,7 @@ export class Horizon {
     const prevPos = this.tmp.copy(car.pos);
     const steps = 2, sdt = dt / steps;
     for (let s = 0; s < steps; s++) {
-      car.update(sdt, { track: this.world, live: true });
+      car.update(sdt, { track: this.world, live: true, waterDepth });
       this._collideWorld(car);
     }
     this.traffic.update(dt);
@@ -927,8 +945,10 @@ export class Horizon {
       const vn = car.vel.x * nx + car.vel.z * nz;
       if (vn < 0) { hit = Math.max(hit, -vn); car.vel.x -= nx * vn * 1.3; car.vel.z -= nz * vn * 1.3; }
     };
-    // wading out to sea: pushed back toward the beach
-    const DEEP = -20;
+    // wading out to sea: pushed back toward the beach at the shoreline
+    // itself, so the beach is drivable to the water's edge but the car
+    // stops before it submerges (the old -20 let it sink ~2 m under).
+    const DEEP = 14;
     const d = coastDist(car.pos.x, car.pos.z);
     if (d < DEEP) {
       const e = 3;
