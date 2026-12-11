@@ -10,15 +10,15 @@
 //  - Everything cross-origin (Google Fonts, CrazyGames SDK): never cached here;
 //    the browser's own HTTP cache handles those.
 //
-// The cache name bumps with every ?v= deploy (v5 now). Registration is in
+// The cache name bumps with every ?v= deploy (v6 now). Registration is in
 // main.js (after the menu shows) and is best-effort: if it fails, the game
 // works exactly as before, just without the offline cache.
-const CACHE = 'velocity-isle-v5';
+const CACHE = 'velocity-isle-v6';
 const CORE = [
   './',
   './index.html',
-  './style.css?v=5',
-  './dist/main.js?v=5',
+  './style.css?v=6',
+  './dist/main.js?v=6',
   './vendor/three.module.js',
   './site.webmanifest',
 ];
