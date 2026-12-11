@@ -1,0 +1,1 @@
+export const PLATFORM_CONFIG={savePrefix:"velocityisle.",ghostPrefix:"velocityisle.ghost.",initTimeout:12e3};
