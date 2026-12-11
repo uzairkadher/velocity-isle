@@ -50,14 +50,14 @@
   <!-- ?v= bump on every deploy: the entry files are the ones a phone browser
        can hold past GitHub Pages' 10-minute cache, so a new version forces a
        fresh fetch of the CSS and the module graph's root (see FIX2-REPORT). -->
-  <link rel="stylesheet" href="./style.css?v=4" />
+  <link rel="stylesheet" href="./style.css?v=5" />
   <!-- without JavaScript the loading screen would never clear: show the About section instead -->
   <noscript><style>#loading { display: none; }</style></noscript>
   <script type="importmap">
     { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
   </script>
   <link rel="modulepreload" href="./vendor/three.module.js" />
-  <link rel="modulepreload" href="./dist/main.js?v=4" />
+  <link rel="modulepreload" href="./dist/main.js?v=5" />
   <!-- CrazyGames SDK v3: async so it never blocks the page. The platform layer in
        src/platform/ uses it on CrazyGames and falls back to the web platform elsewhere. -->
   <script async src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
@@ -136,7 +136,7 @@
        lands for 8 s it says so instead of looking stuck. -->
   <script>
     (function () {
-      var TOTAL = 265900; // PERF-TOTAL: expected menu wire bytes (gzipped JS+CSS); updated by tools/build-dist.mjs
+      var TOTAL = 265901; // PERF-TOTAL: expected menu wire bytes (gzipped JS+CSS); updated by tools/build-dist.mjs
       var loaded = 0, lastName = '', stallTimer = null;
       var sub = document.querySelector('#loading .sub');
       function fmt(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB'; }
@@ -243,6 +243,6 @@
     </div>
   </section>
 
-  <script type="module" src="./dist/main.js?v=4"></script>
+  <script type="module" src="./dist/main.js?v=5"></script>
 </body>
 </html>
