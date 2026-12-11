@@ -376,6 +376,7 @@ export class WorldMap {
     this.dirtyBase = true;
     this.time = 0;
     this.terrain = terrainLayer(this.world);
+    this._injectPopCss();
     this._buildDom(host);
     this.resize();
     // open centred on the player at a zoom that shows the surroundings, like the games do
@@ -387,6 +388,24 @@ export class WorldMap {
     this._renderMissions();
     this.last = performance.now();
     this.raf = requestAnimationFrame(() => this._frame());
+  }
+
+  // Map pop-ups (filters + missions) live in this file only, so the map UI
+  // stays self-contained: the filter chips and the mission list sit behind
+  // buttons and the map canvas stays clear.
+  _injectPopCss() {
+    if (document.getElementById('hzmap-pop-css')) return;
+    const st = document.createElement('style');
+    st.id = 'hzmap-pop-css';
+    st.textContent = [
+      '.hzmap .hzmap-mapbtns { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 6px; z-index: 5; }',
+      '.hzmap .hzmap-mapbtns button.has-active { border-color: var(--accent-2); color: var(--accent-2); }',
+      '.hzmap .hzmap-legend.hzmap-legend-pop { left: 12px; right: 70px; bottom: 60px; transform: none; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; max-width: none; }',
+      '.hzmap .hzmap-missions-pop { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(340px, calc(100% - 24px)); max-height: calc(100% - 120px); overflow: auto; z-index: 6; display: flex; flex-direction: column; gap: 8px; }',
+      '.hzmap .hzmap-missions-pop .hzmap-card { margin: 0; }',
+      '.hzmap .hzmap-missions-pop [data-missions-close] { align-self: flex-end; }',
+    ].join('\n');
+    document.head.appendChild(st);
   }
 
   _buildDom(host) {
@@ -415,9 +434,13 @@ export class WorldMap {
               <div><span>Distance driven</span><b>${sum.distance.toFixed(1)} km</b></div>
             </div>
           </details>
-          <div class="hzmap-card" data-missions></div>
         </div>
-        <div class="hzmap-legend">${FILTERS.map(f => `<button class="hzmap-chip${this.filters[f.id] ? ' on' : ''}" data-filter="${f.id}"><canvas width="44" height="44"></canvas>${f.label}</button>`).join('')}</div>
+        <div class="hzmap-mapbtns">
+          <button class="small" data-filters-btn>Filters</button>
+          <button class="small" data-missions-btn>Missions</button>
+        </div>
+        <div class="hzmap-legend hzmap-legend-pop hidden" data-filters-pop>${FILTERS.map(f => `<button class="hzmap-chip${this.filters[f.id] ? ' on' : ''}" data-filter="${f.id}"><canvas width="44" height="44"></canvas>${f.label}</button>`).join('')}</div>
+        <div class="hzmap-missions-pop hidden" data-missions-pop><div class="hzmap-card" data-missions></div><button class="small ghost" data-missions-close>Close</button></div>
         <div class="hzmap-zoom"><button data-zoom="1" title="Zoom in" aria-label="Zoom in"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M10 4v12M4 10h12"/></svg></button><button data-zoom="-1" title="Zoom out" aria-label="Zoom out"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 10h12"/></svg></button><button data-center title="Centre on your car (C)" aria-label="Centre on your car"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="10" cy="10" r="6.5" stroke-width="2"/><circle cx="10" cy="10" r="2.2" fill="currentColor" stroke="none"/></svg></button></div>
         <div class="hzmap-scale"><i></i><span></span></div>
         <div class="hzmap-hints">Drag to pan · Scroll to zoom · Click a marker or road to select · Double-click sets a waypoint · Right-click clears it · <kbd>C</kbd> centre · <kbd>G</kbd> nearest garage · <kbd>M</kbd> close</div>
@@ -512,6 +535,24 @@ export class WorldMap {
       if (!b || b.disabled) return;
       const sys = this.hz.systems;
       if (sys && sys.acceptMission(b.dataset.acceptMission)) { this.app.audio.click(); this._renderMissions(); }
+    });
+    this._filtersPop = this.root.querySelector('[data-filters-pop]');
+    this._missionsPop = this.root.querySelector('[data-missions-pop]');
+    this._missionsBtn = this.root.querySelector('[data-missions-btn]');
+    this.root.querySelector('[data-filters-btn]').addEventListener('click', () => {
+      this.app.audio.click();
+      this._missionsPop.classList.add('hidden');
+      this._filtersPop.classList.toggle('hidden');
+    });
+    this._missionsBtn.addEventListener('click', () => {
+      this.app.audio.click();
+      this._filtersPop.classList.add('hidden');
+      if (this._missionsPop.classList.contains('hidden')) this._renderMissions();
+      this._missionsPop.classList.toggle('hidden');
+    });
+    this.root.querySelector('[data-missions-close]').addEventListener('click', () => {
+      this.app.audio.click();
+      this._missionsPop.classList.add('hidden');
     });
     this.root.querySelectorAll('[data-zoom]').forEach(b => b.addEventListener('click', () => this._zoomAt(this.w / 2, this.h / 2, +b.dataset.zoom > 0 ? 1.5 : 1 / 1.5)));
     this.root.querySelector('[data-center]').addEventListener('click', () => this.centerOnPlayer());
@@ -695,6 +736,7 @@ export class WorldMap {
     box.style.display = '';
     const typeName = (t) => ({ delivery: 'Delivery', taxi: 'Taxi', 'time-trial': 'Time trial' }[t] || t);
     const active = sys.getActiveMission(), hud = sys.getMissionHud();
+    if (this._missionsBtn) { this._missionsBtn.classList.toggle('has-active', !!active); this._missionsBtn.textContent = active ? 'Missions • Active' : 'Missions'; }
     let html = '<h4>Missions</h4>';
     if (active) {
       html += `<div class="meta" style="margin-top:6px">Active: <b>${typeName(active.type)}</b> · ${hud ? `${hud.dist} m away · ${hud.timeLeft}s left` : ''} · reward ${active.reward} coins</div>`
@@ -749,6 +791,10 @@ export class WorldMap {
     const dt = Math.min(0.05, (now - this.last) / 1000);
     this.last = now;
     this.time += dt;
+    if (this._missionsPop && !this._missionsPop.classList.contains('hidden') && (!this._lastMissionRender || now - this._lastMissionRender > 1000)) {
+      this._lastMissionRender = now;
+      this._renderMissions();
+    }
     this._input(dt);
     this._draw();
     this.raf = requestAnimationFrame(() => this._frame());

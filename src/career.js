@@ -1,5 +1,5 @@
 import { CARS, SERIES, UPGRADES, AI_DRIVERS, AI_COLORS, POINTS, RETIRED_CARS, PAINT_COST, upgradeCost, effectiveStats, getCar, getSeries } from './data.js';
-import { levelForXp } from './worlddef.js';
+import { levelForXp } from './data.js';
 import { platform } from './platform/index.js';
 
 // All saves go through the platform layer: the portal's Data module on the portal,

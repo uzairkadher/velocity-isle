@@ -435,9 +435,6 @@ export const GARAGES = [
   { id: 'tune-coast', type: 'tuning', name: 'Shoreline Tuning', road: 'coast', at: [-1450, 2280] },
 ];
 
-/** Prize money by finishing position for an event, scaled by the field size. */
-export const EVENT_PRIZE = [6000, 4200, 3000, 2200, 1600, 1200, 900, 700, 500, 400, 300, 200];
-
 /** Speed traps: a camera gantry; the star rating is by the speed through it. Thresholds are km/h for 1/2/3 stars. */
 export const TRAPS = [
   { id: 'trap-ring-s', road: 'ring', t: 0.18, stars: [130, 180, 220] },
@@ -475,9 +472,6 @@ export const SPEEDZONES = [
 export const BOARD_COUNT = 40;
 export const BOARD_XP = 250;
 
-/** XP needed to reach each level; beyond the table it grows by the last step. */
-export function levelForXp(xp) {
-  let lvl = 1, need = 1500;
-  while (xp >= need) { xp -= need; lvl++; need = Math.round(need * 1.18); }
-  return { level: lvl, into: xp, need };
-}
+// PERF: levelForXp and EVENT_PRIZE live in data.js now (moved verbatim);
+// re-exported here so the world code keeps importing them from here.
+export { levelForXp, EVENT_PRIZE } from './data.js';

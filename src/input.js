@@ -243,6 +243,21 @@ export class Input {
       </div>
       <button type="button" class="tc-btn tc-fs" data-tc="fullscreen" aria-label="Full screen">Full</button>`;
     document.body.appendChild(el);
+    // NITRO sits directly above GAS (same column) so the right thumb slides
+    // straight up onto it without lifting. Lifting off GAS drops the throttle,
+    // and nitro only boosts while the throttle is down, so the old diagonal
+    // slide across DRIFT/BRAKE never boosted. Injected here (not style.css)
+    // so it stays with the touch controls it positions.
+    if (!document.getElementById('tc-pedal-css')) {
+      const st = document.createElement('style');
+      st.id = 'tc-pedal-css';
+      st.textContent = `
+#touch-controls .tc-pedal.nitro { right: 0; bottom: 158px; width: 96px; height: 44px; }
+#touch-controls.swap .tc-pedal.nitro { right: auto; left: 0; }
+#touch-controls.autogas .tc-pedal.nitro { right: 0; bottom: 138px; width: 96px; height: 44px; }
+#touch-controls.swap.autogas .tc-pedal.nitro { right: auto; left: 0; }`;
+      document.head.appendChild(st);
+    }
     this.touchEl = el;
     this.touchVisible = false;
     this.touchPrefs = { ...TOUCH_DEFAULTS };

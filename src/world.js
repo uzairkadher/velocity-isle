@@ -15,11 +15,21 @@ import { getSeries } from './data.js';
 const SPACING = 2;
 
 // ------------------------------------------------------------------ Noise
+// PERF: hash2 is a pure function of its integer lattice coords, called tens of
+// thousands of times per World build (fbm -> vnoise -> 4x hash2) and again per
+// frame by ground colours; memoize it. Two-level Map: no key collisions, and
+// the lattice points are bounded by the world extent, so the cache converges.
+const _hash2Cache = new Map();
 function hash2(ix, iz) {
+  let row = _hash2Cache.get(ix);
+  if (row) { const v = row.get(iz); if (v !== undefined) return v; }
+  else { row = new Map(); _hash2Cache.set(ix, row); }
   let h = (Math.imul(ix, 374761393) + Math.imul(iz, 668265263)) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
   h ^= h >>> 16;
-  return (h >>> 0) / 4294967296;
+  const v = (h >>> 0) / 4294967296;
+  row.set(iz, v);
+  return v;
 }
 function vnoise(x, z) {
   const ix = Math.floor(x), iz = Math.floor(z);
@@ -487,14 +497,24 @@ export class World {
     }
   }
 
+  // PERF: numeric cell keys (string keys cost a template + hash per lookup, and
+  // nearestGlobal is called tens of thousands of times per build). Cell coords
+  // are in [-70, 70], so (cx+128)*256+(cz+128) is collision-free.
+  _cellKey(cx, cz) { return (cx + 128) * 256 + (cz + 128); }
+
   _buildGrid() {
     this.cell = 40;
     this.grid = new Map();
+    this.cellRoads = new Map();   // cell key -> Set of road indices passing through it
     this.samples.forEach((s, i) => {
-      const key = `${Math.floor(s.p.x / this.cell)},${Math.floor(s.p.z / this.cell)}`;
+      const cx = Math.floor(s.p.x / this.cell), cz = Math.floor(s.p.z / this.cell);
+      const key = this._cellKey(cx, cz);
       let list = this.grid.get(key);
       if (!list) { list = []; this.grid.set(key, list); }
       list.push(i);
+      let roads = this.cellRoads.get(key);
+      if (!roads) { roads = new Set(); this.cellRoads.set(key, roads); }
+      roads.add(s.road);
     });
   }
 
@@ -506,8 +526,17 @@ export class World {
     for (let i = 0; i < this.samples.length; i++) {
       const s = this.samples[i];
       const cx = Math.floor(s.p.x / this.cell), cz = Math.floor(s.p.z / this.cell);
+      // PERF: a junction needs another road within 6 m, i.e. in the same or an
+      // adjacent cell (cells are 40 m). If no other road passes through the 3x3
+      // cells, this sample cannot pair with anything: skip the scan entirely.
+      let otherRoad = false;
+      for (let dx = -1; dx <= 1 && !otherRoad; dx++) for (let dz = -1; dz <= 1; dz++) {
+        const roads = this.cellRoads.get(this._cellKey(cx + dx, cz + dz));
+        if (roads) for (const r of roads) if (r !== s.road) { otherRoad = true; break; }
+      }
+      if (!otherRoad) continue;
       for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
-        const list = this.grid.get(`${cx + dx},${cz + dz}`);
+        const list = this.grid.get(this._cellKey(cx + dx, cz + dz));
         if (!list) continue;
         for (const j of list) {
           const o = this.samples[j];
@@ -841,7 +870,7 @@ export class World {
     for (let ring = 0; ring <= maxRing; ring++) {
       for (let dx = -ring; dx <= ring; dx++) for (let dz = -ring; dz <= ring; dz++) {
         if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
-        const list = this.grid.get(`${cx + dx},${cz + dz}`);
+        const list = this.grid.get(this._cellKey(cx + dx, cz + dz));
         if (!list) continue;
         for (const i of list) {
           const s = this.samples[i];
@@ -1275,6 +1304,24 @@ export class World {
 
   _buildCity() {
     this.buildings = [];
+    // PERF: the overlap check below ran over every placed building for every
+    // candidate (tens of thousands of candidates x up to 230 buildings). Bucket
+    // placed buildings into an 80 m grid and check only the 3x3 cells around the
+    // candidate: the overlap radius is at most (37.6+37.6)*0.8+5 = 65.2 m
+    // (largest footprint 53.2 m), so every building that could overlap is in
+    // those cells; the exact distance test still decides. Identical results.
+    const BCELL = 80;
+    const bGrid = new Map();
+    const bKey = (x, z) => (Math.floor(x / BCELL) + 128) * 256 + (Math.floor(z / BCELL) + 128);
+    const bNear = (x, z, half) => {
+      const cx = Math.floor(x / BCELL), cz = Math.floor(z / BCELL);
+      for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+        const list = bGrid.get((cx + dx + 128) * 256 + (cz + dz + 128));
+        if (!list) continue;
+        for (const b of list) if (Math.hypot(b.x - x, b.z - z) < (b.r + half) * 0.8 + GAP) return true;
+      }
+      return false;
+    };
     this.plazas = CITY_PLAZAS.map(([i, j]) => {
       const c = [cityNode(i, j), cityNode(i + 1, j), cityNode(i, j + 1), cityNode(i + 1, j + 1)];
       return { x: c.reduce((a, p) => a + p[0], 0) / 4, z: c.reduce((a, p) => a + p[1], 0) / 4, r: 30 };
@@ -1296,7 +1343,7 @@ export class World {
       // the outskirts are one row along each side: none diagonally past the rounded corners
       const outX = x < CITY.x0 || x > CITY.x1, outZ = z < CITY.z0 || z > CITY.z1, outskirts = outX || outZ;
       if ((outX && outZ) || (outskirts && near.dist - s.hw > M)) return false;
-      if (this.buildings.some(b => Math.hypot(b.x - x, b.z - z) < (b.r + half) * 0.8 + GAP)) return false;
+      if (bNear(x, z, half)) return false;
       if (this.plazas.some(q => Math.hypot(q.x - x, q.z - z) < q.r + half * 0.7)) return false;
       // leave room for the garages placed later (Velocity Motors stands on the outskirts)
       if (GARAGES.some(g => g.at && Math.hypot(g.at[0] - x, g.at[1] - z) < 80 + half)) return false;
@@ -1306,7 +1353,12 @@ export class World {
       const h = style === 'warehouse' ? 7 + hr * 6 : style === 'shop' ? 6 + hr * 10
         : style === 'apartment' ? 12 + hr * 18 : style === 'house' ? 6 + hr * 6
         : 45 + hr * 90;
-      this.buildings.push({ x, z, w, d, h, hw: w / 2, hd: d / 2, r: half, rot: s.heading, mat, style });
+      const b = { x, z, w, d, h, hw: w / 2, hd: d / 2, r: half, rot: s.heading, mat, style };
+      this.buildings.push(b);
+      const bk = bKey(x, z);
+      let bl = bGrid.get(bk);
+      if (!bl) { bl = []; bGrid.set(bk, bl); }
+      bl.push(b);
       return true;
     };
     // 1. A loose grid, centred on the city, with a few gaps left for plazas

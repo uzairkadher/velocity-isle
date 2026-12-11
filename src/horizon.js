@@ -17,6 +17,7 @@ import { addMintSceneryForWorld } from './mintscenery.js';
 import { roadTextures, roadTexturesReady } from './roadtex.js';
 import { Batcher } from './batcher.js';
 import { getCar, getSeries, PLAYER_COLORS } from './data.js';
+import { speckleGrain } from './util.js';
 import { getTrack } from './tracks.js';
 import { playerStats, seriesState, seriesLock, paintOf } from './career.js';
 import { getControl } from './input.js';
@@ -48,16 +49,8 @@ export class Horizon {
     this.prog = this.profile.horizon;
     this.highQ = this.quality !== 'low';
 
-    this.world = new World();
     this.scene = new THREE.Scene();
     this.batcher = new Batcher(this.scene);   // chunk meshes, one draw call per shared material
-    const th = this.world.theme;
-    this.scene.fog = new THREE.Fog(th.fog, 300, 1900);
-    buildSky(this.scene, th);
-    this.sun = buildSun(this.scene, th, this.highQ, 100);
-    this.envTex = buildEnvironment(this.renderer, th);
-    this.scene.environment = this.envTex;
-    this.scene.environmentIntensity = 0.9;
 
     this.tmp = new THREE.Vector3(); this.tmp2 = new THREE.Vector3();
     this.chunks = new Map();
@@ -73,10 +66,29 @@ export class Horizon {
     this.zone = null;     // active speed zone run
     this.saveTimer = 0;
     this.toasts = [];
+  }
 
-    this._buildRoads();
-    this._buildTunnels();
-    this._buildStatic();
+  /**
+   * Build the world, asynchronously in phases: after each phase the caller
+   * gets an `onPhase` callback and the event loop gets a turn, so the PLAY
+   * loading overlay can repaint with the real phase instead of the screen
+   * freezing for the whole build. The steps run in exactly the constructor's
+   * old order; only the yields between them are new.
+   */
+  async init(onPhase = () => {}) {
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+    const step = async (phase, fn) => { onPhase(phase); const r = fn(); await tick(); return r; };
+
+    this.world = await step('Building world…', () => new World());
+    const th = this.world.theme;
+    this.scene.fog = new THREE.Fog(th.fog, 300, 1900);
+    await step('Lighting the island…', () => { buildSky(this.scene, th); this.sun = buildSun(this.scene, th, this.highQ, 100); this.envTex = buildEnvironment(this.renderer, th); });
+    this.scene.environment = this.envTex;
+    this.scene.environmentIntensity = 0.9;
+
+    await step('Laying roads…', () => this._buildRoads());
+    await step('Digging tunnels…', () => this._buildTunnels());
+    await step('Shaping the land…', () => this._buildStatic());
     // roadside props, bucketed by chunk for streaming
     this.propKit = new PropKit(this.highQ);
     this.propsByChunk = new Map();
@@ -85,36 +97,36 @@ export class Horizon {
       if (!this.propsByChunk.has(key)) this.propsByChunk.set(key, []);
       this.propsByChunk.get(key).push(p);
     }
-    this._buildProps();
+    await step('Placing signs…', () => this._buildProps());
     // Mint CC0 scenery (palms, lamps, lighthouse, ...): instanced GLB props,
     // one static group for the whole island. No-op until preloaded.
     const mintGroup = new THREE.Group();
-    addMintSceneryForWorld(mintGroup, this.world, CITY, this.quality);
+    await step('Planting scenery…', () => addMintSceneryForWorld(mintGroup, this.world, CITY, this.quality));
     this.scene.add(mintGroup);
     // World-expansion modules (water, places, transport, missing): each builds
     // its own static group from the World and returns it for per-frame updates.
-    this.waterGroup = buildWater(this.scene, this.world, THREE);
-    this.placesGroup = buildPlaces(this.scene, this.world, THREE);
-    this.transportGroup = buildTransport(this.scene, this.world, THREE);
-    this.missingGroup = buildMissing(this.scene, this.world, THREE);
-    this._addLandmarkMarkers();
-    this._setupPlayer();
-    this.traffic = new Traffic(this, this.highQ ? 26 : 14);
+    this.waterGroup = await step('Filling the reservoir…', () => buildWater(this.scene, this.world, THREE));
+    this.placesGroup = await step('Placing landmarks…', () => buildPlaces(this.scene, this.world, THREE));
+    this.transportGroup = await step('Laying the railway…', () => buildTransport(this.scene, this.world, THREE));
+    this.missingGroup = await step('Hiding treasure…', () => buildMissing(this.scene, this.world, THREE));
+    await step('Marking the map…', () => this._addLandmarkMarkers());
+    await step('Starting your car…', () => this._setupPlayer());
+    this.traffic = await step('Starting your car…', () => new Traffic(this, this.highQ ? 26 : 14));
     this.fx = new DriftFx(this.scene, this.world, this.quality);
     this.flames = new FlameFx(this.scene, this.quality);
     this.camera = new THREE.PerspectiveCamera(70, 1, 0.5, 6000);
     this.camera.userData.shake = 0;
-    this.hud = new HorizonHUD(this);
+    this.hud = await step('Starting systems…', () => new HorizonHUD(this));
     // Gameplay systems (fuel, damage, police/wanted, missions, weather, NPCs,
     // train, aircraft, businesses, prices, seasons, wildlife, roadworks,
     // accidents, congestion, emergency, random events). Built after the HUD
     // because it reads the HUD for toasts.
-    this.systems = new Systems({ car: this.car, world: this.world, hud: this.hud, input: this.input, traffic: this.traffic, scene: this.scene, THREE, profile: this.profile, camera: this.camera });
+    this.systems = await step('Starting systems…', () => new Systems({ car: this.car, world: this.world, hud: this.hud, input: this.input, traffic: this.traffic, scene: this.scene, THREE, profile: this.profile, camera: this.camera }));
     if (['new', 'moved', 'event'].includes(this.prog.guide)) this._guideStep(this.prog.guide);
     this.resize();
-    this._streamChunks(true); this._cullProps(true);
+    await step('Growing the world around you…', () => { this._streamChunks(true); this._cullProps(true); });
     snapChaseCamera(this.camera, this.car, this.tmp2);
-    this._setupAudio();
+    await step('Tuning the engine…', () => this._setupAudio());
     this.input.setTouchVisible(true, 'roam');
   }
 
@@ -609,17 +621,37 @@ export class Horizon {
     const colors = new Float32Array(n * 3), normals = new Float32Array(n * 3);
     const col = new THREE.Color();
     const d = 3;
+    // PERF: the old loop called terrainHeight 5x per vertex (centre + 4 for the
+    // normal's finite differences) — ~2,200 calls per chunk. The heights form a
+    // regular 10 m grid (SEG=20 over a 200 m chunk), so interior normals come
+    // from the already-computed neighbour heights instead: same smooth-field
+    // normals, ~5x fewer terrainHeight calls. Edge vertices keep the exact
+    // +/-3 m sampling (their neighbours live in the next chunk). Verified by
+    // screenshot against the old normals (qa-vi/vi-chunk-before.png).
+    const hs = new Float32Array(n);
     for (let i = 0; i < n; i++) {
       const x = x0 + pos.getX(i), z = z0 + pos.getZ(i);
       const h = W.terrainHeight(x, z);
+      hs[i] = h;
       pos.setY(i, h);
-      const hx = W.terrainHeight(x + d, z) - W.terrainHeight(x - d, z);
-      const hz = W.terrainHeight(x, z + d) - W.terrainHeight(x, z - d);
-      const nx = -hx / (2 * d), nz = -hz / (2 * d);
-      const l = Math.hypot(nx, 1, nz);
-      normals.set([nx / l, 1 / l, nz / l], i * 3);
       groundColor(W, x, z, h, col);
       colors.set([col.r, col.g, col.b], i * 3);
+    }
+    const W1 = SEG + 1;   // vertices per grid row
+    for (let i = 0; i < n; i++) {
+      const r = (i / W1) | 0, c = i % W1;
+      let nx, nz;
+      if (c > 0 && c < SEG && r > 0 && r < SEG) {
+        nx = -(hs[i + 1] - hs[i - 1]) / (2 * (CHUNK / SEG));
+        nz = -(hs[i + W1] - hs[i - W1]) / (2 * (CHUNK / SEG));
+      } else {
+        const x = x0 + pos.getX(i), z = z0 + pos.getZ(i);
+        const hx = W.terrainHeight(x + d, z) - W.terrainHeight(x - d, z);
+        const hz = W.terrainHeight(x, z + d) - W.terrainHeight(x, z - d);
+        nx = -hx / (2 * d); nz = -hz / (2 * d);
+      }
+      const l = Math.hypot(nx, 1, nz);
+      normals.set([nx / l, 1 / l, nz / l], i * 3);
     }
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
@@ -780,7 +812,7 @@ export class Horizon {
     const ctl = getControl(p.settings.p1Control);
     this.input.vf = car.vf;
     const r = this.input.read(ctl.scheme === 'none' ? 'wasd' : ctl.scheme, this.padIndex(), 0);
-    car.input.throttle = r.throttle; car.input.brake = r.brake; car.input.steer = r.steer; car.input.handbrake = r.handbrake;
+    car.input.throttle = r.throttle; car.input.brake = r.brake; car.input.steer = r.steer; car.input.handbrake = r.handbrake; car.input.nitro = r.nitro;
     if (r.reset) this.resetCar();
     const accept = this.input.justPressed('Enter') || this.input.justPressed('NumpadEnter') || this.input.justPressed('KeyE') || this._padJust(0);
     if ((this.input.justPressed('KeyM') || this.input.justPressed('Tab') || this._padJust(8))) this.requestMap = true;
@@ -1353,9 +1385,10 @@ function makeWorldRoadTexture(kind, width) {
     ctx.fillStyle = `rgb(${base.r * 255 | 0},${base.g * 255 | 0},${base.b * 255 | 0})`;
     ctx.fillRect(0, 0, 256, 256);
   }
-  const img = ctx.getImageData(0, 0, 256, 256);
-  for (let i = 0; i < img.data.length; i += 4) { const n = (Math.random() - 0.5) * (kind === 'dirt' ? 40 : 6); img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n; }
-  ctx.putImageData(img, 0, 0);
+  // PERF: grain without getImageData — the first readback in a session costs
+  // seconds on software GL (3.4 s measured); speckle dots look the same and
+  // the old noise was random per load anyway.
+  speckleGrain(ctx, 256, 256, kind === 'dirt' ? 20 : 3);
   if (kind !== 'dirt' && kind !== 'pad') {
     // bold markings: solid edge lines; highways and main roads have four lanes (solid yellow
     // centre, dashed white dividers), streets and lanes two (dashed white centre)

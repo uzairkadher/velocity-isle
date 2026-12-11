@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { THEMES } from './tracks.js';
 import { roadTextures, roadTexturesReady } from './roadtex.js';
+import { speckleGrain } from './util.js';
 
 const SPACING = 2; // metres between samples along the centreline
 const ROAD_SCALE = 1.4; // track widths in tracks.js are scaled by this: wide arcade roads
@@ -609,13 +610,9 @@ function makeRoadTexture(theme, lanes = 3) {
     ctx.fillStyle = `rgb(${base.r * 255 | 0},${base.g * 255 | 0},${base.b * 255 | 0})`;
     ctx.fillRect(0, 0, W, H);
   }
-  // just a trace of grain so the surface doesn't look like plastic
-  const img = ctx.getImageData(0, 0, W, H);
-  for (let i = 0; i < img.data.length; i += 4) {
-    const n = (Math.random() - 0.5) * 5;
-    img.data[i] += n; img.data[i + 1] += n; img.data[i + 2] += n;
-  }
-  ctx.putImageData(img, 0, 0);
+  // just a trace of grain so the surface doesn't look like plastic (speckle,
+  // not getImageData: the first readback in a session costs seconds — see util.js)
+  speckleGrain(ctx, W, H, 2.5);
   // edge lines
   const line = 9;
   ctx.fillStyle = '#ffffff';

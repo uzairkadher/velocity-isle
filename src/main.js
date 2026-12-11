@@ -2,19 +2,24 @@ import * as THREE from 'three';
 import { Input, getControl, connectedPads, TOUCH_DEFAULTS } from './input.js';
 import { AudioSystem } from './audio.js';
 import { UI } from './ui.js';
-import { Race } from './race.js';
-import { Horizon } from './horizon.js';
-import { GarageStage } from './garage3d.js';
 import { disposeCarMesh } from './carmodels.js';
 import { preloadGlbCar, preloadGlbCars, preloadTrafficCars } from './glbcars.js';
-import { preloadMintScenery } from './mintscenery.js';
 import { preloadRoadTextures } from './roadtex.js';
 import { fitFov } from './scenekit.js';
-import { EVENT_PRIZE } from './worlddef.js';
-import { getTrack } from './tracks.js';
-import { getCar, getSeries, SERIES, PLAYER_COLORS, effectiveStats } from './data.js';
+import { getCar, getSeries, SERIES, PLAYER_COLORS, effectiveStats, EVENT_PRIZE } from './data.js';
 import { platform } from './platform/index.js';
 import { safeStorage } from './platform/web.js';
+// PERF: the gameplay modules (race.js, horizon.js + the world, garage3d.js,
+// mintscenery.js, tracks.js) are NOT statically imported: the menu loads only
+// the menu graph (~14 files), and these load lazily on first use — prefetched
+// in the background once the menu is up (see _prefetchGameplay below), so PLAY
+// rarely waits for them. Each loader caches its module after the first import.
+const _lazy = (path) => { let p = null; return () => p || (p = import(path)); };
+const _raceMod = _lazy('./race.js');
+const _horizonMod = _lazy('./horizon.js');
+const _garageMod = _lazy('./garage3d.js');
+const _mintMod = _lazy('./mintscenery.js');
+const _tracksMod = _lazy('./tracks.js');
 import {
   loadProfile, saveProfile, resetProfile, seriesState, seriesField, quickField, playerStats,
   applyCareerResult, restartSeries, buyCar, buyUpgrade, recordBestLap, paintOf,
@@ -192,19 +197,37 @@ class App {
     // tracks and world roads draw them when loaded, flat colour until then.
     preloadRoadTextures();
     // Scenery and the deferred car/traffic preloads start lazily (see
-    // _ensureScenery / _ensureDeferredPreloads). A race or world built
-    // before the Mint templates land would have no Mint props at all, so
-    // startRace/startHorizon wait for them (capped, never blocking play).
+    // _ensureScenery / _ensureDeferredPreloads, both warmed by
+    // _prefetchGameplay below). A race or world built before the Mint
+    // templates land would have no Mint props at all, so startRace/
+    // startHorizon wait for Mint (capped); the cars/traffic swap in async
+    // and are never waited for.
     this._mintReady = null;
     this._deferredPreloads = null;
-    // If the player idles on the menu, warm the rest in the background so a
-    // later race starts instantly; the first-load measurement is long done.
-    this._deferredTimer = setTimeout(() => this._ensureDeferredPreloads(), 30000);
+    // PERF: warm the gameplay code + assets in the background once the menu is
+    // up, so PLAY rarely waits: first the JS modules (small, and PLAY needs
+    // them), then the scenery templates and the other cars/traffic. The menu
+    // itself needs none of this, so nothing here blocks the first paint.
+    setTimeout(() => this._prefetchGameplay(), 3000);
     this._buildIdleScene();
     this.ui.mainMenu();
     // VEL-003: if storage is memory-only, say so up front, not just on save.
     if (platform.storageMode === 'memory') this._reportTemporarySave();
     platform.loadingStop();   // first playable screen is ready
+    window.__viLoadDone?.();   // stop the loading-screen progress observer
+    // PERF: the fonts (~150 KB) were kept off the critical path (see
+    // index.html): load them now that the menu is up; they swap in when they
+    // land and the final look is identical.
+    if (!document.querySelector('link[data-vi-fonts]')) {
+      const fl = document.createElement('link');
+      fl.rel = 'stylesheet'; fl.setAttribute('data-vi-fonts', '');
+      fl.href = 'https://fonts.googleapis.com/css2?family=Lexend:wght@700;800&family=Instrument+Sans:wght@400;500;600;700&display=swap';
+      document.head.appendChild(fl);
+    }
+    // PERF: repeat visits open from the cache (sw.js, cache-first for the
+    // versioned game files). Best-effort: if registration fails the game
+    // works exactly as before, just without the offline cache.
+    if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
     document.getElementById('loading').style.opacity = '0';
     setTimeout(() => document.getElementById('loading').remove(), 450);
     this.renderer.setAnimationLoop(() => this.frame());
@@ -405,15 +428,25 @@ class App {
    * only on the menu (no race, no world, no demo already running) and any
    * failure leaves the turntable showroom in place, never a blank screen. */
   async _startDemo() {
-    if (this.demo || this.race || this.horizon) return;
+    if (this.demo || this.race || this.horizon || this._startingHorizon) return;
     if (document.hidden) return;
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;   // keep the turntable
     try {
+      // PERF: the demo used to start 400 ms after the menu and build a full
+      // Race while the player might press PLAY — its constructor then fought
+      // the Horizon build on the main thread. Wait 8 s of menu idle first, and
+      // never start (or keep building) while a Horizon/Race start is in flight.
+      if (!this._demoWarmed) {
+        this._demoWarmed = true;
+        await new Promise((r) => setTimeout(r, 8000));
+        if (this.demo || this.race || this.horizon || this._startingHorizon || document.hidden) return;
+      }
       // Let the menu paint first, then build the race world in the background.
       await new Promise((r) => setTimeout(r, 400));
-      if (this.demo || this.race || this.horizon || document.hidden) return;
+      if (this.demo || this.race || this.horizon || this._startingHorizon || document.hidden) return;
       await this._mintReadySoon();
-      if (this.demo || this.race || this.horizon || document.hidden) return;
+      if (this.demo || this.race || this.horizon || this._startingHorizon || document.hidden) return;
+      const { getTrack } = await _tracksMod();
       const track = getTrack(App.DEMO_TRACKS[this._demoIdx % App.DEMO_TRACKS.length]);
       this._demoIdx++;
       const car = getCar(this.profile.selected);
@@ -423,6 +456,7 @@ class App {
         { name: 'Velocity', colorIndex: paintOf(this.profile), control: 'wasd' }, 0,
         effectiveStats(car, { engine: 2, tires: 2, brakes: 2, aero: 2 }), car.shape)];
       const ai = quickField(5, 0.8, car.id);
+      const { Race } = await _raceMod();
       this.demo = new Race({
         renderer: this.renderer,
         config: { track, laps: 3, players, ai, mode: 'quick', quality: this.profile.settings.quality, attract: true },
@@ -455,7 +489,8 @@ class App {
     return { name: p.name, color: PLAYER_COLORS[p.colorIndex % PLAYER_COLORS.length], stats, shape, scheme: c.scheme, pad: c.pad };
   }
 
-  startQuickRace(mode) {
+  async startQuickRace(mode) {
+    const { getTrack } = await _tracksMod();
     const st = this.setup;
     const track = getTrack(st.trackId);
     const nPlayers = mode === 'split' ? 2 : 1;
@@ -512,8 +547,11 @@ class App {
       this.ui.skeletonScreen('Garage');
       setTimeout(() => {
         if (this._garageGen !== gen || !this.ui.worldPanelClose) return;   // stale call, or the panel was closed already
-        this.garage3d = new GarageStage(this.renderer, marker.type);
-        this.ui.garage({ inWorld: true, mode: marker.type, name: marker.name, stage: this.garage3d, onClose: close });
+        _garageMod().then(({ GarageStage }) => {
+          if (this._garageGen !== gen || !this.ui.worldPanelClose) return;
+          this.garage3d = new GarageStage(this.renderer, marker.type);
+          this.ui.garage({ inWorld: true, mode: marker.type, name: marker.name, stage: this.garage3d, onClose: close });
+        });
       }, 60);
     }, () => {
       this._closeGarageStage();
@@ -544,11 +582,12 @@ class App {
     this.startCareerRace(marker.series, marker);
   }
 
-  startCareerRace(seriesId, marker = null) {
+  async startCareerRace(seriesId, marker = null) {
     const series = getSeries(seriesId);
     const st = seriesState(this.profile, seriesId);
     const ev = series.events[st.event];
     if (!ev) return;
+    const { getTrack } = await _tracksMod();
     const track = getTrack(ev.track);
     const car = getCar(this.profile.selected);
     const players = [this._playerEntry({ name: this.profile.name, colorIndex: paintOf(this.profile), control: this.profile.settings.p1Control }, 0, playerStats(this.profile), car.shape)];
@@ -557,9 +596,22 @@ class App {
       { mode: 'career', seriesId, trackName: track.name, laps: ev.laps, trackId: track.id, carId: car.id, marker });
   }
 
+  /** Warm the gameplay modules + assets after the menu is up (best-effort:
+   *  PLAY imports on demand if any of this has not landed yet). JS first —
+   *  PLAY needs it — then the scenery templates and the car/traffic GLBs. */
+  async _prefetchGameplay() {
+    if (this.race || this.horizon || this._startingHorizon || this._startingRace) return;
+    try {
+      await Promise.all([_raceMod(), _horizonMod(), _garageMod(), _tracksMod(), _mintMod(), import('./worldmap.js')]);
+    } catch (e) { /* best-effort; PLAY imports on demand */ }
+    if (this.race || this.horizon) return;
+    this._ensureScenery();
+    this._ensureDeferredPreloads();
+  }
+
   /** Start the Mint scenery preload once; the demo and races wait for it (capped). */
   _ensureScenery() {
-    if (!this._mintReady) this._mintReady = preloadMintScenery();
+    if (!this._mintReady) this._mintReady = _mintMod().then((m) => m.preloadMintScenery());
     return this._mintReady;
   }
 
@@ -572,7 +624,6 @@ class App {
   /** Start the deferred car + traffic preloads once (scenery has its own trigger above). */
   _ensureDeferredPreloads() {
     if (this._deferredPreloads) return this._deferredPreloads;
-    if (this._deferredTimer) { clearTimeout(this._deferredTimer); this._deferredTimer = null; }
     this._deferredPreloads = Promise.all([
       preloadGlbCars().then(() => this._refreshIdleCars()),
       preloadTrafficCars(),
@@ -580,38 +631,69 @@ class App {
     return this._deferredPreloads;
   }
 
-  /** Wait for the deferred car/traffic preloads; capped so a slow load never holds up play. */
-  _deferredSoon() {
-    this._ensureDeferredPreloads();
-    return Promise.race([this._deferredPreloads, new Promise((r) => setTimeout(r, 5000))]).catch(() => {});
+  // ------------------------------------------------------------ Free Roam
+  /** Show the PLAY loading overlay with a phase line (see index.html). */
+  _showPlayLoading(phase) {
+    const el = document.getElementById('play-loading');
+    if (!el) return;
+    el.classList.remove('hidden');
+    this._setPlayPhase(phase);
+  }
+  _setPlayPhase(phase) {
+    const sub = document.querySelector('#play-loading .sub');
+    if (sub && phase) sub.textContent = phase;
+  }
+  _hidePlayLoading() {
+    document.getElementById('play-loading')?.classList.add('hidden');
   }
 
-  // ------------------------------------------------------------ Free Roam
   async startHorizon() {
     // AUD5-LOW-05: starting is async (preloads first); a second call while a
     // build is in flight would build the world twice and dispose the first
     // mid-flight. Drop re-entrant starts; the player can retry once it lands.
     if (this._startingHorizon) return;
     this._startingHorizon = true;
+    this._showPlayLoading('Loading scenery…');
+    // let the overlay paint before the waits below (the menu hides behind it)
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     try {
       this._stopDemo();
-      // AUD4-MED-03: first gameplay — load everything the world needs (other
-      // cars, traffic, scenery) before building it; both waits are capped.
-      await Promise.all([this._mintReadySoon(), this._deferredSoon()]);
+      // PERF: no _deferredSoon wait any more — the other cars and traffic swap
+      // in asynchronously once their GLBs land (procedural fallbacks until
+      // then), so PLAY no longer waits on their parsing. Only the Mint scenery
+      // (capped 5 s) and the player's own car (capped 2 s, preloaded at boot)
+      // are waited for; both are prefetched in the background after the menu.
+      await this._mintReadySoon();
+      this._setPlayPhase('Loading your car…');
+      await Promise.race([preloadGlbCar(getCar(this.profile.selected).shape), new Promise((r) => setTimeout(r, 2000))]).catch(() => {});
       this.disposeRace();
       this.disposeHorizon();
       this.ui.hide();
       this.audio.init();
-      this.horizon = new Horizon({
+      const { Horizon } = await _horizonMod();
+      // PERF: init() is async (it yields between phases so the overlay can
+      // repaint). Keep the horizon in a local until init finishes: the frame
+      // loop treats a set app.horizon as live, and a half-built horizon would
+      // crash its update. Only a fully built horizon is published.
+      const hz = new Horizon({
         renderer: this.renderer, input: this.input, audio: this.audio, profile: this.profile, quality: this.profile.settings.quality,
         onEvent: (marker) => this.onWorldMarker(marker),
         onSave: () => this.save(),
         onLevel: () => this._refreshIdleCars(),
       });
+      await hz.init((phase) => this._setPlayPhase(phase));
+      this.horizon = hz;
       this.paused = false;
       platform.gameplayStart();
+    } catch (e) {
+      // A failed build must not leave a half-built horizon for the frame loop
+      // to update (its world/car are undefined): drop the reference; the
+      // player can retry PLAY and the next start disposes nothing stale.
+      this.horizon = null;
+      throw e;
     } finally {
       this._startingHorizon = false;
+      this._hidePlayLoading();
     }
   }
 
@@ -696,21 +778,25 @@ class App {
     // dispose the first mid-flight. Drop re-entrant starts.
     if (this._startingRace) return;
     this._startingRace = true;
+    this._showPlayLoading('Building race…');
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     try {
       this._stopDemo();
-      // AUD4-MED-03: first gameplay — load everything the race needs (other
-      // cars, traffic, scenery) before building it; both waits are capped.
-      await Promise.all([this._mintReadySoon(), this._deferredSoon()]);
+      // PERF: same as startHorizon — no _deferredSoon wait; only the Mint
+      // scenery is waited for (capped), the other cars/traffic swap in async.
+      await this._mintReadySoon();
       this.disposeRace();
       this.lastRaceConfig = { config, ctx };
       this.raceCtx = ctx;
       this.ui.hide();
       this.audio.init();
+      const { Race } = await _raceMod();
       this.race = new Race({ renderer: this.renderer, config, input: this.input, audio: this.audio, onFinish: (results) => this.onRaceFinished(results) });
       this.paused = false;
       platform.gameplayStart();
     } finally {
       this._startingRace = false;
+      this._hidePlayLoading();
     }
   }
 

@@ -205,3 +205,16 @@ export const SERIES = [
 
 export function getCar(id) { return CARS.find(c => c.id === id) || CARS[0]; }
 export function getSeries(id) { return SERIES.find(s => s.id === id); }
+
+/** XP needed to reach each level; beyond the table it grows by the last step.
+ *  Moved here from worlddef.js (verbatim) so the menu graph can use it without
+ *  pulling in the whole world definition. */
+export function levelForXp(xp) {
+  let lvl = 1, need = 1500;
+  while (xp >= need) { xp -= need; lvl++; need = Math.round(need * 1.18); }
+  return { level: lvl, into: xp, need };
+}
+
+/** Prize coins by finishing position in a world event. Moved here from
+ *  worlddef.js (verbatim) for the same reason. */
+export const EVENT_PRIZE = [6000, 4200, 3000, 2200, 1600, 1200, 900, 700, 500, 400, 300, 200];

@@ -17,7 +17,30 @@ export class HorizonHUD {
     this.live = null;
     this.msgTimer = 0;
     this.regionTimer = 0;
+    this._injectHudCss();
     this.show();
+  }
+
+  // Portrait phones: the speed + bars block sat mid-screen above the pedals
+  // and blocked the road ahead. Shrink it and move it under the radar, top
+  // left, so the centre of the screen is clear. Injected here (not style.css)
+  // so it stays with the HUD it positions.
+  _injectHudCss() {
+    if (document.getElementById('hz-hudpos-css')) return;
+    const st = document.createElement('style');
+    st.id = 'hz-hudpos-css';
+    st.textContent = `
+@media (orientation: portrait) {
+  body.touch-ui .hud .bottom-right { left: var(--hud-l, 12px); right: auto; bottom: auto; top: 134px; transform: none; text-align: left; }
+  body.touch-ui .hud .speed { font-size: 30px; }
+  body.touch-ui .hud .speed small { font-size: 11px; }
+  body.touch-ui .hud .gear-bar, body.touch-ui .hud .nitro-bar, body.touch-ui .hud .fuel-bar, body.touch-ui .hud .dmg-bar { width: 150px; margin-left: 0; height: 4px; }
+  body.touch-ui .hud .gear-bar { height: 6px; }
+}
+@media (orientation: portrait) and (max-width: 380px) {
+  body.touch-ui .hud .bottom-right { top: 122px; }
+}`;
+    document.head.appendChild(st);
   }
 
   show() {

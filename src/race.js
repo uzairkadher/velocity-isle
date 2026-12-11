@@ -238,7 +238,7 @@ export class Race {
       const r = this.input.read(car.scheme, car.pad, i);
       if (car.finished && this.track.open) { car.input.throttle = 0; car.input.steer = 0; car.input.brake = car.vf > 1 ? 1 : 0; car.input.handbrake = car.vf <= 1; car.parked = car.speed < 0.5; }
       else if (car.finished) { car.autopilot = true; car.aiSkill = 0.7; }
-      else { car.input.throttle = r.throttle; car.input.brake = r.brake; car.input.steer = r.steer; car.input.handbrake = r.handbrake; }
+      else { car.input.throttle = r.throttle; car.input.brake = r.brake; car.input.steer = r.steer; car.input.handbrake = r.handbrake; car.input.nitro = r.nitro; }
       if (r.reset && live && !car.finished) this.resetCar(car);
     });
     let bestPlayerProgress = null;
@@ -479,15 +479,7 @@ export class Race {
   }
 }
 
-export function fmtTime(t) {
-  if (t === null || t === undefined || !isFinite(t)) return '--:--.---';
-  const m = Math.floor(t / 60), s = Math.floor(t % 60), ms = Math.floor((t * 1000) % 1000);
-  return `${m}:${String(s).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
-}
-
-/** Escape user-controlled text before it is interpolated into HTML (SEC-001):
- *  player names, gamepad device names and waypoint names must render as plain
- *  text, never as markup. */
-export function escapeHtml(s) {
-  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
+// PERF: fmtTime/escapeHtml live in util.js now (moved verbatim); re-exported
+// here so existing importers keep working. The menu imports util.js directly
+// instead of pulling in this whole module.
+export { fmtTime, escapeHtml } from './util.js';

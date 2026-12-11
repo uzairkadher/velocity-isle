@@ -311,7 +311,7 @@ export class FlameFx {
     const flameMat = new THREE.ShaderMaterial({
       vertexShader: SMOKE_VERT, fragmentShader: SMOKE_FRAG,
       uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uMap: { value: null }, uScale: { value: 500 } }]),
-      transparent: true, depthWrite: false, fog: true, blending: THREE.AdditiveBlending,
+      transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending,
     });
     flameMat.uniforms.uMap.value = this.flameTex;
     this.flameMat = flameMat;
@@ -332,8 +332,8 @@ export class FlameFx {
     for (const car of cars) {
       const flaming = car.nitroBoosting || car.speed > FLAME_SPEED_KMH / 3.6;
       if (!flaming || !car.exhaustTips || !car.exhaustTips.length) continue;
-      // about one puff per tip per frame at 60 fps
-      this.acc += dt * 60 * car.exhaustTips.length;
+      // about one and a half puffs per tip per frame at 60 fps
+      this.acc += dt * 90 * car.exhaustTips.length;
       while (this.acc >= 1) { this.acc -= 1; this._spawn(car); }
     }
     this._updateFlames(dt);
@@ -359,15 +359,15 @@ export class FlameFx {
     f.vx = car.vel.x * 0.9 - fx * kick + r() * 1.2;
     f.vz = car.vel.z * 0.9 - fz * kick + r() * 1.2;
     f.vy = 0.4 + Math.random() * 0.8;
-    f.life = 0.15 + Math.random() * 0.15;   // short: a flame is a flicker, not smoke
+    f.life = 0.3 + Math.random() * 0.2;   // longer: a visible jet, not a flicker
     f.age = 0;
-    f.a0 = 0.85 + Math.random() * 0.15;
-    f.s0 = 0.2 + Math.random() * 0.15;
-    f.s1 = 0.55 + Math.random() * 0.3;
+    f.a0 = 0.9 + Math.random() * 0.1;
+    f.s0 = 0.35 + Math.random() * 0.2;   // bigger puffs so the flame reads at chase distance
+    f.s1 = 1.0 + Math.random() * 0.4;
     this.flamePos.setXYZ(i, x, y, z);
     // yellow-white core to deep orange, per puff (the flicker)
     const t = Math.random();
-    this.flameColor.setXYZ(i, 1.0, 0.85 - 0.4 * t, 0.25 - 0.15 * t);
+    this.flameColor.setXYZ(i, 1.0, 0.9 - 0.35 * t, 0.3 - 0.15 * t);
     this.flameSize.setX(i, f.s0);
     this.flameAlpha.setX(i, f.a0);
     this.flameColor.needsUpdate = true;

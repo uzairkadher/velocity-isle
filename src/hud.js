@@ -1,4 +1,4 @@
-import { fmtTime, escapeHtml } from './race.js';
+import { fmtTime, escapeHtml } from './util.js';
 
 const ORD = (n) => n + (['th', 'st', 'nd', 'rd'][((n % 100) - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
 

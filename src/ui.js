@@ -1,10 +1,14 @@
-import { TRACKS, getTrack } from './tracks.js';
-import { CARS, SERIES, UPGRADES, PLAYER_COLORS, PAINT_NAMES, PAINT_COST, getCar, getSeries, upgradeCost, effectiveStats } from './data.js';
+import { CARS, SERIES, UPGRADES, PLAYER_COLORS, PAINT_NAMES, PAINT_COST, getCar, getSeries, upgradeCost, effectiveStats, levelForXp } from './data.js';
 import { listControls, getControl, connectedPads, gamepadDiagnostics, TOUCH_DEFAULTS, requestTiltPermission } from './input.js';
 import { seriesState, seriesLock, standings, canBuyUpgrade, paintOf, setPaint } from './career.js';
-import { levelForXp } from './worlddef.js';
-import { fmtTime, escapeHtml } from './race.js';
-import { WorldMap } from './worldmap.js';
+import { fmtTime, escapeHtml } from './util.js';
+
+// PERF: tracks.js and worldmap.js are loaded lazily (see _tracks()/horizonMap):
+// the menu graph stays small and the race/world code streams in after the menu
+// is up. Both are prefetched once the menu shows (main.js), so by the time the
+// player opens race setup or the map the import is already cached.
+let _tracksMod = null;
+const _tracks = () => _tracksMod || (_tracksMod = import('./tracks.js'));
 
 const hex = (c) => '#' + c.toString(16).padStart(6, '0');
 const money = (n) => `${Math.round(n).toLocaleString()} coins`;
@@ -347,7 +351,8 @@ export class UI {
     setTimeout(() => { if (this._setupGen === gen) this._renderRaceSetup(mode, fromPause, st); }, 60);
   }
 
-  _renderRaceSetup(mode, fromPause, st) {
+  async _renderRaceSetup(mode, fromPause, st) {
+    const { TRACKS, getTrack } = await _tracks();
     const app = this.app;
     const p = app.profile;
     const nPlayers = mode === 'split' ? 2 : 1;
@@ -440,7 +445,8 @@ export class UI {
   }
 
   // ------------------------------------------------------------ Championship (opened at its venue in the world)
-  seriesPanel(id, { onClose, onRace }) {
+  async seriesPanel(id, { onClose, onRace }) {
+    const { getTrack } = await _tracks();
     const app = this.app, p = app.profile;
     const s = getSeries(id), st = seriesState(p, id), lock = seriesLock(p, s);
     const car = getCar(p.selected);
@@ -940,9 +946,12 @@ export class UI {
   }
 
   /** Full-screen world map: pan/zoom, GPS waypoints, fast travel and progress. */
-  horizonMap(fromPause = false) {
-    const app = this.app, hz = app.horizon;
-    if (!hz) return;
+  async horizonMap(fromPause = false) {
+    const app = this.app;
+    if (!app.horizon) return;
+    const { WorldMap } = await import('./worldmap.js');
+    const hz = app.horizon;
+    if (!hz) return;   // left the world while the module loaded
     if (this.worldMap) this.worldMap.dispose();
     this.mapOpen = true;
     this.rerender = null;
