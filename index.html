@@ -38,21 +38,26 @@
   <link rel="apple-touch-icon" href="./assets/apple-touch-icon.png" sizes="180x180" />
   <link rel="manifest" href="./site.webmanifest" />
   <meta name="theme-color" content="#ff6b1a" />
-  <!-- Velocity Isle fonts: Lexend Bold for titles, Instrument Sans for body. Falls back to system fonts offline. -->
+  <!-- Velocity Isle fonts: Lexend Bold for titles, Instrument Sans for body.
+       PERF: the font files (~150 KB) are NOT linked here: on a slow connection
+       they would share the pipe with the game JS and delay the menu by ~5 s.
+       main.js injects the stylesheet once the menu is up, so the menu appears
+       first and the fonts swap in after (display=swap); the final look is
+       identical. Without JS the noscript link below still loads them. -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Lexend:wght@700;800&family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <noscript><link href="https://fonts.googleapis.com/css2?family=Lexend:wght@700;800&family=Instrument+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" /></noscript>
   <!-- ?v= bump on every deploy: the entry files are the ones a phone browser
        can hold past GitHub Pages' 10-minute cache, so a new version forces a
        fresh fetch of the CSS and the module graph's root (see FIX2-REPORT). -->
-  <link rel="stylesheet" href="./style.css?v=3" />
+  <link rel="stylesheet" href="./style.css?v=4" />
   <!-- without JavaScript the loading screen would never clear: show the About section instead -->
   <noscript><style>#loading { display: none; }</style></noscript>
   <script type="importmap">
     { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
   </script>
   <link rel="modulepreload" href="./vendor/three.module.js" />
-  <link rel="modulepreload" href="./src/main.js?v=3" />
+  <link rel="modulepreload" href="./dist/main.js?v=4" />
   <!-- CrazyGames SDK v3: async so it never blocks the page. The platform layer in
        src/platform/ uses it on CrazyGames and falls back to the web platform elsewhere. -->
   <script async src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
@@ -112,6 +117,53 @@
       <div class="skel line short"></div>
     </div>
   </div>
+
+  <!-- PLAY loading overlay: shown while the world builds after PLAY (or a race
+       starts), with the real phase in .sub so the wait is never a frozen screen.
+       Shares #loading's styling; the bar animates on transform only, so it keeps
+       moving even while the main thread is busy building. -->
+  <div id="play-loading" class="hidden">
+    <h1 class="logo">VELOCITY <span>ISLE</span></h1>
+    <div class="bar" aria-hidden="true"></div>
+    <div class="sub" role="status">Building world…</div>
+  </div>
+
+  <!-- Real download progress for the loading screen above: the module graph and
+       assets arrive as separate resources, so report them as they land instead of
+       leaving a frozen "Loading engine…" on a slow connection. The bar's sweep
+       keeps moving regardless; the text shows real bytes + percent against the
+       expected menu wire size (PERF-TOTAL, updated by the dist build). If nothing
+       lands for 8 s it says so instead of looking stuck. -->
+  <script>
+    (function () {
+      var TOTAL = 265900; // PERF-TOTAL: expected menu wire bytes (gzipped JS+CSS); updated by tools/build-dist.mjs
+      var loaded = 0, lastName = '', stallTimer = null;
+      var sub = document.querySelector('#loading .sub');
+      function fmt(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB'; }
+      function render() {
+        if (!sub) return;
+        var pct = Math.min(99, Math.round(loaded / TOTAL * 100));
+        sub.textContent = 'Downloading… ' + pct + '% · ' + fmt(loaded) + (lastName ? ' · ' + lastName : '');
+      }
+      function armStall() {
+        clearTimeout(stallTimer);
+        stallTimer = setTimeout(function () { if (sub) sub.textContent = 'Still downloading… slow connection, please wait'; }, 8000);
+      }
+      try {
+        var po = new PerformanceObserver(function (list) {
+          for (var e of list.getEntries()) {
+            if (e.transferSize) loaded += e.transferSize;
+            var name = (e.name.split('/').pop() || '').split('?')[0];
+            if (name) lastName = name;
+          }
+          render(); armStall();
+        });
+        po.observe({ type: 'resource', buffered: true });
+        armStall();
+      } catch (e) { /* PerformanceObserver unavailable: the static text stays */ }
+      window.__viLoadDone = function () { try { po.disconnect(); } catch (e) {} clearTimeout(stallTimer); };
+    })();
+  </script>
 
   <!-- About the game: plain HTML so it works without JavaScript; the game moves it behind the
        "About Velocity Isle" button on the main menu (see UI.initAbout in src/ui.js). -->
@@ -191,6 +243,6 @@
     </div>
   </section>
 
-  <script type="module" src="./src/main.js?v=3"></script>
+  <script type="module" src="./dist/main.js?v=4"></script>
 </body>
 </html>

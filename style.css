@@ -44,16 +44,16 @@ canvas#game { position: fixed; inset: 0; width: 100%; height: 100%; display: blo
 .hidden { display: none !important; }
 
 /* ---------- Loading ---------- */
-#loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--bg); z-index: 50; transition: opacity .4s; }
-#loading .sub { color: var(--muted); margin-top: 12px; letter-spacing: .2em; text-transform: uppercase; font-size: 12px; }
+#loading, #play-loading { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: var(--bg); z-index: 50; transition: opacity .4s; }
+#loading .sub, #play-loading .sub { color: var(--muted); margin-top: 12px; letter-spacing: .2em; text-transform: uppercase; font-size: 12px; }
 .logo { font-family: "Lexend", "Instrument Sans", sans-serif; font-size: clamp(42px, 8vw, 96px); font-weight: 800; letter-spacing: -1px; font-style: italic; line-height: 1; margin: 0; }
 .logo span { color: var(--accent); }
 #loading .tagline { margin: 16px 0 0; padding: 0 16px; text-align: center; }
 /* indeterminate progress bar (transform-only, so it keeps moving while the main thread is busy) */
-#loading .bar { position: relative; width: min(220px, 60vw); height: 3px; margin-top: 22px; border-radius: 12px; background: rgba(255,255,255,.08); overflow: hidden; }
-#loading .bar::before { content: ''; position: absolute; inset: 0; width: 40%; background: var(--accent); animation: loadbar 1.3s ease-in-out infinite; }
+#loading .bar, #play-loading .bar { position: relative; width: min(220px, 60vw); height: 3px; margin-top: 22px; border-radius: 12px; background: rgba(255,255,255,.08); overflow: hidden; }
+#loading .bar::before, #play-loading .bar::before { content: ''; position: absolute; inset: 0; width: 40%; background: var(--accent); animation: loadbar 1.3s ease-in-out infinite; }
 @keyframes loadbar { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
-@media (prefers-reduced-motion: reduce) { #loading .bar::before { animation: none; width: 100%; opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { #loading .bar::before, #play-loading .bar::before { animation: none; width: 100%; opacity: .45; } }
 
 /* ---------- UI Layer ---------- */
 #ui-layer { position: fixed; inset: 0; z-index: 20; pointer-events: none; }

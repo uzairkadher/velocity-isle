@@ -1,0 +1,76 @@
+// Velocity Isle service worker: repeat visits open instantly from the cache.
+//
+// Strategy:
+//  - index.html (and anything not listed below): network-first, falling back to
+//    the cache when offline, so a new deploy is picked up on the next load.
+//  - Versioned game files (dist/*.js?v=N, vendor/*, assets/*, style.css?v=N):
+//    cache-first. The ?v= on the JS entry files (see tools/build-dist.mjs) makes
+//    every deploy a new URL, so a cached file can never be stale for its URL;
+//    old caches are deleted on activate below.
+//  - Everything cross-origin (Google Fonts, CrazyGames SDK): never cached here;
+//    the browser's own HTTP cache handles those.
+//
+// The cache name bumps with every ?v= deploy (v4 now). Registration is in
+// main.js (after the menu shows) and is best-effort: if it fails, the game
+// works exactly as before, just without the offline cache.
+const CACHE = 'velocity-isle-v4';
+const CORE = [
+  './',
+  './index.html',
+  './style.css?v=4',
+  './dist/main.js?v=4',
+  './vendor/three.module.js',
+  './site.webmanifest',
+];
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(
+    caches.open(CACHE).then((cache) => cache.addAll(CORE)).catch(() => {})
+      .then(() => self.skipWaiting())
+  );
+});
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
+});
+
+self.addEventListener('fetch', (event) => {
+  const { request } = event;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;   // fonts, SDK: leave alone
+  const path = url.pathname;
+  const isDoc = request.mode === 'navigate' || path.endsWith('/') || path.endsWith('.html');
+  const isVersionedAsset =
+    path.startsWith('/velocity-isle/dist/') || path.startsWith('/velocity-isle/vendor/') ||
+    path.startsWith('/velocity-isle/assets/') || path.includes('style.css');
+  // Local development / other hosts: match by path suffix instead of the repo prefix.
+  const isAsset = isVersionedAsset || path.includes('/dist/') || path.includes('/vendor/') || path.includes('/assets/') || path.includes('style.css');
+  if (isDoc && !isAsset) {
+    // Documents: network first, cache fallback.
+    event.respondWith(
+      fetch(request).then((res) => {
+        const copy = res.clone();
+        caches.open(CACHE).then((c) => c.put(request, copy)).catch(() => {});
+        return res;
+      }).catch(() => caches.match(request))
+    );
+    return;
+  }
+  if (isAsset) {
+    // Versioned assets: cache first, network fallback (and cache the fresh copy).
+    event.respondWith(
+      caches.match(request).then((hit) => hit || fetch(request).then((res) => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(request, copy)).catch(() => {});
+        }
+        return res;
+      }))
+    );
+  }
+});
