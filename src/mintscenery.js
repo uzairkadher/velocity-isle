@@ -46,7 +46,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { markShared, markSharedPart } from './scenekit.js';   // AUD8-INFO-01: flag template assets shared
-import { coastDist } from './world.js';
+import { coastDist, inWater } from './world.js';
 import { SEA_LEVEL } from './worlddef.js';
 
 /** file: under assets/scenery/. height: real-world target height in metres. doubleSide: flat faces that must read from both sides. */
@@ -462,6 +462,7 @@ export function addMintSceneryForWorld(group, world, city, quality = 'high') {
       tries++;
       const x = (rand() - 0.5) * 5600, z = (rand() - 0.5) * 5600;
       if (coastDist(x, z) < 40) continue;   // in the sea or on the beach edge
+      if (inWater(x, z, 2)) continue;       // in a lake, pond or the river
       if (inCity(x, z)) continue;
       if (nearRoad(x, z, gap)) continue;
       if (extra && !extra(x, z)) continue;

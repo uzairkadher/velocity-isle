@@ -2,7 +2,7 @@
 // player, with the circuits as drive-up events, speed traps, drift zones, speed
 // zones and bonus boards. Progress lives in profile.horizon.
 import * as THREE from 'three';
-import { World, fbm, smoothstep, mulberry32, coastDist } from './world.js';
+import { World, fbm, smoothstep, mulberry32, coastDist, inWater } from './world.js';
 import { Car } from './car.js';
 import { disposeCarMesh } from './carmodels.js';
 import { DriftFx, FlameFx } from './fx.js';
@@ -679,6 +679,7 @@ export class Horizon {
         for (let t = 0; t < count * 3 && out.length < count; t++) {
           const x = x0 + (rand() - 0.5) * CHUNK, z = z0 + (rand() - 0.5) * CHUNK;
           if (coastDist(x, z) < 45) continue;
+          if (inWater(x, z, 2)) continue;
           if (x > CITY.x0 - 90 && x < CITY.x1 + 90 && z > CITY.z0 - 90 && z < CITY.z1 + 90) continue;
           const near = W.nearestGlobal(x, z, 1);
           if (near.idx >= 0 && near.dist < W.samples[near.idx].hw + clearance) continue;
@@ -873,6 +874,12 @@ export class Horizon {
     if (this.transportGroup) updateTransport(dt, this.time);
     if (car.wallHit > 4) { this.camera.userData.shake = Math.min(0.6, car.wallHit * 0.05); this.audio.impact(car.wallHit); }
     updateChaseCamera(this.camera, car, dt, this.tmp2);
+    // Never let the chase camera bury itself in a hillside: on steep
+    // switchbacks the heading lag swings it into the slope behind the car.
+    // Lift it just above the ground at its own position (in tunnels and on
+    // flat roads the ground there is road level, so this never bites).
+    const camGround = this.world.terrainHeight(this.camera.position.x, this.camera.position.z) + 0.6;
+    if (this.camera.position.y < camGround) this.camera.position.y = camGround;
     aimSun(this.sun, this.tmp2.copy(car.pos));
     if (this.engine) this.audio.updateEngine(this.engine, clamp(car.speed / car.stats.maxSpeed, 0, 1), car.input.throttle, car.drifting || (car.input.handbrake && car.speed > 5), 1);
     if (this.engine) {

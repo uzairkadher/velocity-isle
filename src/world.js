@@ -117,6 +117,20 @@ export function coastDist(x, z) {
   if (R - r > 900) return R - r;          // well inland: skip the noise
   return R + coastWobble(Math.atan2(z, x)) - r;
 }
+/** True if (x, z) is in a lake, a pond or the river; margin widens the water. */
+export function inWater(x, z, margin = 0) {
+  for (const L of LAKES) if (Math.hypot(x - L.x, z - L.z) < L.r + margin) return true;
+  for (const L of PONDS) if (Math.hypot(x - L.x, z - L.z) < L.r + margin) return true;
+  const pts = RIVER.points, half = RIVER.width / 2 + margin;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
+    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+    let t = l2 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    if (Math.hypot(x - (ax + dx * t), z - (az + dz * t)) < half) return true;
+  }
+  return false;
+}
 /** A point `offset` metres seaward of the coast at angle th. */
 export function coastPointAt(th, offset = 0) {
   const c = Math.cos(th), s = Math.sin(th);
@@ -1481,6 +1495,7 @@ Object.assign(World.prototype, {
     const cityPad = 90;
     const free = (x, z, r, roadGap, coastGap = 35) => {
       if (coastDist(x, z) < coastGap + r) return false;
+      if (inWater(x, z, r)) return false;
       if (x > CITY.x0 - cityPad && x < CITY.x1 + cityPad && z > CITY.z0 - cityPad && z < CITY.z1 + cityPad) return false;
       const near = this.nearestGlobal(x, z, 2);
       if (near.idx >= 0 && near.dist - this.samples[near.idx].hw < r + roadGap) return false;
