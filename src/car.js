@@ -55,7 +55,7 @@ export class Car {
     this.latAccel = 0;      // smoothed lateral acceleration (for body roll)
     this.longAccel = 0;     // smoothed longitudinal acceleration (for pitch)
     this.steer = 0;          // smoothed steering [-1,1]
-    this.input = { throttle: 0, brake: 0, steer: 0, handbrake: false };
+    this.input = { throttle: 0, brake: 0, steer: 0, handbrake: false, nitro: false };
     this.nitro = 1;        // nitro meter, 0..1 (full at spawn); drains while boosting, refills when idle
     this.nitroBoosting = false;   // true while the boost is actually pushing the car
     this.nitroLocked = false;     // set when the meter runs dry; re-arms only at 25% full
