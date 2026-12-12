@@ -6,18 +6,19 @@
 export function safeStorage() {
   try {
     const s = window.localStorage;
-    const probe = '__storage_probe__';
+    const probe = '__storage_probe__' + Math.random().toString(36).slice(2);
+    const prior = s.getItem(probe);
     s.setItem(probe, '1');
-    s.removeItem(probe);
+    if (prior === null) s.removeItem(probe); else s.setItem(probe, prior);
     return {
       mode: 'local', // VEL-003: real browser storage — saves survive reload
-      getItem: (k) => { try { return s.getItem(k); } catch { return null; } },
-      setItem: (k, v) => { try { s.setItem(k, String(v)); return true; } catch { return false; } },
-      removeItem: (k) => { try { s.removeItem(k); return true; } catch { return false; } },
+      getItem: (k) => { try { return s.getItem(String(k)); } catch { return null; } },
+      setItem: (k, v) => { try { s.setItem(String(k), String(v)); return true; } catch { return false; } },
+      removeItem: (k) => { try { s.removeItem(String(k)); return true; } catch { return false; } },
       keys(prefix = '') {
-        const out = [];
+        const out = [], pre = String(prefix);
         try {
-          for (let i = 0; i < s.length; i++) { const k = s.key(i); if (k && k.startsWith(prefix)) out.push(k); }
+          for (let i = 0; i < s.length; i++) { const k = s.key(i); if (k && k.startsWith(pre)) out.push(k); }
         } catch { /* ignore */ }
         return out;
       },
@@ -29,10 +30,10 @@ export function safeStorage() {
       // game must never claim the save is permanent: platform.storageMode
       // reports 'memory' and the App warns the player on save.
       mode: 'memory',
-      getItem: (k) => (mem.has(k) ? mem.get(k) : null),
-      setItem: (k, v) => { mem.set(k, String(v)); return true; },
-      removeItem: (k) => { mem.delete(k); return true; },
-      keys: (prefix = '') => [...mem.keys()].filter((k) => k.startsWith(prefix)),
+      getItem: (k) => (mem.has(String(k)) ? mem.get(String(k)) : null),
+      setItem: (k, v) => { mem.set(String(k), String(v)); return true; },
+      removeItem: (k) => { mem.delete(String(k)); return true; },
+      keys: (prefix = '') => [...mem.keys()].filter((k) => k.startsWith(String(prefix))),
     };
   }
 }
@@ -40,6 +41,7 @@ export function safeStorage() {
 /** A stand-in ad for local testing, shown only with `?simads` in the URL. */
 function simulatedAd(label, ms) {
   return new Promise((resolve) => {
+    if (typeof document === 'undefined' || !document.body) return resolve(false);
     const box = document.createElement('div');
     box.style.cssText =
       'position:fixed;inset:0;z-index:99999;display:flex;flex-direction:column;gap:16px;align-items:center;justify-content:center;background:rgba(0,0,0,.92);color:#fff;font:600 20px system-ui';
@@ -50,15 +52,16 @@ function simulatedAd(label, ms) {
     skip.style.cssText = 'font:inherit;padding:8px 16px';
     box.append(text, skip);
     document.body.append(box);
-    let done = false;
+    let done = false, timer = 0;
     const finish = (watched) => {
       if (done) return;
       done = true;
+      clearTimeout(timer);
       box.remove();
       resolve(watched);
     };
     skip.addEventListener('click', () => finish(false));
-    setTimeout(() => finish(true), ms);
+    timer = setTimeout(() => finish(true), ms);
   });
 }
 
@@ -68,10 +71,12 @@ export function createWebPlatform(hooks = {}) {
   const simulate = typeof location !== 'undefined' && new URLSearchParams(location.search).has('simads');
   const ad = async (label) => {
     if (!simulate) return false;
-    hooks.adStart?.();
-    const watched = await simulatedAd(label, 1500);
-    hooks.adEnd?.();
-    return watched;
+    try { hooks.adStart?.(); } catch { /* a hook must not break the fallback ad */ }
+    try {
+      return await simulatedAd(label, 1500);
+    } finally {
+      try { hooks.adEnd?.(); } catch { /* paired hook, guarded the same way */ }
+    }
   };
   return {
     name: 'web',

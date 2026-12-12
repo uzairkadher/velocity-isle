@@ -3,7 +3,7 @@ import createCrazyGamesPlatform from './crazygames.js';
 import { PLATFORM_CONFIG } from './config.js';
 
 /** The longest a portal may hold up the boot. Each adapter also gives up on its own, sooner. */
-const INIT_TIMEOUT = PLATFORM_CONFIG.initTimeout ?? 12000;
+const INIT_TIMEOUT = isFinite(PLATFORM_CONFIG.initTimeout) && PLATFORM_CONFIG.initTimeout > 0 ? Math.min(60000, Math.max(1000, PLATFORM_CONFIG.initTimeout)) : 12000;
 
 /**
  * The only door between the game and the site it runs on (ads, saves, lifecycle signals, accounts).
@@ -17,8 +17,8 @@ const INIT_TIMEOUT = PLATFORM_CONFIG.initTimeout ?? 12000;
 const adStartFns = new Set();
 const adEndFns = new Set();
 const hooks = {
-  adStart: () => adStartFns.forEach((f) => f()),
-  adEnd: () => adEndFns.forEach((f) => f()),
+  adStart: () => adStartFns.forEach((f) => { try { f(); } catch { /* one hook must not block the rest */ } }),
+  adEnd: () => adEndFns.forEach((f) => { try { f(); } catch { /* same */ } }),
 };
 
 function loadAdapter() {
@@ -50,17 +50,18 @@ function waitForSdkTag(timeoutMs = SDK_WAIT_MS) {
     if (entries.some((e) => e.responseEnd > 0)) return Promise.resolve(false);
   } catch { /* fall through to polling */ }
   return new Promise((resolve) => {
-    let done = false;
-    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    let done = false, timer = 0;
+    const finish = (v) => { if (!done) { done = true; clearTimeout(timer); resolve(v); } };
     tag.addEventListener('error', () => finish(false), { once: true });
     tag.addEventListener('load', () => finish(!!globalThis.window?.CrazyGames?.SDK), { once: true });
     const t0 = Date.now();
     const check = () => {
+      if (done) return;
       if (globalThis.window?.CrazyGames?.SDK) return finish(true);
       if (Date.now() - t0 > timeoutMs) return finish(false);
-      setTimeout(check, 100);
+      timer = setTimeout(check, 100);
     };
-    setTimeout(check, 100);
+    timer = setTimeout(check, 100);
   });
 }
 
@@ -68,8 +69,15 @@ let impl = createWebPlatform(hooks);
 const web = impl;
 /** The loading lifecycle has exactly one completion event (VEL-AUD-002). */
 let loadingStopped = false;
-/** A portal adapter may leave a method out: the web version answers instead, so a call can never throw. */
-const call = (name, ...args) => (impl[name] ?? web[name])?.(...args);
+let initPromise = null, initDone = false;
+const queuedListeners = [];   // onMute/onLogin registered before init: replayed onto the real adapter
+/** A portal adapter may leave a method out: the web version answers instead.
+ * Called as a method (receiver kept); lifecycle wrappers below guard throws. */
+const call = (name, ...args) => {
+  const target = impl[name] ? impl : web;
+  return target[name]?.(...args);
+};
+const callSafe = (name, ...args) => { try { return call(name, ...args); } catch { return undefined; } };
 
 export const platform = {
   get name() {
@@ -100,13 +108,18 @@ export const platform = {
   },
   /** The portal's own device info ('mobile' | 'tablet' | 'desktop'), or null on plain web. */
   deviceType() {
-    return impl.deviceType?.() ?? null;
+    try { return impl.deviceType?.() ?? null; } catch { return null; }
   },
 
   /** Never throws. Falls back to the web platform when the SDK is missing, blocked or slow
    *  (PLATFORM_CONFIG.initTimeout, 12 s by default; the adapters give up sooner on their own). */
-  async init() {
+  init() {
+    if (!initPromise) initPromise = this._init();
+    return initPromise;
+  },
+  async _init() {
     let timer = 0;
+    const token = { aborted: false };
     try {
       let create = loadAdapter();
       if (!create && new URLSearchParams(location.search).get('platform') !== 'web') {
@@ -117,35 +130,40 @@ export const platform = {
         if (await waitForSdkTag()) create = loadAdapter();
       }
       const candidate = create?.(hooks);
-      if (!candidate) return true;
-      const ready = await Promise.race([
-        Promise.resolve(candidate.init()).catch(() => false),
-        new Promise((resolve) => (timer = setTimeout(() => resolve(false), INIT_TIMEOUT))),
-      ]);
-      if (ready) impl = candidate;
+      if (candidate) {
+        const ready = await Promise.race([
+          Promise.resolve(candidate.init(token)).catch(() => false),
+          new Promise((resolve) => (timer = setTimeout(() => resolve(false), INIT_TIMEOUT))),
+        ]);
+        if (ready === true) impl = candidate;
+        else token.aborted = true;   // abandoned candidate: no migration/listeners/loading events
+      }
     } catch {
+      token.aborted = true;
       // stay on the web platform
     } finally {
       clearTimeout(timer);
+      initDone = true;
+      for (const [name, cb] of queuedListeners.splice(0)) callSafe(name, cb);
     }
     return true;
   },
 
-  loadingStart: () => call('loadingStart'),
+  loadingStart: () => callSafe('loadingStart'),
   /** VEL-AUD-002: the loading lifecycle closes exactly once, on success (the App
    * constructor) or on a start-up failure (the boot catch in main.js). A second
    * call — e.g. a constructor that threw after its own loadingStop — is a no-op,
    * so the portal never sees a duplicate completion event. */
   loadingStop: () => {
     if (loadingStopped) return;
+    try { call('loadingStop'); } catch { return; }   // a throw must not suppress a retry
     loadingStopped = true;
-    call('loadingStop');
   },
   /** Call when real play begins and when it stops (menu, pause, death). Repeats are ignored by the adapters. */
-  gameplayStart: () => call('gameplayStart'),
-  gameplayStop: () => call('gameplayStop'),
+  gameplayStart: () => callSafe('gameplayStart'),
+  gameplayStop: () => callSafe('gameplayStop'),
   /** A moment worth celebrating (boss down, record beaten). */
-  happytime: () => call('happytime'),
+  happytime: () => callSafe('happytime'),
 
   /** An ad at a natural break. Resolves true when the ad ran, false when it
    * failed, timed out or was skipped — whatever happened, the game continues. */
@@ -184,14 +202,18 @@ export const platform = {
   /** AUD6-INFO-10: progression milestones, 0-100 (docs.crazygames.com/sdk/game/).
    * No-op on plain web; guarded in the adapter on CrazyGames. */
   reportGameCompletedPercentage(pct) {
-    call('reportGameCompletedPercentage', pct);
+    callSafe('reportGameCompletedPercentage', pct);
   },
   /** A mid-session sign-in (the SDK reloads the page on logout). */
   onLogin(cb) {
-    call('onLogin', cb);
+    if (!initDone) { queuedListeners.push(['onLogin', cb]); return; }
+    callSafe('onLogin', cb);
   },
   /** The site's own mute button: cb(true) must silence the game. */
-  onMute: (cb) => call('onMute', cb),
+  onMute(cb) {
+    if (!initDone) { queuedListeners.push(['onMute', cb]); return; }
+    callSafe('onMute', cb);
+  },
 
   /** Pause and mute while an ad is on screen. Returns an unsubscribe function. */
   onAdStart(fn) {

@@ -25,15 +25,18 @@ const loadScriptOnce = (src) =>
       // The tag is already loading (or loaded): wait for it instead of
       // injecting a second one. Its load/error may already have fired, so
       // poll for the SDK object as a backstop; init() times out anyway.
-      existing.addEventListener('load', () => resolve(), { once: true });
-      existing.addEventListener('error', () => reject(new Error('CrazyGames SDK failed to load')), { once: true });
+      let settled = false, timer = 0;
+      const finish = (fn, v) => { if (!settled) { settled = true; clearTimeout(timer); fn(v); } };
+      existing.addEventListener('load', () => finish(resolve), { once: true });
+      existing.addEventListener('error', () => finish(reject, new Error('CrazyGames SDK failed to load')), { once: true });
       const t0 = Date.now();
       const check = () => {
-        if (globalThis.window?.CrazyGames?.SDK) return resolve();
-        if (Date.now() - t0 > INIT_TIMEOUT) return reject(new Error('CrazyGames SDK failed to load'));
-        setTimeout(check, 100);
+        if (settled) return;
+        if (globalThis.window?.CrazyGames?.SDK) return finish(resolve);
+        if (Date.now() - t0 > INIT_TIMEOUT) return finish(reject, new Error('CrazyGames SDK failed to load'));
+        timer = setTimeout(check, 100);
       };
-      setTimeout(check, 100);
+      timer = setTimeout(check, 100);
       return;
     }
     const s = document.createElement('script');
@@ -75,20 +78,35 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
    * tracked in a local index, since the Data module has no listing/size API). If a write
    * would push the total over CLOUD_BUDGET, other cloud keys are pruned first; if it still
    * does not fit, the write is refused and the failure is reported, never silently lost. */
+  // Parsed bookkeeping must be a plain object map: valid JSON of the wrong
+  // shape (null, a number, an array) would otherwise throw on assignment or
+  // poison the budget total. Null-prototype maps keep __proto__ keys inert.
+  const parseMap = (raw) => {
+    try {
+      const v = JSON.parse(raw || '{}');
+      if (!v || typeof v !== 'object' || Array.isArray(v)) return Object.create(null);
+      const out = Object.create(null);
+      for (const [k, val] of Object.entries(v)) out[k] = val;
+      return out;
+    } catch { return Object.create(null); }
+  };
   const loadCloudIndex = () => {
-    try { return JSON.parse(fallback.getItem(CLOUD_INDEX_KEY) || '{}'); } catch { return {}; }
+    const idx = parseMap(fallback.getItem(CLOUD_INDEX_KEY));
+    for (const k of Object.keys(idx)) {
+      const n = Number(idx[k]);
+      if (!isFinite(n) || n < 0) delete idx[k]; else idx[k] = n;
+    }
+    return idx;
   };
   const saveCloudIndex = (idx) => {
     try { fallback.setItem(CLOUD_INDEX_KEY, JSON.stringify(idx)); } catch { /* ignore */ }
   };
-  const cloudTotal = (idx) => Object.values(idx).reduce((a, b) => a + (b || 0), 0);
+  const cloudTotal = (idx) => Object.values(idx).reduce((a, b) => a + (isFinite(b) && b > 0 ? b : 0), 0);
   // SAVE-001: keys whose latest write reached local storage but not the cloud
   // yet (the cloud write threw). Kept in local storage so it survives a
   // reload; getItem() reconciles them with cloud reads below.
   const CLOUD_PENDING_KEY = 'velocityisle.cloud-pending.v1';
-  const loadPending = () => {
-    try { return JSON.parse(fallback.getItem(CLOUD_PENDING_KEY) || '{}'); } catch { return {}; }
-  };
+  const loadPending = () => parseMap(fallback.getItem(CLOUD_PENDING_KEY));
   const savePending = (p) => {
     try { fallback.setItem(CLOUD_PENDING_KEY, JSON.stringify(p)); } catch { /* ignore */ }
   };
@@ -98,9 +116,7 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
   // delete is re-asserted on the next read instead of letting the cloud value
   // resurrect the key). Same local-storage record shape as the pending writes.
   const CLOUD_PENDING_DELETE_KEY = 'velocityisle.cloud-delete-pending.v1';
-  const loadPendingDelete = () => {
-    try { return JSON.parse(fallback.getItem(CLOUD_PENDING_DELETE_KEY) || '{}'); } catch { return {}; }
-  };
+  const loadPendingDelete = () => parseMap(fallback.getItem(CLOUD_PENDING_DELETE_KEY));
   const savePendingDelete = (p) => {
     try { fallback.setItem(CLOUD_PENDING_DELETE_KEY, JSON.stringify(p)); } catch { /* ignore */ }
   };
@@ -184,22 +200,30 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
         if (total > CLOUD_BUDGET) {
           // Prune other cloud keys first (old saves), then refuse if it still does not fit.
           for (const other of Object.keys(idx)) {
-            if (other === k || total <= CLOUD_BUDGET) break;
-            try { sdk.data.removeItem(other); } catch { /* ignore */ }
+            if (other === k || total <= CLOUD_BUDGET) continue;
+            try { sdk.data.removeItem(other); } catch { continue; }   // failed prune: keep counting it
             total -= idx[other] || 0;
             delete idx[other];
-          }
-          if (total > CLOUD_BUDGET) {
-            storage.lastError = { op: 'set', key: k, message: `cloud save budget exceeded (${total} > ${CLOUD_BUDGET} chars)`, at: Date.now() };
-            return false;
+            // A pruned key must not resurrect from the local fallback copy.
+            try { fallback.removeItem(other); } catch { /* ignore */ }
+            clearPending(other);
           }
           saveCloudIndex(idx);
+          if (total > CLOUD_BUDGET) {
+            storage.lastError = { op: 'set', key: k, message: `cloud save budget exceeded (${total} > ${CLOUD_BUDGET} chars)`, at: Date.now() };
+            // Same local fallback + pending marker as the exception path:
+            // an over-budget write must not simply be lost.
+            try { fallback.setItem(k, str); markPending(k); clearPendingDelete(k); } catch { /* ignore */ }
+            return false;
+          }
         }
         sdk.data.setItem(k, str);
         idx[k] = str.length;
         saveCloudIndex(idx);
         clearPending(k);
         clearPendingDelete(k);   // AUD6-LOW-01: a newer write supersedes a pending delete
+        try { fallback.setItem(k, str); } catch { /* mirror, so a later cloud-null read is not stale */ }
+        storage.lastError = null;
         return true;
       } catch (e) {
         storage.lastError = { op: 'set', key: k, message: String(e?.message || e), at: Date.now() };
@@ -218,6 +242,7 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
         // fallback copy too, or getItem's local-copy fallback would
         // resurrect the deleted value on the next read.
         try { fallback.removeItem(k); } catch { /* ignore */ }
+        storage.lastError = null;
         return true;
       } catch (e) {
         storage.lastError = { op: 'remove', key: k, message: String(e?.message || e), at: Date.now() };
@@ -234,13 +259,10 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
     // Extra over the portal contract: the SDK Data module has no key listing, so
     // migrations list the pre-SDK local saves instead.
     keys(prefix = '') {
-      const ls = guard(() => globalThis.localStorage);
-      const out = [];
-      if (!ls) return out;
-      guard(() => {
-        for (let i = 0; i < ls.length; i++) { const k = ls.key(i); if (k && k.startsWith(prefix)) out.push(k); }
-      });
-      return out;
+      // Enumerate through the same fallback the rest of the adapter uses
+      // (memory when storage is blocked), minus our own bookkeeping keys.
+      const book = new Set([CLOUD_INDEX_KEY, CLOUD_PENDING_KEY, CLOUD_PENDING_DELETE_KEY]);
+      try { return (fallback.keys?.(prefix) || []).filter((k) => !book.has(k)); } catch { return []; }
     },
   };
 
@@ -300,29 +322,32 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
   // shared promise both would see an empty cache and call getUser() twice.
   let cachedUser = undefined; // undefined = not fetched yet; null = fetched, no account
   let userPromise = null; // in-flight fetch, shared by concurrent callers
+  let userGen = 0; // bumped by the auth listener: a fetch started before a sign-in must not re-cache the old user
   const fetchUser = async () => {
     if (cachedUser !== undefined) return cachedUser;
+    if (!sdk) return null;   // before init: do not cache a null the real SDK would contradict
+    const gen = userGen;
     if (!userPromise) {
       userPromise = (async () => {
         if (!sdk?.user?.isUserAccountAvailable) return null;
         return (await sdk.user.getUser()) ?? null;
       })();
     }
+    const p = userPromise;
     let user;
     try {
-      user = await userPromise;
+      user = await p;
     } catch {
-      // Throwing fetch: do not cache it, so the next explicit refresh
-      // retries. Clear the in-flight slot so the retry starts a fresh fetch.
-      userPromise = null;
+      if (userPromise === p) userPromise = null;
       return null;
     }
+    if (gen !== userGen) return fetchUser();   // auth changed mid-flight: fetch the new user instead
     cachedUser = user;
-    userPromise = null;
+    if (userPromise === p) userPromise = null;
     return cachedUser;
   };
-  const adPause = () => { if (adPauses === 0) hooks.adStart?.(); adPauses++; };
-  const adResume = () => { if (adPauses > 0) { adPauses--; if (adPauses === 0) hooks.adEnd?.(); } };
+  const adPause = () => { const first = adPauses === 0; adPauses++; if (first) { try { hooks.adStart?.(); } catch { /* count already taken: pairing holds */ } } };
+  const adResume = () => { if (adPauses > 0) { adPauses--; if (adPauses === 0) { try { hooks.adEnd?.(); } catch { /* must not block the ad promise resolving */ } } } };
 
   const requestAd = (type) =>
     new Promise((resolve) => {
@@ -390,14 +415,22 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
     canShowAds: false,
     storage,
 
-    /** True when the SDK is usable; false (never throws) when the game should stay on the web platform. */
-    async init() {
+    /** True when the SDK is usable; false (never throws) when the game should stay on the web platform.
+     * Idempotent (one shared promise). `token.aborted` is set by platform/index.js when its
+     * init race times out: an abandoned candidate must then do no side effects at all. */
+    init(token) {
+      if (!this._initPromise) this._initPromise = this._init(token);
+      return this._initPromise;
+    },
+    async _init(token) {
       try {
         if (!getSdk()) await withTimeout(load(SDK_URL), timeout);
+        if (token?.aborted) return false;
         sdk = getSdk();
         if (!sdk) return false;
         await withTimeout(sdk.init(), timeout);
-        if (sdk.environment === 'disabled') return false;
+        if (token?.aborted) { sdk = null; return false; }
+        if (sdk.environment === 'disabled') { sdk = null; return false; }
         // VEL-001: fire loadingStart the moment the SDK is usable — before the
         // save migration, before the App, before any asset preload — so the
         // platform's loading measurement covers startup, not just the menu.
@@ -407,10 +440,11 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
         // integration (cloud saves, gameplay events, site mute). Isolate it:
         // a failure here just means no ads this session.
         try { api.canShowAds = !(await sdk.ad.hasAdblock()); } catch { api.canShowAds = false; }
+        if (token?.aborted) { sdk = null; api.canShowAds = false; return false; }
         // AUD6-INFO-03: a mid-session sign-in clears the cached portal user
         // so the next username()/avatar() read re-fetches once. Clear the
         // in-flight fetch too, or it would resolve and re-cache the old user.
-        guard(() => sdk.user.addAuthListener?.(() => { cachedUser = undefined; userPromise = null; }));
+        guard(() => sdk.user.addAuthListener?.(() => { cachedUser = undefined; userPromise = null; userGen++; }));
         return true;
       } catch {
         sdk = null;
@@ -422,12 +456,12 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
       // VEL-001: the SDK only accepts one loadingStart; later calls (e.g. from
       // main.js after platform.init()) are no-ops. The elapsed time is measured
       // against the parse-time marker in index.html, so it covers startup.
-      if (loadingStarted) return;
+      if (loadingStarted || !sdk) return;   // not ready yet: a later call must still fire it
+      try { sdk.game.loadingStart(); } catch { return; }
       loadingStarted = true;
       const t0 = typeof window !== 'undefined' ? window.__viBootT0 : null;
       loadingStartElapsedMs = typeof t0 === 'number' ? Math.round(performance.now() - t0) : null;
       if (loadingStartElapsedMs !== null) console.info(`[platform] loadingStart ${loadingStartElapsedMs} ms after page parse`);
-      guard(() => sdk.game.loadingStart());
     },
     /** ms from page parse to loadingStart, or null before it fires. */
     get loadingStartElapsedMs() {
@@ -436,14 +470,14 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
     loadingStop: () => guard(() => sdk.game.loadingStop()),
     /** The SDK wants one start per play session: repeated calls are dropped here. */
     gameplayStart() {
-      if (playing) return;
+      if (playing || !sdk) return;
+      try { sdk.game.gameplayStart(); } catch { return; }
       playing = true;
-      guard(() => sdk.game.gameplayStart());
     },
     gameplayStop() {
       if (!playing) return;
+      if (sdk) { try { sdk.game.gameplayStop(); } catch { return; } }
       playing = false;
-      guard(() => sdk.game.gameplayStop());
     },
     happytime: () => guard(() => sdk.game.happytime()),
 
@@ -457,7 +491,7 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
     /** The SDK's own device info ('desktop' | 'mobile' | 'tablet'), or null when unavailable.
      * The game uses this instead of touch heuristics on CrazyGames, so touchscreen laptops
      * (desktop device, touch points present) are not treated as phones. */
-    deviceType: () => guard(() => sdk.user?.systemInfo?.device?.type)?.toLowerCase() ?? null,
+    deviceType: () => { const t = guard(() => sdk.user?.systemInfo?.device?.type); return typeof t === 'string' ? t.toLowerCase() : null; },
 
     /** The logged-in CrazyGames username, or null. Multiplayer games must show it in-game. */
     async username() {
@@ -487,12 +521,14 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
     },
     /** The site's mute setting wins over the in-game volume. */
     onMute(cb) {
+      if (!sdk) return false;
       guard(() => cb(!!sdk.game.settings.muteAudio));
       guard(() => sdk.game.addSettingsChangeListener((s) => cb(!!s.muteAudio)));
+      return true;
     },
 
     /** Logging in mid-session (the SDK reloads the page on logout). */
-    onLogin: (cb) => guard(() => sdk.user.addAuthListener((user) => user?.username && cb(user.username))),
+    onLogin: (cb) => { if (!sdk) return false; guard(() => sdk.user.addAuthListener((user) => user?.username && cb(user.username))); return true; },
   };
   return api;
 }
