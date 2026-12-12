@@ -3,6 +3,8 @@
 import { levelForXp, CITY } from './worlddef.js';
 import { escapeHtml } from './util.js';
 import { terrainLayer, MAP_EXTENT, ROAD_STYLE, ROUTE_COLOR, MARKER_COLORS, drawMarkerIcon, drawPin, drawPlayerArrow, drawPropFootprints, rr } from './worldmap.js';
+import { checkMilestones, bumpRecord, ensureRecords, liveSettings } from './career.js';
+import { platform } from './platform/index.js';
 
 const RADAR_NEAR = 320, RADAR_FAR = 680;   // metres shown top to bottom, standing still → flat out
 const RADAR_KINDS = ['dirt', 'lane', 'street', 'road', 'highway'];
@@ -20,6 +22,9 @@ export class HorizonHUD {
     this.other = document.getElementById('hud-1');
     this.live = null;
     this.msgTimer = 0;
+    this._popupQueue = [];   // FIFO, max 3 pending (Gate 2)
+    this._popupCurrent = null;
+    this._gate2T = 0;        // 1 s cadence: milestones / records / siren
     this.regionTimer = 0;
     this._injectHudCss();
     this.show();
@@ -94,20 +99,73 @@ export class HorizonHUD {
       topRight: q('.hz-top-right'), xptext: q('.hz-xptext'), guide: q('.hz-guide'), guideTitle: q('.hz-guide b'), guideText: q('.hz-guide span'), gain: q('.hz-gain'),
     };
     this.regionTimer = 0;
+    this._popupQueue = []; this._popupCurrent = null; this.msgTimer = 0;
+    document.documentElement.style.setProperty('--hud-scale', String(liveSettings().hudScale || 1));
     this._domCache = {};   // fresh DOM defaults must not match stale cached values (G2)
     this.quiet = undefined;   // fresh top-right has no 'quiet' class yet
   }
 
-  hide() { this.layer.classList.add('hidden'); }
+  hide() { this.layer.classList.add('hidden'); try { this.hz.audio?.setSiren(false); } catch { /* no audio yet */ } }
   layout() { /* single viewport */ }
 
+  /**
+   * Popup queue (Gate 2): FIFO, max 3 pending, 2.2 s each. Identical
+   * consecutive popups coalesce; when full, a high-priority popup
+   * (milestone / level) drops the oldest ordinary one instead of being
+   * lost, and an ordinary one is dropped. Replaces the single slot that
+   * overwrote back-to-back rewards (and the level-up delay workaround's
+   * reason to exist; that timer lives in horizon.js, outside this file).
+   */
   popup(main, sub = '') {
-    this.q.msgMain.textContent = main; this.q.msgSub.textContent = sub;
+    const item = { main: String(main), sub: String(sub || '') };
+    const high = /^(MILESTONE|LEVEL )/.test(item.main);
+    const last = this._popupQueue[this._popupQueue.length - 1] || this._popupCurrent;
+    if (last && last.main === item.main && last.sub === item.sub) return;
+    if (!this._popupCurrent) { this._showPopup(item); return; }
+    if (this._popupQueue.length >= 3) {
+      if (!high) return;
+      const i = this._popupQueue.findIndex(q => !/^(MILESTONE|LEVEL )/.test(q.main));
+      if (i < 0) return;
+      this._popupQueue.splice(i, 1);
+    }
+    this._popupQueue.push(item);
+  }
+  _showPopup(item) {
+    this._popupCurrent = item;
+    this.q.msgMain.textContent = item.main; this.q.msgSub.textContent = item.sub;
     this.q.msg.classList.add('show');
-    this.msgTimer = 2.6;
+    this.msgTimer = 2.2;
+    // One celebration path: milestone/level popups sting + happytime here,
+    // whoever queued them (systems, horizon, this HUD).
+    if (/^(MILESTONE|LEVEL )/.test(item.main)) {
+      try { this.hz.audio?.milestone(); } catch { /* audio not ready */ }
+      try { platform.happytime(); } catch { /* web no-op */ }
+    }
+  }
+  _advancePopup(dt) {
+    if (this.msgTimer > 0) {
+      this.msgTimer -= dt;
+      if (this.msgTimer <= 0) {
+        const next = this._popupQueue.shift();
+        if (next) this._showPopup(next);
+        else { this._popupCurrent = null; this.q.msg.classList.remove('show'); }
+      }
+    }
+  }
+  /** Present claimed milestones through the queue (sting/happytime on show). */
+  presentMilestones(claimed) {
+    for (const m of claimed || []) this.popup('MILESTONE', `${m.label} · +${m.coins.toLocaleString()} coins`);
   }
 
   toast(text) {
+    // Near misses are counted where they are announced (horizon.nearMiss
+    // toasts this exact line): lifetime counter + milestone check.
+    if (text === 'NEAR MISS +40 XP' && this.hz.profile) {
+      bumpRecord(this.hz.profile, 'nearMisses');
+      // no save here: a milestone claim saves, otherwise horizon's periodic
+      // saveState persists the counter with the rest of the profile
+      this.presentMilestones(checkMilestones(this.hz.profile, { markers: this.hz.world?.markers?.length }));
+    }
     const t = document.createElement('div');
     t.className = 'hz-toast'; t.textContent = text;
     this.q.toasts.appendChild(t);
@@ -163,8 +221,23 @@ export class HorizonHUD {
       q.xp.style.width = `${lv.need > 0 ? Math.round((lv.into / lv.need) * 100) : 100}%`;
       q.xptext.textContent = lv.need > 0 ? `${Math.round(lv.into).toLocaleString()} / ${lv.need.toLocaleString()} XP to level ${lv.level + 1}` : 'Max level';
       q.money.textContent = `${Math.round(hz.profile.money).toLocaleString()} coins`;
-      // the guide banner
-      const g = hz.guideText();
+      // the guide banner, with the controls/police/fuel teaching the tour
+      // itself never gave (Gate 2, appended here per guide step)
+      const g0 = hz.guideText();
+      let g = g0;
+      if (g0) {
+        const touch = hz.input?.isTouchDevice;
+        const step = hz.prog.guide;
+        const extra = step === 'new' || step === 'moved'
+          ? (touch ? 'Steer with the left thumb, GAS/BRAKE/DRIFT on the right, nitro above DRIFT. The reset button puts you back on the road.'
+                   : 'Drive with W A S D, Shift drifts, N is nitro, R resets to the road, M opens the map.')
+          : step === 'event'
+            ? 'Watch the fuel bar: petrol stations refill it. Speeding past cameras and hitting traffic raises police heat; stay out of sight to lose them.'
+            : step === 'race'
+              ? 'Missions and events pay coins to the same wallet. If police heat rises, break line of sight and stay hidden until it falls.'
+              : '';
+        if (extra) g = { title: g0.title, text: `${g0.text} ${extra}` };
+      }
       q.guide.classList.toggle('hidden', !g);
       if (g && (q.guideTitle.textContent !== g.title || q.guideText.textContent !== g.text)) { q.guideTitle.textContent = g.title; q.guideText.textContent = g.text; }
     }
@@ -236,9 +309,55 @@ export class HorizonHUD {
     if (this.live) { q.live.classList.remove('hidden'); setText('liveLabel', q.liveLabel, this.live.label); setText('liveScore', q.liveScore, this.live.value); }
     else q.live.classList.add('hidden');
 
-    if (this.msgTimer > 0) { this.msgTimer -= dt; if (this.msgTimer <= 0) q.msg.classList.remove('show'); }
+    this._advancePopup(dt);
+    this._gate2Update(dt, car, hudData);
 
     this._drawRadar(car, hudData);
+  }
+
+  /**
+   * Gate 2 free-roam hooks, driven from the HUD update (horizon.js is not
+   * this module): milestone checks with live totals, top-speed/longest-drift
+   * records, free-roam drift XP (capped), police siren, shake toggle.
+   */
+  _gate2Update(dt, car, hudData) {
+    const hz = this.hz;
+    if (liveSettings().shake === false && hz.camera) hz.camera.userData.shake = 0;
+    // Siren: only during pursuit, gain by nearest unit distance.
+    try {
+      const wanted = hz.systems?.wanted || 0;
+      if (wanted >= 1 && hz.audio) {
+        let nearest = 240;
+        for (const m of hudData?.policeMarkers || []) nearest = Math.min(nearest, Math.hypot(m.x - car.pos.x, m.z - car.pos.z));
+        hz.audio.setSiren(true, nearest);
+      } else if (hz.audio?.sirenOn) hz.audio.setSiren(false);
+    } catch { /* audio/systems not ready */ }
+    // Free-roam drift chain (outside drift zones): same scoring as zones,
+    // every 1,000 pts in one continuous drift = +25 XP, cap 200 XP/minute.
+    if (car.drifting && !hz.drift) {
+      this._driftScore = (this._driftScore || 0) + Math.abs(car.vr || 0) * car.speed * dt * 2.2 * (1 + car.speed / 60);
+      this._driftDist = (this._driftDist || 0) + car.speed * dt;
+      while (this._driftScore >= 1000) {
+        this._driftScore -= 1000;
+        const now = performance.now();
+        if (!this._driftXpWindow || now - this._driftXpWindow > 60000) { this._driftXpWindow = now; this._driftXpPaid = 0; }
+        if ((this._driftXpPaid || 0) < 200) { this._driftXpPaid = (this._driftXpPaid || 0) + 25; hz.addXp(25); }
+      }
+    } else if (this._driftDist) {
+      const r = ensureRecords(hz.profile);
+      if (this._driftDist > r.longestDriftM) r.longestDriftM = Math.round(this._driftDist); // persisted by horizon saveState
+      this._driftScore = 0; this._driftDist = 0;
+    }
+    // 1 s cadence: top speed record + milestone sweep (distance, boards,
+    // treasures, discovery, wins) with the live marker total.
+    this._gate2T -= dt;
+    if (this._gate2T <= 0) {
+      this._gate2T = 1;
+      const kph = Math.round(car.speed * 3.6);
+      const r = ensureRecords(hz.profile);
+      if (kph > r.topSpeedKph && kph <= 600) r.topSpeedKph = kph; // persisted by horizon saveState
+      this.presentMilestones(checkMilestones(hz.profile, { markers: hz.world?.markers?.length }));
+    }
   }
 
   /** GTA-style radar: heading-up terrain, roads by class, the GPS route, and markers clamped to the edge. */
@@ -448,6 +567,7 @@ export class HorizonHUD {
   }
 
   dispose() {
+    try { this.hz.audio?.setSiren(false); } catch { /* no audio yet */ }
     this.layer.classList.add('hidden');
     this.center.innerHTML = '';
     this.el.innerHTML = '';

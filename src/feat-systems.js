@@ -27,6 +27,7 @@ import { mulberry32, inWater } from './world.js';
 import { RAILWAY, RIVER } from './worlddef.js';
 import { CARS } from './data.js';
 import { railHeightAtS } from './feat-transport.js';
+import { bumpRecord, checkMilestones, markSeen, saveProfile } from './career.js';
 
 const clamp = THREE.MathUtils.clamp;
 const dist2 = (ax, az, bx, bz) => Math.hypot(ax - bx, az - bz);
@@ -174,6 +175,12 @@ export class Systems {
     this.notices.push({ text: sub ? `${main} · ${sub}` : main, t: this.t });
     if (this.notices.length > 8) this.notices.shift();
   }
+  /** Gate 2: present any milestones a counter change just claimed. */
+  _presentMilestones() {
+    const p = this.g.profile;
+    if (!p) return;
+    for (const m of checkMilestones(p)) this.popup('MILESTONE', `${m.label} · +${m.coins.toLocaleString()} coins`);
+  }
   getCoins() { return this.g.profile && typeof this.g.profile.money === 'number' ? this.g.profile.money : this._coinsInternal; }
   /** Add/remove coins (wallet clamps at 0); returns the ACTUAL delta applied. */
   addCoins(n) {
@@ -315,6 +322,9 @@ export class Systems {
       let rate = (SYSTEMS_TUNING.fuelDrainPer20Min / 1200) * (0.4 + 0.6 * speedFrac);
       if (car.nitroBoosting) rate *= SYSTEMS_TUNING.fuelNitroMult;
       this.fuel = Math.max(0, this.fuel - rate * dt);
+      if (this.fuel <= 25 && this.fuel > 0 && this.g.profile && markSeen(this.g.profile, 'low-fuel')) {
+        this.toast('Fuel low — stop at a petrol station to refuel');
+      }
       if (this.fuel <= 0 && !this._fuelEmpty) { this._fuelEmpty = true; this.toast('OUT OF FUEL — press R to refuel to 25%'); }
     }
     if (this.fuel <= 0) {
@@ -461,6 +471,9 @@ export class Systems {
       h.lastKnown.x = this.car.pos.x; h.lastKnown.z = this.car.pos.z;
     }
     if (!atMax && this.wanted >= 1) this.toast(`WANTED ${'★'.repeat(this.wanted)}`); // match HUD filled-only (A31)
+    if (this.wanted >= 1 && this.g.profile && markSeen(this.g.profile, 'first-heat')) {
+      this.toast('Police heat: stay out of sight and the wanted level falls');
+    }
   }
   _fine(amount, label) {
     const charged = -this.addCoins(-amount);
@@ -640,6 +653,12 @@ export class Systems {
       this._lastRewardT = this.t; this._lastRewardWall = Date.now();
     }
     this.toast(paid > 0 ? `Escaped! +${paid} coins` : 'Escaped!');
+    // Lifetime escapes count genuine pursuits (peak heat 2+, the reward gate).
+    if (peak >= SYSTEMS_TUNING.escapeMinPeak && this.g.profile) {
+      bumpRecord(this.g.profile, 'escapes');
+      saveProfile(this.g.profile);
+      this._presentMilestones();
+    }
     this._clearPursuit();
     this._syncPersisted();
   }
@@ -1114,6 +1133,9 @@ export class Systems {
     this._missionBeam.position.set(beamAt.x, this._groundY(beamAt.x, beamAt.z), beamAt.z);
     this._group.add(this._missionBeam);
     this.toast(`Mission accepted: ${m.type} · ${m.dist} m · ${m.reward} coins · ${m.timeLimit}s`);
+    if (this.g.profile && markSeen(this.g.profile, 'first-mission')) {
+      this.toast('Follow the beam to the target before the timer runs out');
+    }
     return true;
   }
   completeMission() { // manual complete (debug / hook); normal path is arrival
@@ -1129,6 +1151,11 @@ export class Systems {
     if (success) {
       this.addCoins(m.reward);
       this.popup('MISSION COMPLETE', `+${m.reward} coins`);
+      if (this.g.profile) {
+        bumpRecord(this.g.profile, 'missions');
+        saveProfile(this.g.profile);
+        this._presentMilestones();
+      }
       this.missions.push(this._genMission());
       return true;
     }

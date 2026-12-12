@@ -9,6 +9,7 @@ import { DriftFx, FlameFx } from './fx.js';
 import { buildSun, aimSun, buildEnvironment, disposeEnvironment, disposeScene, releaseShadowTextures, updateChaseCamera, snapChaseCamera, fitFov } from './scenekit.js';
 import { buildSky, buildBackdrop } from './sky.js';
 import { fmtTime } from './util.js';
+import { liveSettings } from './career.js';
 
 const clamp = THREE.MathUtils.clamp;
 
@@ -167,6 +168,7 @@ export class Race {
     // Players start at the back of the grid.
     grid.forEach((car, slot) => {
       const g = this.track.gridSlot(slot);
+      car._lapClean = true; car.cleanLaps = 0; car.topSpeedKph = 0; // Gate 2 records
       car.place(g.x, g.z, g.heading, g.y);
       car.trackIdx = g.idx;
       if (this.track.open) { car.lap = 1; car.nextSector = 1; car.progress = g.idx; }
@@ -224,6 +226,7 @@ export class Race {
 
   /** Move a player car back onto the track facing the right way. */
   resetCar(car) {
+    car._lapClean = false; // a reset is not a clean lap
     const prevProgress = car.progress;
     // Place the car at the sample matching its pre-reset progress, not at
     // trackIdx (W9-5): trackIdx is a nearest-index window and on
@@ -342,12 +345,19 @@ export class Race {
     this.flames.update(this.cars, dt);
 
     // Cameras, audio, fx
+    const shakeOn = liveSettings().shake !== false;
     this.players.forEach((car, i) => {
       const cam = this.cameras[i];
+      // Clean-lap contact flag: wall/car contact above the impact threshold
+      // dirties the current lap (paid once per race on the results screen).
+      if (car.wallHitPeak > 3 || car.carHit > 2) car._lapClean = false;
+      const kph = car.speed * 3.6;
+      if (Number.isFinite(kph) && kph > (car.topSpeedKph || 0)) car.topSpeedKph = kph;
+      if (!shakeOn) cam.userData.shake = 0;
       // wallHitPeak spans both physics substeps (wallHit alone is per-substep,
       // so a first-substep hit used to be overwritten before this read).
-      if (car.wallHitPeak > 4) { cam.userData.shake = Math.min(0.6, car.wallHitPeak * 0.05); if (!this.attract) this.audio.impact(car.wallHitPeak); }
-      if (car.carHit > 1.5) { cam.userData.shake = Math.max(cam.userData.shake, crashShake(car.carHit)); if (!this.attract) this.audio.impact(car.carHit); }
+      if (car.wallHitPeak > 4) { if (shakeOn) cam.userData.shake = Math.min(0.6, car.wallHitPeak * 0.05); if (!this.attract) this.audio.impact(car.wallHitPeak); }
+      if (car.carHit > 1.5) { if (shakeOn) cam.userData.shake = Math.max(cam.userData.shake, crashShake(car.carHit)); if (!this.attract) this.audio.impact(car.carHit); }
       this._updateCamera(cam, car, dt);
       const v = this.engineVoices[i];
       const vg = (this.players.length > 1 ? 0.7 : 1) * (car.finished ? 0.25 : 1);
@@ -420,6 +430,7 @@ export class Race {
       if (!car.finished && car.trackIdx >= tr.finishIdx && tr._param(car.pos, car.trackIdx) >= 0) {
         const t = this.time - car.lapStart;
         car.lapTimes.push(t); car.bestLap = t;
+        if (car._lapClean && !this.attract) car.cleanLaps = (car.cleanLaps || 0) + 1;
         car.finished = true; car.finishTime = this.time;
         if (car.isPlayer) {
           let sub = null;   // null = P-position, filled in after _rank() (W9-15)
@@ -445,6 +456,7 @@ export class Race {
       // crossed the start/finish line in the right direction
       if (car.lap >= 1) {
         const t = this.time - car.lapStart;
+        if (car._lapClean && !this.attract && t > 0) car.cleanLaps = (car.cleanLaps || 0) + 1;
         car.lapTimes.push(t);
         const wasBest = t < car.bestLap;
         if (wasBest) car.bestLap = t;
@@ -463,6 +475,7 @@ export class Race {
         }
       }
       car.lap++;
+      car._lapClean = true;
       car.lapStart = this.time;
       car.nextSector = 1;
       if (this.ghost && car.playerIndex === 0 && !car.finished) this.recording = { step: 0.2, samples: [], lapTime: null };
@@ -555,6 +568,7 @@ export class Race {
     return this.ranking.map(c => ({
       name: c.name, isPlayer: c.isPlayer, playerIndex: c.playerIndex, color: c.color, rank: c.rank,
       finished: c.finished, time: c.finished ? c.finishTime : null, bestLap: isFinite(c.bestLap) ? c.bestLap : null,
+      cleanLap: (c.cleanLaps || 0) > 0, cleanLaps: c.cleanLaps || 0, topSpeedKph: Math.round(c.topSpeedKph || 0),
       laps: c.finished ? this.config.laps : Math.max(0, c.lap - 1),
       stagePct: this.track.open ? (this.track.finishIdx > this.track.startIdx ? Math.round(100 * Math.max(0, Math.min(1, (c.trackIdx - this.track.startIdx) / (this.track.finishIdx - this.track.startIdx)))) : 0) : null,
     }));

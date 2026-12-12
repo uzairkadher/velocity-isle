@@ -218,3 +218,89 @@ export class Batcher {
     return v;
   }
 }
+
+/**
+ * Distance culling for an island-wide static group (places / transport /
+ * missing-places): every plain mesh in the group starts hidden and is shown
+ * only while the camera is within `show` metres of its bounding sphere
+ * (hidden again past `hide`, so the gap is hysteresis against flicker).
+ * Fog runs 300-1900 m, so at the 1150 m show radius a landmark is already
+ * ~53% fogged when it appears; nothing pops in at normal view distances.
+ *
+ * Why a sentinel mesh: the horizon update calls for these groups carry no
+ * camera position, and this module must not change their signatures. One
+ * degenerate (zero-area, colour/depth-write off) mesh per group receives
+ * onBeforeRender with the real camera every frame; it costs one draw call
+ * and draws no fragments. Visibility changes land on the next frame (the
+ * render list is already projected), which the hysteresis absorbs.
+ *
+ * Per-frame budget: a rotating slice of `budget` entries is re-checked per
+ * render (full sweep on the first render and after a >200 m camera jump,
+ * e.g. fast travel), so the check itself never spikes a frame.
+ *
+ * Not culled: InstancedMesh (instances can span the island; one call each
+ * anyway), BatchedMesh/SkinnedMesh, meshes that start hidden (their owner
+ * toggles them), and anything under an `exclude`d object (animated parts:
+ * ferris wheel, gondolas, blinking lights...). Colliders, footprints and
+ * map markers are data, not meshes, and are untouched by this.
+ *
+ * Returns { count, show, hide, visibleCount(), update(x, z) } and also
+ * stores it on group.userData.distanceCulling for profiling.
+ */
+export function addDistanceCulling(group, THREE_NS, { exclude = null, show = 1150, hide = 1325, budget = 512 } = {}) {
+  const T = THREE_NS || THREE;
+  group.updateMatrixWorld(true);
+  const entries = [];
+  const centre = new T.Vector3(), scale = new T.Vector3();
+  const excluded = (o) => {
+    for (let a = o; a && a !== group; a = a.parent) {
+      if (a.visible === false) return true;               // owner-hidden: never reveal
+      if (exclude && exclude.has(a)) return true;          // animated subtree
+    }
+    return false;
+  };
+  group.traverse((o) => {
+    if (!o.isMesh || o.isInstancedMesh || o.isBatchedMesh || o.isSkinnedMesh || !o.geometry) return;
+    if (excluded(o)) return;
+    if (!o.geometry.boundingSphere) o.geometry.computeBoundingSphere();
+    const bs = o.geometry.boundingSphere;
+    centre.copy(bs.center).applyMatrix4(o.matrixWorld);
+    o.getWorldScale(scale);
+    const r = bs.radius * Math.max(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z));
+    entries.push({ o, x: centre.x, z: centre.z, r: Number.isFinite(r) ? r : 0 });
+    o.visible = false;   // revealed by the first sweep if near; distant geometry is never uploaded
+  });
+
+  let cursor = 0, lastX = null, lastZ = null;
+  const check = (e, cx, cz) => {
+    const d = Math.hypot(e.x - cx, e.z - cz) - e.r;
+    if (e.o.visible) { if (d > hide) e.o.visible = false; }
+    else if (d < show) e.o.visible = true;
+  };
+  const api = {
+    count: entries.length, show, hide,
+    visibleCount() { let n = 0; for (const e of entries) if (e.o.visible) n++; return n; },
+    /** Full sweep from a known position (profiling / teleport settle). */
+    update(x, z) { for (const e of entries) check(e, x, z); lastX = x; lastZ = z; },
+  };
+
+  const geo = new T.BufferGeometry();
+  geo.setAttribute('position', new T.BufferAttribute(new Float32Array(9), 3));   // one degenerate triangle
+  const sentinel = new T.Mesh(geo, new T.MeshBasicMaterial({ colorWrite: false, depthWrite: false, depthTest: false, fog: false }));
+  sentinel.name = 'distance-cull-sentinel';
+  sentinel.frustumCulled = false;
+  sentinel.matrixAutoUpdate = false;
+  const camPos = new T.Vector3();
+  sentinel.onBeforeRender = (renderer, scene, camera) => {
+    if (!camera || !camera.isPerspectiveCamera) return;   // shadow camera is orthographic: ignore it
+    camera.getWorldPosition(camPos);
+    const cx = camPos.x, cz = camPos.z;
+    if (lastX === null || Math.hypot(cx - lastX, cz - lastZ) > 200) { api.update(cx, cz); return; }
+    lastX = cx; lastZ = cz;
+    const n = Math.min(budget, entries.length);
+    for (let i = 0; i < n; i++) { check(entries[cursor], cx, cz); cursor = (cursor + 1) % entries.length; }
+  };
+  group.add(sentinel);
+  group.userData.distanceCulling = api;
+  return api;
+}

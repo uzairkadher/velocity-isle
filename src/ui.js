@@ -1,6 +1,7 @@
-import { CARS, SERIES, UPGRADES, PLAYER_COLORS, PAINT_NAMES, PAINT_COST, getCar, getSeries, upgradeCost, effectiveStats, levelForXp } from './data.js';
+import { CARS, SERIES, UPGRADES, PLAYER_COLORS, PAINT_NAMES, PAINT_COST, MILESTONES, getCar, getSeries, upgradeCost, effectiveStats, levelForXp } from './data.js';
 import { listControls, getControl, connectedPads, gamepadDiagnostics, TOUCH_DEFAULTS, requestTiltPermission } from './input.js';
-import { seriesState, seriesLock, standings, canBuyUpgrade, paintOf, setPaint } from './career.js';
+import { seriesState, seriesLock, standings, canBuyUpgrade, paintOf, setPaint, checkMilestones, recordRaceResult, ensureRecords, milestoneMetrics } from './career.js';
+import { platform } from './platform/index.js';
 import { fmtTime, escapeHtml } from './util.js';
 
 // PERF: tracks.js and worldmap.js are loaded lazily (see _tracks()/horizonMap):
@@ -146,6 +147,7 @@ export class UI {
   _cleanupScreen() { clearInterval(this._padDiagTimer); if (this._screenCleanup) { const f = this._screenCleanup; this._screenCleanup = null; f(); } }
 
   hide() {
+    try { this.app.audio?.stopMenuMusic(); } catch { /* audio not ready */ }
     this._screenGen = (this._screenGen || 0) + 1;
     if (this.worldMap) { this.worldMap.dispose(); this.worldMap = null; }
     this._cleanupScreen();
@@ -157,6 +159,9 @@ export class UI {
   }
 
   show(html, { transparent = false, title, cls = '' } = {}) {
+    // Menu pad trial: only once audio exists (a gesture created it), and
+    // never over the transparent map screen.
+    try { if (!transparent && this.app.audio?.ctx) this.app.audio.startMenuMusic(); } catch { /* audio not ready */ }
     this._screenGen = (this._screenGen || 0) + 1;
     this.rerender = null;   // screens that want re-render set it after showing
     if (this.worldMap) { this.worldMap.dispose(); this.worldMap = null; }
@@ -500,7 +505,8 @@ export class UI {
     const bl = this.app.profile.bestLaps;
     const entries = Object.entries(bl).filter(([k]) => k.startsWith(trackId + ':'));
     if (!entries.length) return '<span class="meta">No time set yet</span>';
-    return entries.map(([k, t]) => `<div>${getCar(k.split(':')[1]).name}: <b>${fmtTime(t)}</b></div>`).join('');
+    const totals = ensureRecords(this.app.profile).bestRace;
+    return entries.map(([k, t]) => `<div>${getCar(k.split(':')[1]).name}: <b>${fmtTime(t)}</b>${totals[k] ? ` <span class="meta">· best total ${fmtTime(totals[k])}</span>` : ''}</div>`).join('');
   }
 
   _statBars(s) {
@@ -546,6 +552,7 @@ export class UI {
           <div class="card"><h4>Standings</h4>${st.event > 0 ? this._standingsTable(id, 8) : '<div class="meta">No rounds raced yet.</div>'}</div>
         </div>
         <div class="meta series-drive" style="margin-top:12px">Driving: <b>${car.name}</b> · change car or upgrade at Festival HQ (pause → Go to garage)</div>
+        <div class="meta" style="margin-top:6px">Field pace adjusts slightly to your recent championship results.</div>
         <div class="row end" style="margin-top:16px">
           <button class="ghost" data-close>Close <kbd>Esc</kbd></button>
           ${st.complete ? '<button data-restart>Replay series</button>' : ''}
@@ -764,6 +771,12 @@ export class UI {
             <div class="field"><label>Sound: ${s.sound ? 'on' : 'off'}</label><div class="chips">
               <div class="chip ${s.sound ? 'active' : ''}" data-sound="1">On</div><div class="chip ${!s.sound ? 'active' : ''}" data-sound="0">Off</div></div></div>
             <div class="field"><label>Volume</label><input type="range" min="0" max="1" step="0.05" value="${Math.min(1, Math.max(0, Number(s.volume) || 0))}" data-vol></div>
+            <div class="field"><label>Camera shake</label><div class="chips">
+              <div class="chip ${s.shake !== false ? 'active' : ''}" data-shake="1">On</div><div class="chip ${s.shake === false ? 'active' : ''}" data-shake="0">Off</div></div></div>
+            <div class="field"><label>HUD size</label><div class="chips">
+              ${[1, 1.15, 1.3].map(v => `<div class="chip ${(s.hudScale || 1) === v ? 'active' : ''}" data-hudscale="${v}">${Math.round(v * 100)}%</div>`).join('')}</div></div>
+            <div class="field"><label>Gamepad steering sensitivity: <b id="steersens">${Math.round((s.steerSens || 1) * 100)}%</b></label><input type="range" min="0.6" max="1.6" step="0.1" value="${Math.min(1.6, Math.max(0.6, Number(s.steerSens) || 1))}" data-steersens></div>
+            <div class="field"><label>First-drive tour</label><div class="chips"><div class="chip" data-replay-tour>Replay tour</div></div></div>
             <div class="field"><label>Player 1 controls (default)</label>${this._controlChips(s.p1Control || 'wasd', 'data-ctl="p1Control"', 0)}</div>
             ${phone ? '' : `<div class="field"><label>Player 2 controls (default)</label>${this._controlChips(s.p2Control || 'arrows', 'data-ctl="p2Control"', 1)}</div>`}
           </div>
@@ -797,6 +810,16 @@ export class UI {
     this.on('[data-ctl].chip', 'click', (e, el) => { s[el.dataset.ctl] = el.dataset.id; if (app.setup) { app.setup.players[0].control = s.p1Control; app.setup.players[1].control = s.p2Control; } app.save(); this.settings(); });
     this.on('select[data-ctl]', 'change', (e, el) => { s[el.dataset.ctl] = el.value; if (app.setup) { app.setup.players[0].control = s.p1Control; app.setup.players[1].control = s.p2Control; } app.save(); this.settings(); });
     this.on('[data-fullscreen]', 'click', () => app.toggleFullscreen());
+    this.on('[data-shake]', 'click', (e, el) => { s.shake = el.dataset.shake === '1'; app.save(); this.settings(); });
+    this.on('[data-hudscale]', 'click', (e, el) => { s.hudScale = parseFloat(el.dataset.hudscale); document.documentElement.style.setProperty('--hud-scale', String(s.hudScale)); app.save(); this.settings(); });
+    this.on('[data-steersens]', 'input', (e, el) => { s.steerSens = parseFloat(el.value); const out = document.getElementById('steersens'); if (out) out.textContent = Math.round(s.steerSens * 100) + '%'; });
+    this.on('[data-steersens]', 'change', () => app.save());
+    this.on('[data-replay-tour]', 'click', () => {
+      app.profile.horizon = app.profile.horizon || {};
+      app.profile.horizon.guide = 'new';
+      app.save();
+      this.toast('Tour will replay next time you drive');
+    });
     this._bindTouchFields(() => this.settings());
     this.on('[data-reset]', 'click', (e, el) => {
       if (!el.dataset.armed) { el.dataset.armed = '1'; el.textContent = 'Tap again: delete all progress'; return; }
@@ -957,7 +980,7 @@ export class UI {
         <div class="menu pause-menu">
           <button class="primary" data-resume>Resume</button>
           ${app.input.touchVisible ? '<button data-touchset>Touch controls <span class="hint">Layout: slide, wheel, tilt, two thumbs</span></button>' : ''}
-          ${roaming ? '<button data-map>Map <span class="hint">Waypoints, fast travel, progress</span></button><button data-garage>Go to garage <span class="hint">Fast travel to Festival HQ: cars, upgrades, paint</span></button><button data-overview>Island overview <span class="hint">Championships, your car, progress</span></button>' : '<button data-restart>Restart race</button>'}
+          ${roaming ? '<button data-map>Map <span class="hint">Waypoints, fast travel, progress</span></button><button data-garage>Go to garage <span class="hint">Fast travel to Festival HQ: cars, upgrades, paint</span></button><button data-overview>Island overview <span class="hint">Championships, your car, progress</span></button><button data-replay-tour>Replay tour <span class="hint">First-drive guide, from the start</span></button>' : '<button data-restart>Restart race</button>'}
           ${app.race && !app.horizon ? '<button data-setup>Race setup <span class="hint">Track, car, opponents</span></button>' : ''}
           ${inEvent ? '<button data-quit>Back to Free Roam</button>' : roaming ? '<button data-quit-roam>Quit to menu <span class="hint">Position is saved</span></button>' : '<button data-quit>Quit to menu</button>'}
         </div>
@@ -973,6 +996,11 @@ export class UI {
     this.on('[data-restart]', 'click', () => app.restartRace());
     this.on('[data-setup]', 'click', () => this.raceSetup(app.lastRaceConfig?.ctx?.mode || 'quick', true));
     this.on('[data-overview]', 'click', () => this.horizonIntro(true));
+    this.on('[data-replay-tour]', 'click', () => {
+      const hz = app.horizon;
+      if (hz) { hz.prog.guide = 'new'; try { hz._guideStep('new'); } catch { /* guide state set; waypoint next drive */ } app.save(); }
+      app.togglePause();
+    });
     this.on('[data-map]', 'click', () => { this.horizonMap(true); });
     this.on('[data-garage]', 'click', () => app.goToGarage());
     this.on('[data-quit]', 'click', () => app.quitRace());
@@ -982,6 +1010,8 @@ export class UI {
   // ------------------------------------------------------------ Free Roam
   horizonIntro(fromPause = false) {
     const app = this.app, p = app.profile;
+    const claimed = checkMilestones(p);
+    if (claimed.length) setTimeout(() => this.toast(`Milestone: ${claimed.map(m => m.label).join(', ')} · +${claimed.reduce((a, m) => a + m.coins, 0).toLocaleString()} coins`), 50);
     const car = getCar(p.selected);
     const hz = p.horizon || {};
     const lv = levelForXp(hz.xp || 0);
@@ -1010,8 +1040,10 @@ export class UI {
             <div class="meta hz-champ-meta" style="margin-top:6px">Level ${lv.level} · ${(hz.xp || 0).toLocaleString()} XP · ${(hz.discovered || []).length} places discovered · ${((hz.stats || {}).distance || 0).toFixed(1)} km driven</div>
             <div class="field kbd-only" style="margin-top:10px"><label>Controls</label>${this._controlChips(p.settings.p1Control || 'wasd', 'data-ctl="1"', 0)}</div>
             <div class="meta kbd-only"><kbd>M</kbd> map · <kbd>Enter</kbd> at a marker · <kbd>R</kbd> back to the road · <kbd>Esc</kbd> pause</div>
+            <div class="meta" style="margin-top:6px">Championship field pace adjusts slightly to your recent results.</div>
           </div>
         </div>
+        ${this._recordsCard()}
         <div class="row end" style="margin-top:18px">
           ${hz.pos ? '<button data-fresh>Start at Festival HQ</button>' : ''}
           <button class="primary" data-start style="min-width:240px">${fromPause ? 'Back to driving' : hz.pos ? 'Continue' : 'Drive'}</button>
@@ -1024,6 +1056,36 @@ export class UI {
     this.on('select[data-ctl]', 'change', (e, el) => setCtl(el.value));
     this.on('[data-fresh]', 'click', () => { p.horizon.pos = null; app.save(); this._launchHorizon(); });
     this.on('[data-start]', 'click', () => fromPause ? app.togglePause() : this._launchHorizon());
+  }
+
+  /** Lifetime records + milestone progress (the local leaderboard). */
+  _recordsCard() {
+    const p = this.app.profile, hz = p.horizon || {}, r = ensureRecords(p);
+    const metrics = milestoneMetrics(p);
+    const next = MILESTONES.find(m => !p.milestones.includes(m.id) && Number.isFinite(metrics[m.metric]));
+    const row = (label, value) => `<div class="row between" style="padding:3px 0"><span class="meta">${label}</span><b>${value}</b></div>`;
+    return `<div class="card" style="margin-top:16px">
+      <h4>Records</h4>
+      <div class="grid-2">
+        <div>
+          ${row('Best laps set', Object.keys(p.bestLaps || {}).length)}
+          ${row('Best race totals set', Object.keys(r.bestRace).length)}
+          ${row('Top speed', r.topSpeedKph ? `${Math.round(r.topSpeedKph)} km/h` : '—')}
+          ${row('Longest drift', r.longestDriftM ? `${Math.round(r.longestDriftM)} m` : '—')}
+          ${row('Distance driven', `${((hz.stats || {}).distance || 0).toFixed(1)} km`)}
+          ${row('Clean laps', r.cleanLaps)}
+        </div>
+        <div>
+          ${row('Race wins', (p.stats || {}).wins || 0)}
+          ${row('Police escapes', r.escapes)}
+          ${row('Missions completed', r.missions)}
+          ${row('Near misses', r.nearMisses)}
+          ${row('Bonus boards', `${(hz.boards || []).length} / 40`)}
+          ${row('Hidden treasures', `${(hz.treasure || []).length} / 5`)}
+        </div>
+      </div>
+      <div class="meta" style="margin-top:8px">Milestones ${p.milestones.length} / ${MILESTONES.length}${next ? ` · next: ${next.label} (+${next.coins.toLocaleString()} coins)` : ' · all claimed'}</div>
+    </div>`;
   }
 
   _launchHorizon() {
@@ -1069,6 +1131,35 @@ export class UI {
   // ------------------------------------------------------------ Results
   results(results, ctx) {
     const app = this.app;
+    // Gate 2 records/milestones/celebration, once per results array
+    // (main.js hands each finished race's results here exactly once; the
+    // WeakSet also stops a re-render double-paying the clean lap).
+    let gate2 = null;
+    this._resultsSeen = this._resultsSeen || new WeakSet();
+    if (Array.isArray(results) && !this._resultsSeen.has(results)) {
+      this._resultsSeen.add(results);
+      const me = results.find(r => r.isPlayer && r.playerIndex === 0);
+      if (me && ctx.mode !== 'split') {
+        const paidMode = ctx.mode === 'career' || ctx.mode === 'horizon';
+        gate2 = recordRaceResult(app.profile, {
+          trackId: ctx.trackId, carId: ctx.carId, eventId: ctx.eventId,
+          totalTime: me.finished ? me.time : null,
+          cleanLap: !!me.cleanLap, payCleanLap: paidMode, topSpeedKph: me.topSpeedKph || 0,
+        });
+        gate2.milestones = [...(ctx.career?.milestones || []), ...checkMilestones(app.profile)];
+        gate2.win = me.rank === 1;
+        // Leaderboard stub: fire-and-forget, no-op without dashboard ids.
+        try {
+          if (gate2.bestRace) platform.submitScore('bestTotal', gate2.bestRace);
+          if (ctx.eventId && gate2.newEventBest) platform.submitScore('eventBest', me.time);
+        } catch { /* stub never breaks results */ }
+        if (gate2.win || ctx.newBest || gate2.newBestRace || gate2.newEventBest || gate2.levelUp || ctx.career?.seriesComplete) {
+          try { platform.happytime(); } catch { /* web no-op */ }
+        }
+        if (gate2.milestones.length || gate2.levelUp) { try { app.audio?.milestone(); } catch { /* audio not ready */ } }
+        app.save();
+      }
+    }
     const winner = results[0];
     const top3 = results.slice(0, 3);
     const players = results.filter(r => r.isPlayer);
@@ -1105,6 +1196,9 @@ export class UI {
         </table>
         </div>
         ${ctx.newBest ? `<div class="notice" style="margin-top:12px">New personal best ${ctx.stage ? 'stage time' : 'lap'}: <b>${fmtTime(ctx.newBest)}</b>${ctx.ghostSaved ? ' · saved as your ghost' : ''}</div>` : ''}
+        ${gate2 && gate2.bestRace ? `<div class="notice" style="margin-top:12px">${gate2.newBestRace ? 'New best total' : 'Best total'}: <b>${fmtTime(gate2.bestRace)}</b>${gate2.delta !== null && !gate2.newBestRace ? ` · this race ${gate2.delta <= 0 ? '-' : '+'}${Math.abs(gate2.delta).toFixed(1)}s` : gate2.delta !== null ? ` · ${Math.abs(gate2.delta).toFixed(1)}s faster` : ''}</div>` : ''}
+        ${gate2 && gate2.cleanLapCoins ? `<div class="notice" style="margin-top:12px">Clean lap: <b class="money">+${money(gate2.cleanLapCoins)} → wallet</b> · <b>+${gate2.cleanLapXp} XP</b>${gate2.levelUp ? ` · Level ${gate2.levelUp}!` : ''}</div>` : ''}
+        ${gate2 && gate2.milestones.length ? gate2.milestones.map(m => `<div class="notice" style="margin-top:12px">Milestone: <b>${m.label}</b> · <b class="money">+${money(m.coins)} → wallet</b></div>`).join('') : ''}
         ${rewardHtml}
         ${careerHtml}
         <div class="row end" style="margin-top:18px">

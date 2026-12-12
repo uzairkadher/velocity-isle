@@ -19,6 +19,7 @@
 // landmarks sit on the three plazas or on the apron just outside the core.
 import { CITY, PEAKS, RIVER, LAKES, PONDS, RAILWAY, ROADS } from './worlddef.js';
 import { mulberry32, distToPolyline, coastDist, inWater } from './world.js';
+import { addDistanceCulling } from './batcher.js';
 
 let T = null; // THREE, set by buildPlaces
 let Wref = null; // World, set by buildPlaces (sign grounding)
@@ -1922,6 +1923,18 @@ export function buildPlaces(scene, W, THREE) {
   buildAbandonedFactory(group, W, place(W, 'Abandoned Factory 2', 2300, 1000, { fixed: true, half: 26, r: 43 }), true);
   buildAbandonedStation(group, W, place(W, 'Abandoned Railway Station', -1800, 1000, { fixed: true, half: 22, r: 28 }), rng);
   buildMilitaryOutpost(group, W, place(W, 'Forgotten Military Outpost', 2600, -1500, { fixed: true, half: 22, r: 28 }));
+
+  // Distance-cull the static landmark meshes (1,638 meshes island-wide was
+  // the countryside draw-call problem): animated subtrees stay live, and
+  // footprints/colliders/markers are data, unaffected by mesh visibility.
+  const animated = new Set();
+  for (const w of ANIM.wheels) { animated.add(w.group); for (const c of w.cabins) animated.add(c); }
+  for (const r of ANIM.carousels) animated.add(r);
+  for (const d of ANIM.drops) animated.add(d.car);
+  for (const b of ANIM.blink) animated.add(b.mesh);
+  for (const f of ANIM.fires) animated.add(f.mesh);
+  for (const sk of ANIM.socks) animated.add(sk.mesh);
+  addDistanceCulling(group, T, { exclude: animated });
 
   _prevPlacesGroup = group;
   scene.add(group);

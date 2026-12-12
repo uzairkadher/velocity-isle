@@ -198,6 +198,7 @@ export class AudioSystem {
   }
 
   stopEngines() {
+    this.setSiren(false);
     for (const id of this._timers) clearTimeout(id);
     this._timers.clear();
     const safe = (fn) => { try { fn(); } catch { /* each node guarded: one already-stopped osc must not abandon the rest */ } };
@@ -263,6 +264,91 @@ export class AudioSystem {
   lap() { this.beep(1046, 0.1, 'sine', 0.25); this._later(() => this.beep(1568, 0.16, 'sine', 0.25), 110); }
   click() { this.beep(520, 0.05, 'triangle', 0.12); }
   finish() { [0, 120, 240, 360].forEach((d, i) => this._later(() => this.beep([784, 988, 1175, 1568][i], 0.25, 'triangle', 0.25), d)); }
+  /** Milestone / level-up sting: a brighter 3-note rise, distinct from lap. */
+  milestone() { [0, 110, 220].forEach((d, i) => this._later(() => this.beep([988, 1319, 1760][i], 0.22, 'sine', 0.24), d)); }
+
+  /**
+   * Police siren (Gate 2): two-tone 660/880 Hz square through a lowpass,
+   * gain by nearest-unit distance, capped at 0.05. Driven per frame from
+   * the free-roam HUD while wanted >= 1; setSiren(false) fades it out and
+   * frees the nodes. Master gain carries volume/site-mute, so both win.
+   */
+  setSiren(active, distM = 60) {
+    if (!this.ctx) { this._siren = null; return; }
+    if (!active) {
+      if (this._siren) {
+        const s = this._siren; this._siren = null;
+        const t = this.ctx.currentTime;
+        try {
+          s.gain.gain.cancelScheduledValues(t);
+          s.gain.gain.setTargetAtTime(0, t, 0.08);
+          s.osc.stop(t + 0.4);
+          s.osc.onended = () => { try { s.osc.disconnect(); s.filter.disconnect(); s.gain.disconnect(); } catch { /* already gone */ } };
+        } catch { /* already stopped */ }
+      }
+      return;
+    }
+    if (!this._siren) {
+      const c = this.ctx;
+      const osc = c.createOscillator(); osc.type = 'square'; osc.frequency.value = 660;
+      const filter = c.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 1200; filter.Q.value = 0.7;
+      const gain = c.createGain(); gain.gain.value = 0;
+      osc.connect(filter); filter.connect(gain); gain.connect(this.master);
+      osc.start();
+      this._siren = { osc, filter, gain, phase: -1, level: 0 };
+    }
+    const s = this._siren, t = this.ctx.currentTime;
+    const phase = Math.floor(t * 1.4) % 2;
+    if (phase !== s.phase) { s.phase = phase; s.osc.frequency.setTargetAtTime(phase ? 880 : 660, t, 0.03); }
+    const d = Number.isFinite(distM) ? Math.max(0, distM) : 60;
+    s.level = Math.min(0.05, Math.max(0, 0.05 * (1 - d / 240)));
+    s.gain.gain.setTargetAtTime(s.level, t, 0.12);
+  }
+  get sirenOn() { return !!this._siren; }
+
+  /**
+   * Menu music trial (Gate 2, kill-gated): a quiet procedural chord pad,
+   * menu/overview/results screens only, gain 0.03 through the master (so
+   * sound off / volume / site mute all win). Two chords alternate every
+   * 8 s. If it grates in playtesting, delete startMenuMusic's callers in
+   * ui.js and keep SFX only - that is the kill criterion.
+   */
+  startMenuMusic() {
+    if (!this.ctx || this._music) return;
+    const c = this.ctx, t = c.currentTime;
+    const gain = c.createGain(); gain.gain.value = 0;
+    gain.gain.setTargetAtTime(0.03, t, 1.2);
+    const filter = c.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 750; filter.Q.value = 0.5;
+    filter.connect(gain); gain.connect(this.master);
+    const chords = [[220, 261.63, 329.63], [174.61, 220, 261.63]]; // Am -> F
+    const oscs = chords[0].map((f, i) => {
+      const o = c.createOscillator(); o.type = 'triangle'; o.frequency.value = f; o.detune.value = (i - 1) * 4;
+      o.connect(filter); o.start();
+      return o;
+    });
+    let step = 0;
+    const timer = setInterval(() => {
+      step = 1 - step;
+      const tt = c.currentTime;
+      oscs.forEach((o, i) => o.frequency.setTargetAtTime(chords[step][i], tt, 1.6));
+      filter.frequency.setTargetAtTime(step ? 620 : 820, tt, 1.6);
+    }, 8000);
+    this._music = { oscs, filter, gain, timer };
+  }
+  stopMenuMusic() {
+    if (!this._music) return;
+    const m = this._music; this._music = null;
+    clearInterval(m.timer);
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime;
+    try {
+      m.gain.gain.cancelScheduledValues(t);
+      m.gain.gain.setTargetAtTime(0, t, 0.25);
+      for (const o of m.oscs) { o.stop(t + 1); o.onended = () => { try { o.disconnect(); } catch { /* gone */ } }; }
+      setTimeout(() => { try { m.filter.disconnect(); m.gain.disconnect(); } catch { /* gone */ } }, 1200);
+    } catch { /* already stopped */ }
+  }
+  get menuMusicOn() { return !!this._music; }
 }
 
 function hashKey(k) {

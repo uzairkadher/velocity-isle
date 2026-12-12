@@ -1,4 +1,4 @@
-import { CARS, SERIES, UPGRADES, AI_DRIVERS, AI_COLORS, POINTS, RETIRED_CARS, PAINT_COST, PLAYER_COLORS, upgradeCost, effectiveStats, getCar, getSeries } from './data.js';
+import { CARS, SERIES, UPGRADES, AI_DRIVERS, AI_COLORS, POINTS, RETIRED_CARS, PAINT_COST, PLAYER_COLORS, MILESTONES, CLEAN_LAP_COINS, CLEAN_LAP_XP, upgradeCost, effectiveStats, getCar, getSeries } from './data.js';
 import { levelForXp } from './data.js';
 import { platform } from './platform/index.js';
 
@@ -9,14 +9,37 @@ const storage = () => platform.storage;
 const KEY = 'velocityisle.save.v1';
 const OLD_KEY = 'apexrush.save.v1'; // pre-rename save, migrated once on load
 
+export function defaultRecords() {
+  return { bestRace: {}, eventBest: {}, topSpeedKph: 0, longestDriftM: 0, escapes: 0, missions: 0, nearMisses: 0, cleanLaps: 0 };
+}
+
 export function defaultProfile() {
   return {
     name: 'You', money: 5000, cars: ['classic'], selected: 'classic', colorIndex: 0, paint: {},
     upgrades: { classic: { engine: 0, tires: 0, brakes: 0, aero: 0 } },
     series: {}, stats: { races: 0, wins: 0, podiums: 0, earned: 0 },
     bestLaps: {},
-    settings: { quality: 'high', volume: 0.7, sound: true, p1Control: 'wasd', p2Control: 'arrows' },
+    records: defaultRecords(), milestones: [], seen: [], form: 0,
+    settings: { quality: 'high', volume: 0.7, sound: true, p1Control: 'wasd', p2Control: 'arrows', shake: true, hudScale: 1, steerSens: 1 },
     horizon: defaultHorizon(),
+  };
+}
+
+// Live mirrors of the two profile values other modules need without a profile
+// handle (seriesField is called with only a series; input/race/HUD read
+// settings per frame). Synced on load and on every save, so they can never
+// drift from the saved profile for longer than one save.
+const _live = { form: 0, settings: { shake: true, hudScale: 1, steerSens: 1 } };
+export function liveForm() { return _live.form; }
+export function liveSettings() { return _live.settings; }
+function syncLive(profile) {
+  if (!profile || typeof profile !== 'object') return;
+  _live.form = Number.isFinite(profile.form) ? Math.max(-1, Math.min(1, profile.form)) : 0;
+  const s = profile.settings || {};
+  _live.settings = {
+    shake: typeof s.shake === 'boolean' ? s.shake : true,
+    hudScale: Number.isFinite(s.hudScale) ? Math.max(1, Math.min(1.3, s.hudScale)) : 1,
+    steerSens: Number.isFinite(s.steerSens) ? Math.max(0.6, Math.min(1.6, s.steerSens)) : 1,
   };
 }
 
@@ -36,9 +59,9 @@ export function loadProfile() {
       if (old !== null) { storage().setItem(KEY, old); storage().removeItem(OLD_KEY); }
     }
     const raw = storage().getItem(KEY);
-    if (!raw) return defaultProfile();
+    if (!raw) { const d0 = defaultProfile(); syncLive(d0); return d0; }
     const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaultProfile();
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { const d0 = defaultProfile(); syncLive(d0); return d0; }
     const p = { ...parsed }; // copy: p.paint/upgrades/series/bestLaps are rebuilt below, and aliasing parsed would wipe each source before it is read
     const d = defaultProfile();
     // Hostile/corrupt values must not poison the wallet, renderer or physics:
@@ -87,15 +110,44 @@ export function loadProfile() {
     p.bestLaps = {};
     let nBest = 0;
     for (const [k, v] of Object.entries(obj(parsed.bestLaps))) if (Number.isFinite(v) && v > 0 && k.length <= 64 && nBest < 1000) { p.bestLaps[k] = v; nBest++; }
+    // Gate 2 records: same hostile-value rules as bestLaps (finite, sane
+    // ceilings, capped maps). Unlisted fields are dropped by this whitelist,
+    // so every new save field must be validated and copied here.
+    const recIn = obj(parsed.records);
+    const timeMap = (v) => {
+      const out = {}; let n = 0;
+      for (const [k, t] of Object.entries(obj(v))) {
+        if (k === '__proto__' || k === 'constructor' || k === 'prototype') continue;
+        if (Number.isFinite(t) && t > 0 && t <= 21600 && k.length <= 64 && n < 1000) { out[k] = t; n++; }
+      }
+      return out;
+    };
+    const counter = (v, cap) => Math.max(0, Math.min(cap, Math.floor(fin(v, 0))));
+    p.records = {
+      bestRace: timeMap(recIn.bestRace), eventBest: timeMap(recIn.eventBest),
+      topSpeedKph: Math.max(0, Math.min(600, fin(recIn.topSpeedKph, 0))),
+      longestDriftM: Math.max(0, Math.min(100000, fin(recIn.longestDriftM, 0))),
+      escapes: counter(recIn.escapes, 1e6), missions: counter(recIn.missions, 1e6),
+      nearMisses: counter(recIn.nearMisses, 1e6), cleanLaps: counter(recIn.cleanLaps, 1e6),
+    };
+    const milestoneIds = new Set(MILESTONES.map(m => m.id));
+    p.milestones = Array.isArray(parsed.milestones)
+      ? [...new Set(parsed.milestones.filter(id => milestoneIds.has(id)))] : [];
+    p.seen = Array.isArray(parsed.seen)
+      ? [...new Set(parsed.seen.filter(v => typeof v === 'string' && v.length <= 32))].slice(0, 64) : [];
+    p.form = Number.isFinite(parsed.form) ? Math.max(-1, Math.min(1, parsed.form)) : 0;
     const st = obj(p.stats);
     p.stats = { races: nonNeg(st.races), wins: nonNeg(st.wins), podiums: nonNeg(st.podiums), earned: nonNeg(st.earned) };
     const setIn = obj(p.settings);
     p.settings = {};
-    for (const k of ['quality', 'volume', 'sound', 'p1Control', 'p2Control', 'touch']) if (k in setIn) p.settings[k] = setIn[k];
+    for (const k of ['quality', 'volume', 'sound', 'p1Control', 'p2Control', 'touch', 'shake', 'hudScale', 'steerSens']) if (k in setIn) p.settings[k] = setIn[k];
     if (!['high', 'low'].includes(p.settings.quality)) p.settings.quality = d.settings.quality;
     p.settings.volume = Math.max(0, Math.min(1, fin(p.settings.volume, d.settings.volume)));
     if (typeof p.settings.sound !== 'boolean') p.settings.sound = d.settings.sound;
     for (const k of ['p1Control', 'p2Control']) if (typeof p.settings[k] !== 'string') p.settings[k] = d.settings[k];
+    if (typeof p.settings.shake !== 'boolean') p.settings.shake = d.settings.shake;
+    p.settings.hudScale = [1, 1.15, 1.3].includes(p.settings.hudScale) ? p.settings.hudScale : d.settings.hudScale;
+    p.settings.steerSens = Number.isFinite(p.settings.steerSens) ? Math.max(0.6, Math.min(1.6, p.settings.steerSens)) : d.settings.steerSens;
     if (p.settings.touch !== undefined) {
       if (typeof p.settings.touch !== 'object' || p.settings.touch === null || Array.isArray(p.settings.touch)) delete p.settings.touch;
       else { const t = {}; for (const k of ['steer', 'sens', 'autoGas', 'size', 'swap', 'haptics', 'fullscreen', 'chosen', 'pos']) if (k in p.settings.touch) t[k] = p.settings.touch[k]; p.settings.touch = t; }
@@ -114,8 +166,31 @@ export function loadProfile() {
     hz.pos = Array.isArray(hzIn.pos) && hzIn.pos.length >= 3 && hzIn.pos.slice(0, 3).every(v => Number.isFinite(v)) ? hzIn.pos.slice(0, 3) : null;
     hz.stats = { distance: nonNeg(obj(hzIn.stats).distance) };
     hz.guide = typeof hzIn.guide === 'string' && hzIn.guide.length <= 32 ? hzIn.guide : null;
-    return migrateCars({ ...d, ...p, settings: { ...d.settings, ...p.settings }, horizon: hz });
-  } catch (e) { return defaultProfile(); }
+    // Systems state (feat-systems mirrors into horizon.systems): whitelist the
+    // known keys with the same finite/clamp rules its restore path uses.
+    // Before Gate 2 this key was dropped here, so wanted/fuel/business
+    // progress silently reset on every reload.
+    const sysIn = obj(hzIn.systems), sys = {};
+    if (Number.isFinite(sysIn.fuel)) sys.fuel = Math.max(0, Math.min(100, sysIn.fuel));
+    if (Number.isFinite(sysIn.damage)) sys.damage = Math.max(0, Math.min(100, sysIn.damage));
+    if (Number.isFinite(sysIn.wanted)) sys.wanted = Math.max(0, Math.min(5, Math.round(sysIn.wanted)));
+    if (Number.isFinite(sysIn.reputation)) sys.reputation = Math.max(0, Math.min(100, sysIn.reputation));
+    if (Number.isFinite(sysIn.bizAcc)) sys.bizAcc = Math.max(0, Math.min(9.999, sysIn.bizAcc));
+    if (Number.isFinite(sysIn.lastEscapeRewardAt) && sysIn.lastEscapeRewardAt > 0) sys.lastEscapeRewardAt = sysIn.lastEscapeRewardAt;
+    if (['spring', 'summer', 'autumn', 'winter'].includes(sysIn.season)) sys.season = sysIn.season;
+    sys.businesses = {};
+    let nBiz = 0;
+    for (const [id, v] of Object.entries(obj(sysIn.businesses))) {
+      if (id.length > 64 || nBiz >= 64) continue;
+      const b = obj(v);
+      sys.businesses[id] = { owned: !!b.owned, upgraded: !!b.upgraded, earnedToday: Math.max(0, Math.min(1000, fin(b.earnedToday, 0))) };
+      nBiz++;
+    }
+    hz.systems = sys;
+    const loaded = migrateCars({ ...d, ...p, settings: { ...d.settings, ...p.settings }, horizon: hz });
+    syncLive(loaded);
+    return loaded;
+  } catch (e) { const d0 = defaultProfile(); syncLive(d0); return d0; }
 }
 
 /**
@@ -179,10 +254,11 @@ function migrateCars(p) {
 }
 
 export function saveProfile(p) {
+  syncLive(p);
   try { return storage().setItem(KEY, JSON.stringify(p)) !== false; } catch (e) { return false; }
 }
 
-export function resetProfile() { try { storage().removeItem(KEY); storage().removeItem(OLD_KEY); } catch (e) { /* ignore */ } return defaultProfile(); } // OLD too, or the pre-rename save resurrects on next boot
+export function resetProfile() { try { storage().removeItem(KEY); storage().removeItem(OLD_KEY); } catch (e) { /* ignore */ } const d0 = defaultProfile(); syncLive(d0); return d0; } // OLD too, or the pre-rename save resurrects on next boot
 
 export function seriesState(profile, id) {
   profile.series = profile.series || {};
@@ -288,13 +364,26 @@ export function standings(profile, seriesId) {
   return rows;
 }
 
-/** Build the AI field for a series (consistent across its events). */
-export function seriesField(series) {
+/**
+ * Build the AI field for a series (consistent across its events).
+ * Career form adaptation (Gate 2): `form` in [-1, 1] is the player's recent
+ * championship form (persisted, updated between events in applyCareerResult,
+ * never mid-race). The field's skill scales by 1 + form * 0.06 (max +/-6%,
+ * about +/-1% top speed via the 0.86+0.14*skill term). The player is never
+ * slowed and no result is forced. Caps: Rookie never drops below aiSkill
+ * 0.62, Legends never rises above 1.10. Callers that pass no form get the
+ * live saved form (main.js builds the field with only the series).
+ */
+export function seriesField(series, form) {
   const tier = Number.isFinite(series?.tier) ? Math.max(1, Math.min(4, Math.floor(series.tier))) : 1;
   const tierCar = ['classic', 'hornet', 'fiamma', 'formula'][tier - 1] || 'formula';
   const lvl = Math.max(0, Math.min(5, tier - 1));
   const baseStats = effectiveStats(getCar(tierCar), { engine: lvl, tires: lvl, brakes: lvl, aero: lvl });
-  const aiSkill = Number.isFinite(series.aiSkill) ? Math.max(0, Math.min(2, series.aiSkill)) : 1;
+  const baseSkill = Number.isFinite(series.aiSkill) ? Math.max(0, Math.min(2, series.aiSkill)) : 1;
+  const f = Number.isFinite(form) ? Math.max(-1, Math.min(1, form)) : liveForm();
+  let aiSkill = baseSkill * (1 + f * 0.06);
+  if (baseSkill <= 0.72) aiSkill = Math.max(Math.min(0.62, baseSkill), aiSkill);
+  if (baseSkill >= 1.06) aiSkill = Math.min(Math.max(1.10, baseSkill), aiSkill);
   return AI_DRIVERS.slice(0, Math.max(0, Math.min(AI_DRIVERS.length, Math.floor(series.aiCount) || 0))).map((d, i) => {
     const skill = aiSkill * d.skill;
     const stats = { ...baseStats, maxSpeed: baseStats.maxSpeed * (0.86 + 0.14 * skill), accel: baseStats.accel * (0.88 + 0.12 * skill), grip: baseStats.grip * (0.9 + 0.1 * skill) };
@@ -373,6 +462,18 @@ export function applyCareerResult(profile, seriesId, results) {
     const next = SERIES.find(s => s.requires === seriesId);
     if (next && isSeriesUnlocked(profile, next)) summary.unlocked = next;
   }
+  // Form adaptation: between events only. A last place in a 6-car field
+  // moves form about -0.14 after decay; three bad results about -0.36
+  // (field about 2% softer); a win streak presses the other way, capped.
+  if (summary.position >= 1) {
+    const fieldSize = Math.max(2, series.prize.length);
+    const midField = (fieldSize + 1) / 2;
+    const delta = Math.max(-0.5, Math.min(0.5, (midField - summary.position) / fieldSize)) * 0.4;
+    const before = Number.isFinite(profile.form) ? Math.max(-1, Math.min(1, profile.form)) : 0;
+    profile.form = Math.max(-1, Math.min(1, (before + delta) * 0.85));
+    summary.form = profile.form;
+  }
+  summary.milestones = checkMilestones(profile);
   summary.cloudOk = saveProfile(profile);
   return summary;
 }
@@ -390,10 +491,128 @@ export function recordBestLap(profile, trackId, carId, t) {
   const k = `${trackId}:${carId}`;
   if (!profile.bestLaps[k] || t < profile.bestLaps[k]) {
     profile.bestLaps[k] = t;
+    try { platform.submitScore('bestLap', t); } catch { /* leaderboard stub: no-op without dashboard ids */ }
     // VEL-AUD-001: a new best still counts locally when the cloud save fails.
     return { newBest: true, cloudOk: saveProfile(profile) };
   }
   return { newBest: false, cloudOk: true };
+}
+
+/** Records/milestones/seen with defaults filled (old in-memory profiles). */
+export function ensureRecords(profile) {
+  if (!profile.records || typeof profile.records !== 'object' || Array.isArray(profile.records)) profile.records = defaultRecords();
+  const r = profile.records, d = defaultRecords();
+  for (const k of Object.keys(d)) if (r[k] === undefined) r[k] = d[k];
+  if (!Array.isArray(profile.milestones)) profile.milestones = [];
+  if (!Array.isArray(profile.seen)) profile.seen = [];
+  return r;
+}
+
+/** Current milestone metric values. totals.markers (live world marker count)
+ * is required for discoveredPct; without it that metric is null and its
+ * milestones simply do not claim yet. */
+export function milestoneMetrics(profile, totals = {}) {
+  const r = ensureRecords(profile);
+  const hz = profile.horizon || {};
+  const discovered = Array.isArray(hz.discovered) ? hz.discovered.length : 0;
+  const markers = Number.isInteger(totals.markers) && totals.markers > 0 ? totals.markers : 0;
+  return {
+    distanceKm: Number.isFinite(hz.stats?.distance) ? Math.max(0, hz.stats.distance) : 0,
+    wins: Number.isFinite(profile.stats?.wins) ? Math.max(0, profile.stats.wins) : 0,
+    escapes: r.escapes, missions: r.missions, nearMisses: r.nearMisses,
+    boards: Array.isArray(hz.boards) ? hz.boards.length : 0,
+    treasures: Array.isArray(hz.treasure) ? hz.treasure.length : 0,
+    discoveredPct: markers ? Math.min(100, (discovered / markers) * 100) : null,
+  };
+}
+
+/**
+ * Claim every milestone whose condition now holds. Id-guarded: a claimed id
+ * never pays again, across reloads. The condition is re-validated here from
+ * live counters, so a caller cannot pay a milestone by naming it. Pays into
+ * the wallet, saves, and returns [{ id, label, coins }] for presentation.
+ */
+export function checkMilestones(profile, totals = {}) {
+  if (!profile || typeof profile !== 'object') return [];
+  ensureRecords(profile);
+  const metrics = milestoneMetrics(profile, totals);
+  const claimed = [];
+  for (const m of MILESTONES) {
+    if (profile.milestones.includes(m.id)) continue;
+    const v = metrics[m.metric];
+    if (!Number.isFinite(v) || v < m.at) continue;
+    profile.milestones.push(m.id);
+    profile.money = (Number.isFinite(profile.money) ? profile.money : 0) + m.coins;
+    if (profile.stats) profile.stats.earned = (Number.isFinite(profile.stats.earned) ? profile.stats.earned : 0) + m.coins;
+    claimed.push({ id: m.id, label: m.label, coins: m.coins });
+  }
+  if (claimed.length) saveProfile(profile);
+  return claimed;
+}
+
+/** Increment a lifetime record counter (escapes / missions / nearMisses). */
+export function bumpRecord(profile, key, amount = 1) {
+  if (!['escapes', 'missions', 'nearMisses', 'cleanLaps'].includes(key)) return 0;
+  const r = ensureRecords(profile);
+  const add = Number.isFinite(amount) ? Math.max(0, Math.min(1000, Math.floor(amount))) : 0;
+  r[key] = Math.max(0, Math.min(1e6, (Number.isFinite(r[key]) ? r[key] : 0) + add));
+  return r[key];
+}
+
+/** One-time contextual hint guard (profile.seen). True only the first time. */
+export function markSeen(profile, id) {
+  if (!profile || typeof id !== 'string' || !id || id.length > 32) return false;
+  ensureRecords(profile);
+  if (profile.seen.includes(id)) return false;
+  profile.seen.push(id);
+  saveProfile(profile);
+  return true;
+}
+
+/**
+ * Record a finished race's total time (and island-event best), plus the
+ * clean-lap reward when `payCleanLap` is set (paid modes only; quick races
+ * stay arcade no-rewards). The caller guards once-per-race. Returns deltas
+ * for the results screen; saves when anything changed.
+ */
+export function recordRaceResult(profile, { trackId, carId, eventId, totalTime, cleanLap = false, payCleanLap = false, topSpeedKph = 0 } = {}) {
+  const out = { newBestRace: false, prevBestRace: null, bestRace: null, delta: null, newEventBest: false, prevEventBest: null, cleanLapCoins: 0, cleanLapXp: 0, levelUp: 0 };
+  if (!profile || typeof profile !== 'object') return out;
+  const r = ensureRecords(profile);
+  let changed = false;
+  if (Number.isFinite(topSpeedKph) && topSpeedKph > r.topSpeedKph && topSpeedKph <= 600) { r.topSpeedKph = Math.round(topSpeedKph); changed = true; }
+  if (Number.isFinite(totalTime) && totalTime > 0 && totalTime <= 21600) {
+    if (typeof trackId === 'string' && trackId && typeof carId === 'string' && carId) {
+      const k = `${trackId}:${carId}`;
+      if (k.length <= 64) {
+        out.prevBestRace = Number.isFinite(r.bestRace[k]) ? r.bestRace[k] : null;
+        if (out.prevBestRace === null || totalTime < out.prevBestRace) { r.bestRace[k] = totalTime; out.newBestRace = out.prevBestRace !== null; changed = true; }
+        out.bestRace = r.bestRace[k];
+        out.delta = out.prevBestRace === null ? null : totalTime - out.prevBestRace;
+      }
+    }
+    if (typeof eventId === 'string' && eventId && eventId.length <= 64) {
+      out.prevEventBest = Number.isFinite(r.eventBest[eventId]) ? r.eventBest[eventId] : null;
+      if (out.prevEventBest === null || totalTime < out.prevEventBest) { r.eventBest[eventId] = totalTime; out.newEventBest = out.prevEventBest !== null; changed = true; }
+    }
+    if (cleanLap && payCleanLap) {
+      bumpRecord(profile, 'cleanLaps');
+      out.cleanLapCoins = CLEAN_LAP_COINS;
+      out.cleanLapXp = CLEAN_LAP_XP;
+      profile.money = (Number.isFinite(profile.money) ? profile.money : 0) + CLEAN_LAP_COINS;
+      if (profile.stats) profile.stats.earned = (Number.isFinite(profile.stats.earned) ? profile.stats.earned : 0) + CLEAN_LAP_COINS;
+      // XP + level coins mirror Horizon.addXp so a clean lap in a
+      // championship pays the same as one in free roam.
+      profile.horizon = profile.horizon || defaultHorizon();
+      const before = levelForXp(profile.horizon.xp || 0).level;
+      profile.horizon.xp = (Number.isFinite(profile.horizon.xp) ? profile.horizon.xp : 0) + CLEAN_LAP_XP;
+      const after = levelForXp(profile.horizon.xp).level;
+      if (after > before) { out.levelUp = after; profile.money += 2000 * (after - before); }
+      changed = true;
+    }
+  }
+  if (changed) saveProfile(profile);
+  return out;
 }
 
 export { CARS, SERIES, UPGRADES, getCar, getSeries, upgradeCost, effectiveStats };

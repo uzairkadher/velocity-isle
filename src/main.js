@@ -169,6 +169,7 @@ class App {
     this.input = new Input();
     this.audio = new AudioSystem();
     this.profile = loadProfile();
+    this._applyPixelRatio();   // low quality caps DPR at 1.25 (see below)
     this.audio.setVolume(this.profile.settings.volume);
     this.audio.setEnabled(this.profile.settings.sound);
     this.input.setTouchPrefs(this.profile.settings.touch);
@@ -360,8 +361,32 @@ class App {
     }).catch(() => { /* procedural fallback stays; never fatal */ });
   }
 
+  /** Pixel ratio by quality tier: low caps at 1.25, high at 2. Applied at
+   *  boot, on resize (DPR changes across monitors) and live when the
+   *  settings quality chip changes (frame() watches for the change, since
+   *  ui.js writes the setting directly). Other quality effects (shadows,
+   *  traffic counts, scenery density) still apply on the next world build. */
+  _applyPixelRatio() {
+    const q = this.profile?.settings?.quality;
+    const cap = q === 'low' ? 1.25 : 2;
+    const pr = Math.min(window.devicePixelRatio || 1, cap);
+    this._appliedQuality = q;
+    if (pr === this._pixelRatio) return;
+    this._pixelRatio = pr;
+    this.renderer.setPixelRatio(pr);
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+  }
+
+  /** Metered/slow connection (Data Saver or <=3G): background prefetch of
+   *  multi-MB model files is skipped entirely; PLAY loads on demand. */
+  _slowConnection() {
+    const c = navigator.connection;
+    return !!(c && (c.saveData || c.effectiveType === 'slow-2g' || c.effectiveType === '2g' || c.effectiveType === '3g'));
+  }
+
   onResize() {
     const w = window.innerWidth, h = window.innerHeight;
+    this._applyPixelRatio();
     this.renderer.setSize(w, h);
     this.input.refreshDevice();   // rotation can change the phone/tablet call
     if (this.idle) { this.idle.camera.aspect = w / h; this.idle.camera.fov = fitFov(40, w / h); this.idle.camera.updateProjectionMatrix(); }
@@ -434,6 +459,7 @@ class App {
   }
 
   frame() {
+    if (this.profile.settings.quality !== this._appliedQuality) this._applyPixelRatio();
     // AUD4-HIGH-01: a zero-delta frame (virtual-time / fast-forward) would make
     // car physics divide 0/0 and poison the game with NaN; never pass dt = 0 on.
     const dt = Math.min(Math.max(this.clock.getDelta(), 1e-4), 0.1);
@@ -500,6 +526,7 @@ class App {
     if (this._demoStarting) return;   // W6-6: one build at a time; menu re-renders must not queue more
     if (document.hidden) return;
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;   // keep the turntable
+    if (this._slowConnection()) return;   // the demo pulls ~2.3 MB of scenery GLBs: not on metered/slow links
     this._demoStarting = true;
     try {
       // PERF: the demo used to start 400 ms after the menu and build a full
@@ -713,17 +740,35 @@ class App {
     else { this.paused = false; this.ui.mainMenu(); }
   }
 
-  /** Warm the gameplay modules + assets after the menu is up (best-effort:
-   *  PLAY imports on demand if any of this has not landed yet). JS first —
-   *  PLAY needs it — then the scenery templates and the car/traffic GLBs. */
+  /** Warm the gameplay CODE after the menu is up (best-effort: PLAY imports
+   *  on demand if any of this has not landed yet). The model files are the
+   *  big bytes (~10 MB of car/scenery/traffic GLBs; menu+6 s used to pull
+   *  11.2 MB for every visitor, including bounce visitors who never press
+   *  PLAY), so they are deferred to a long menu idle (30 s) or to PLAY /
+   *  race entry, which already trigger the same preloads. Trade-off: a
+   *  PLAY pressed in the first seconds waits on the capped scenery preload
+   *  (5 s cap, then procedural fallback) and other cars swap in async,
+   *  exactly as a cold-cache PLAY did before; a player who idles on the
+   *  menu still gets the instant PLAY. On metered/slow connections
+   *  (saveData / <=3G) even the code prefetch is skipped. The selected
+   *  car (menu showroom) is still loaded at boot. */
   async _prefetchGameplay() {
     if (this.race || this.horizon || this._startingHorizon || this._startingRace) return;
+    if (this._slowConnection()) return;
     try {
       await Promise.all([_raceMod(), _horizonMod(), _garageMod(), _tracksMod(), _mintMod(), import('./worldmap.js')]);
     } catch (e) { /* best-effort; PLAY imports on demand */ }
-    if (this.race || this.horizon) return;
-    this._ensureScenery();
-    this._ensureDeferredPreloads();
+    if (this.race || this.horizon || this._assetPrefetchTimer) return;
+    const warmAssets = () => {
+      this._assetPrefetchTimer = null;
+      if (this.race || this.horizon || document.hidden || this._slowConnection()) return;
+      this._ensureScenery();
+      this._ensureDeferredPreloads();
+    };
+    this._assetPrefetchTimer = setTimeout(() => {
+      if (window.requestIdleCallback) requestIdleCallback(warmAssets, { timeout: 10000 });
+      else warmAssets();
+    }, 30000);
   }
 
   /** Start the Mint scenery preload once; the demo and races wait for it (capped). */

@@ -1,5 +1,6 @@
 // Keyboard + gamepad + touch input. Two keyboard schemes so two players can share a keyboard.
 import { platform } from './platform/index.js';
+import { liveSettings } from './career.js';
 
 /**
  * Touch-device detection. On CrazyGames the SDK's own device info decides:
@@ -209,7 +210,10 @@ export class Input {
     const pad = padIndex >= 0 ? this.gamepad(padIndex) : null;
     if (pad && pad.connected !== false) {
       const ax = pad.axes[0] || 0;
-      if (Math.abs(ax) > 0.12) out.steer = Math.abs(ax) > Math.abs(out.steer) ? ax : out.steer;
+      // Steering sensitivity setting (pad): scales stick travel, clamped.
+      const sens = liveSettings().steerSens || 1;
+      const axScaled = Math.max(-1, Math.min(1, ax * sens));
+      if (Math.abs(ax) > 0.12) out.steer = Math.abs(axScaled) > Math.abs(out.steer) ? axScaled : out.steer;
       const rt = pad.buttons[7] ? pad.buttons[7].value : 0;
       const lt = pad.buttons[6] ? pad.buttons[6].value : 0;
       out.throttle = Math.max(out.throttle, rt, pad.buttons[0]?.pressed ? 1 : 0);

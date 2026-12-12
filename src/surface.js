@@ -111,8 +111,15 @@ export function surfaceMaterial(key, like) {
       + sh.fragmentShader
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vSurf.x;')
         .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vSurf.y;')
-        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance = vEmis;')
+        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance = vEmis;');
+    // Clearcoat fields exist only on MeshPhysicalMaterial's shader struct:
+    // appending these assignments to the MeshStandardMaterial fold variant
+    // fails shader compilation ('clearcoat': no such field in structure
+    // 'PhysicalMaterial') and the folded standard materials do not render.
+    if (physical) {
+      sh.fragmentShader = sh.fragmentShader
         .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n  material.clearcoat = vSurf.z; material.clearcoatRoughness = vSurf.w;');
+    }
   };
   m.customProgramCacheKey = () => 'surface9:' + (physical ? 'physical' : 'standard');
   m.userData.shared = true;     // one per fold key for the whole game: never freed with a chunk

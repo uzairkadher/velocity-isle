@@ -9,6 +9,7 @@
 import { RAILWAY, RAILWAY_STATION, FREIGHT_YARD } from './worlddef.js';
 import { inWater } from './world.js';
 import { SYSTEMS_FOOTPRINTS } from './feat-systems.js';
+import { addDistanceCulling } from './batcher.js';
 
 // Built rail height profile (2 m samples along RAILWAY, bridge blend included),
 // exported so the systems train rides the rails as built (M19).
@@ -1325,6 +1326,12 @@ export function buildTransport(scene, W, THREE) {
   setFP('Funicular top (West Peak)', summary.funicular.top.x, summary.funicular.top.z, 25);
   for (const hp of summary.helipads) setFP(`${hp.label} helipad`, hp.x, hp.z, 18);
   setFP('Skate park', summary.skatePark.x, summary.skatePark.z, 35);
+  // Distance-cull static transport meshes island-wide (railway furniture,
+  // venues, tolls); the moving gondolas/funicular stay live. Instanced
+  // sleepers etc. are one call each and are left alone by the culler.
+  const animated = new Set(anim.gondolas.map((gd) => gd.obj));
+  if (anim.funicular) animated.add(anim.funicular.obj);
+  addDistanceCulling(g, THREE, { exclude: animated });
   scene.add(g);
   _prevTransportGroup = g;
   g.userData.transport = summary;

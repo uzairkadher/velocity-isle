@@ -8,6 +8,7 @@
 // findSpot safety net runs.
 import { mulberry32 } from './world.js';
 import { PLACES_FOOTPRINTS } from './feat-places.js';
+import { addDistanceCulling } from './batcher.js';
 
 export const MISSING_FOOTPRINTS = [];
 export const TREASURE_SPOTS = [
@@ -384,6 +385,9 @@ function buildMissingInner(scene, W, THREE, footprints) {
     ring.rotation.x = -Math.PI / 2; ring.position.set(t.x, y + 0.1, t.z); group.add(ring);
     fp(t.id, t.x, t.z, 3);
   }
+
+  // Distance-cull the static airport/airbase/station meshes island-wide.
+  addDistanceCulling(group, THREE);
 
   const prev = builtGroups.get(scene);
   if (prev && prev !== group) { scene.remove(prev); disposeGroup(prev); }   // rebuild replaces, never duplicates (G17)

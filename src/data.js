@@ -223,3 +223,38 @@ export function levelForXp(xp) {
 /** Prize coins by finishing position in a world event. Moved here from
  *  worlddef.js (verbatim) for the same reason. */
 export const EVENT_PRIZE = [6000, 4200, 3000, 2200, 1600, 1200, 900, 700, 500, 400, 300, 200];
+
+/**
+ * One-time milestone rewards (Gate 2). Each id pays once per profile
+ * (profile.milestones is the claimed-id guard, like bonus boards).
+ * metric keys are resolved by career.milestoneMetrics; discoveredPct is a
+ * percentage of the world's markers and needs the live marker total.
+ * Total pool: 22,750 coins over a full playthrough.
+ */
+export const MILESTONES = [
+  { id: 'dist-25', label: '25 km driven', metric: 'distanceKm', at: 25, coins: 250 },
+  { id: 'dist-100', label: '100 km driven', metric: 'distanceKm', at: 100, coins: 500 },
+  { id: 'dist-250', label: '250 km driven', metric: 'distanceKm', at: 250, coins: 1000 },
+  { id: 'dist-500', label: '500 km driven', metric: 'distanceKm', at: 500, coins: 2000 },
+  { id: 'wins-1', label: 'First race win', metric: 'wins', at: 1, coins: 500 },
+  { id: 'wins-5', label: '5 race wins', metric: 'wins', at: 5, coins: 750 },
+  { id: 'wins-10', label: '10 race wins', metric: 'wins', at: 10, coins: 1500 },
+  { id: 'wins-25', label: '25 race wins', metric: 'wins', at: 25, coins: 3000 },
+  { id: 'escapes-1', label: 'First police escape', metric: 'escapes', at: 1, coins: 250 },
+  { id: 'escapes-5', label: '5 police escapes', metric: 'escapes', at: 5, coins: 750 },
+  { id: 'escapes-10', label: '10 police escapes', metric: 'escapes', at: 10, coins: 1500 },
+  { id: 'boards-10', label: '10 bonus boards', metric: 'boards', at: 10, coins: 500 },
+  { id: 'boards-20', label: '20 bonus boards', metric: 'boards', at: 20, coins: 1000 },
+  { id: 'boards-40', label: 'All 40 bonus boards', metric: 'boards', at: 40, coins: 2500 },
+  { id: 'treasures-5', label: 'All 5 hidden treasures', metric: 'treasures', at: 5, coins: 1000 },
+  { id: 'discovered-50', label: 'Half the island discovered', metric: 'discoveredPct', at: 50, coins: 750 },
+  { id: 'discovered-100', label: 'Whole island discovered', metric: 'discoveredPct', at: 100, coins: 2000 },
+  { id: 'nearmiss-25', label: '25 near misses', metric: 'nearMisses', at: 25, coins: 250 },
+  { id: 'nearmiss-100', label: '100 near misses', metric: 'nearMisses', at: 100, coins: 750 },
+  { id: 'missions-5', label: '5 missions completed', metric: 'missions', at: 5, coins: 500 },
+  { id: 'missions-20', label: '20 missions completed', metric: 'missions', at: 20, coins: 1500 },
+];
+
+/** Clean-lap reward: once per paid race (championship / island event). */
+export const CLEAN_LAP_COINS = 150;
+export const CLEAN_LAP_XP = 100;

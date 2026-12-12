@@ -3,6 +3,7 @@
 import { fbm, smoothstep, mulberry32, coastDist, coastline, coastPointAt } from './world.js';
 import { WORLD_HALF, REGIONS, CITY, COAST } from './worlddef.js';
 import { PROP_MAP_COLORS } from './props.js';
+import { escapeHtml } from './util.js';
 
 /** The terrain layer covers the whole island, its headlands and a margin of sea. */
 export const MAP_EXTENT = WORLD_HALF + 600;
@@ -617,8 +618,15 @@ export class WorldMap {
     this.dpr = Math.min(window.devicePixelRatio || 1, 2);
     this.canvas.width = Math.round(this.w * this.dpr); this.canvas.height = Math.round(this.h * this.dpr);
     this.canvas.style.width = this.w + 'px'; this.canvas.style.height = this.h + 'px';
+    // Base cache with overscan: the terrain/roads/labels layer is rendered
+    // once into a canvas larger than the viewport by _baseMargin on every
+    // side, so panning within the margin is a blit, not a 23 ms redraw.
+    // (Margin shrinks on very large canvases to bound the memory.)
+    this._baseMargin = this.w * this.h > 2500000 ? 120 : 220;
     this.base = document.createElement('canvas');
-    this.base.width = this.canvas.width; this.base.height = this.canvas.height;
+    this.base.width = Math.round((this.w + this._baseMargin * 2) * this.dpr);
+    this.base.height = Math.round((this.h + this._baseMargin * 2) * this.dpr);
+    this._baseView = null;
     if (this.view) this._clampView();
     this.dirtyBase = true;
   }
@@ -635,6 +643,7 @@ export class WorldMap {
   }
 
   _zoomAt(sx, sy, k) {
+    this._lastZoomAt = performance.now();   // base layer scale-blits while zooming, redraws crisp on settle
     const before = this.toWorld(sx, sy);
     this.view.scale *= k;
     this._clampView();
@@ -762,7 +771,7 @@ export class WorldMap {
       const m = this.hover;
       if (this._tipFor !== m) {
         this._tipFor = m;
-        this.tip.innerHTML = `<b>${m.kind === 'custom' ? 'Waypoint' : m.name}</b><span>${this._kindName(m)}</span>${m.kind !== 'board' && m.kind !== 'custom' ? `<em>${this._discovered(m) ? this.hz.markerBest(m) : 'Undiscovered: drive near it to unlock fast travel'}</em>` : ''}`;
+        this.tip.innerHTML = `<b>${escapeHtml(m.kind === 'custom' ? 'Waypoint' : m.name)}</b><span>${escapeHtml(this._kindName(m))}</span>${m.kind !== 'board' && m.kind !== 'custom' ? `<em>${escapeHtml(this._discovered(m) ? this.hz.markerBest(m) : 'Undiscovered: drive near it to unlock fast travel')}</em>` : ''}`;
       }
       this.tip.classList.remove('hidden');
       const tx = Math.max(8, Math.min(this.w - 260, pt.x + 18)), ty = Math.min(this.h - 96, Math.max(70, pt.y - 10));
@@ -908,16 +917,20 @@ export class WorldMap {
     if (zoom) this._zoomAt(this.w / 2, this.h / 2, Math.exp(zoom * dt * 2.2));
   }
 
-  /** Terrain, city and roads: redrawn only when the view moves. */
+  /** Terrain, city and roads into the overscan base cache. Redrawn only
+   *  when the cache cannot serve the view: resize, filter or route change,
+   *  a pan past the overscan margin, or a zoom that has settled (while
+   *  zooming, _draw scale-blits the cache). There is no season input to
+   *  the map layer; the terrain canvas itself is cached on the world. */
   _drawBase() {
     const ctx = this.base.getContext('2d'), v = this.view, W = this.world;
-    const dpr = this.dpr, s = v.scale;
+    const dpr = this.dpr, s = v.scale, M = this._baseMargin || 0;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = 'rgb(38,104,168)'; ctx.fillRect(0, 0, this.base.width, this.base.height);
-    ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (this.w / 2 - v.x * s), dpr * (this.h / 2 - v.z * s));
+    ctx.setTransform(dpr * s, 0, 0, dpr * s, dpr * (this.w / 2 + M - v.x * s), dpr * (this.h / 2 + M - v.z * s));
     ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(this.terrain, -MAP_EXTENT, -MAP_EXTENT, MAP_EXTENT * 2, MAP_EXTENT * 2);
-    const tl = this.toWorld(-40, -40), br = this.toWorld(this.w + 40, this.h + 40);
+    const tl = this.toWorld(-M - 40, -M - 40), br = this.toWorld(this.w + M + 40, this.h + M + 40);
     const view = { x0: tl.x, z0: tl.z, x1: br.x, z1: br.z };
     // city squares, then the blocks
     ctx.fillStyle = 'rgb(78,128,70)';
@@ -937,17 +950,20 @@ export class WorldMap {
     const stride = Math.max(1, Math.min(8, Math.round(1.5 / (s * W.spacing))));
     strokeRoads(ctx, W, s, { stride, view, widthBoost: s < 0.25 ? 1.6 : 1 });
     if (this.hz.routeIdx && this.hz.routeIdx.length > 1) strokeRoute(ctx, W, this.hz.routeIdx, s, Math.max(4, Math.min(9, 12 * s + 3)));
-    // labels in screen space
+    // labels in screen space (offset into the overscan canvas)
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    this._drawLabels(ctx);
+    this._drawLabels(ctx, M, M);
+    this._baseView = { x: v.x, z: v.z, scale: s, w: this.w, h: this.h, dpr,
+      route: this.hz.routeIdx, filters: FILTERS.map(f => this.filters[f.id] ? 1 : 0).join('') };
+    this._baseDrawCount = (this._baseDrawCount || 0) + 1;
     this.dirtyBase = false;
   }
 
-  _drawLabels(ctx) {
+  _drawLabels(ctx, ox = 0, oy = 0) {
     const W = this.world, s = this.view.scale;
     const boxes = [];
     const R = Math.max(8, Math.min(13, 8 + s * 10)) + 3;
-    for (const m of this._visibleMarkers()) { const p = this.toScreen(m.x, m.z); boxes.push({ x: p.x, y: p.y, w: R * 2, h: R * 2 }); }
+    for (const m of this._visibleMarkers()) { const p = this.toScreen(m.x, m.z); boxes.push({ x: p.x + ox, y: p.y + oy, w: R * 2, h: R * 2 }); }
     const free = (x, y, w, h) => {
       for (const b of boxes) if (Math.abs(b.x - x) < (b.w + w) / 2 && Math.abs(b.y - y) < (b.h + h) / 2) return false;
       boxes.push({ x, y, w, h });
@@ -961,7 +977,7 @@ export class WorldMap {
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
       for (const r of REGIONS) {
         const x = r.lx !== undefined ? r.lx : r.cx, z = r.lz !== undefined ? r.lz : r.cz;
-        const p = this.toScreen(x, z);
+        const p = this.toScreen(x, z); p.x += ox; p.y += oy;
         const fs = Math.round(Math.max(13, Math.min(22, 14 + s * 30)));
         ctx.font = `800 ${fs}px Segoe UI, Arial`;
         const text = r.name.toUpperCase().split('').join(' ');
@@ -979,7 +995,7 @@ export class WorldMap {
       ctx.font = `italic 600 ${s > 0.3 ? 14 : 12}px Segoe UI, Arial`;
       for (const f of COAST.features) {
         const [x, z] = coastPointAt(f.a, f.d < 0 ? 170 : 230);
-        const p = this.toScreen(x, z);
+        const p = this.toScreen(x, z); p.x += ox; p.y += oy;
         const tw = ctx.measureText(f.name).width;
         if (!free(p.x, p.y, tw + 8, 18)) continue;
         ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(14,40,70,0.75)'; ctx.strokeText(f.name, p.x, p.y);
@@ -995,8 +1011,8 @@ export class WorldMap {
     for (const { road, li } of roadLabelSpots(W)) {
       if (s < minScale[road.kind]) continue;
       const a = W.samples[road.i0 + li];
-      const p = this.toScreen(a.p.x, a.p.z);
-      if (p.x < 40 || p.y < 70 || p.x > this.w - 40 || p.y > this.h - 70) continue;
+      const p = this.toScreen(a.p.x, a.p.z); p.x += ox; p.y += oy;
+      if (p.x < 40 + ox || p.y < 70 + oy || p.x > this.w - 40 + ox || p.y > this.h - 70 + oy) continue;
       const mine = placed.get(road.name) || [];
       if (mine.some(q => Math.hypot(q.x - p.x, q.y - p.y) < 320)) continue;
       let ang = Math.atan2(a.t.z, a.t.x);
@@ -1018,9 +1034,34 @@ export class WorldMap {
 
   _draw() {
     const ctx = this.ctx, hz = this.hz, W = this.world, s = this.view.scale, dpr = this.dpr;
-    if (this.dirtyBase) this._drawBase();
+    const M = this._baseMargin || 0, bv = this._baseView;
+    const cacheUsable = bv && bv.w === this.w && bv.h === this.h && bv.dpr === dpr
+      && bv.route === hz.routeIdx
+      && bv.filters === FILTERS.map(f => this.filters[f.id] ? 1 : 0).join('');
+    if (this.dirtyBase) {
+      const panX = cacheUsable ? (bv.x - this.view.x) * s : Infinity;
+      const panZ = cacheUsable ? (bv.z - this.view.z) * s : Infinity;
+      const sameScale = cacheUsable && Math.abs(bv.scale - s) < 1e-9;
+      if (sameScale && Math.abs(panX) <= M - 4 && Math.abs(panZ) <= M - 4) {
+        this.dirtyBase = false;   // pan within the overscan: blit only
+      } else if (cacheUsable && performance.now() - (this._lastZoomAt || 0) < 200
+        && s / bv.scale > 0.5 && s / bv.scale < 2) {
+        // still zooming: scale-blit below, keep dirtyBase for the settle redraw
+      } else this._drawBase();
+    }
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.drawImage(this.base, 0, 0);
+    const b = this._baseView;
+    if (b && b.scale !== s) {
+      const k = s / b.scale;
+      ctx.drawImage(this.base,
+        dpr * (this.w / 2 - k * (M + this.w / 2) + (b.x - this.view.x) * s),
+        dpr * (this.h / 2 - k * (M + this.h / 2) + (b.z - this.view.z) * s),
+        this.base.width * k, this.base.height * k);
+    } else {
+      ctx.drawImage(this.base,
+        dpr * (-M + (b ? (b.x - this.view.x) * s : 0)),
+        dpr * (-M + (b ? (b.z - this.view.z) * s : 0)));
+    }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     // markers
     const R = Math.max(8, Math.min(13, 8 + s * 10));

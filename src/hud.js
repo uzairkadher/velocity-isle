@@ -1,4 +1,5 @@
 import { fmtTime, escapeHtml } from './util.js';
+import { liveSettings } from './career.js';
 
 const ORD = (n) => { const v = n % 100; return n + (v >= 11 && v <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'); };
 
@@ -41,6 +42,7 @@ export class HUD {
       });
     }
     this.standingsTimer = 0;
+    document.documentElement.style.setProperty('--hud-scale', String(liveSettings().hudScale || 1));
     this._prepMinimap();
   }
 
@@ -143,10 +145,20 @@ export class HUD {
         const list = race.ranking || race.cars;
         const top = list.slice(0, 5);
         if (!top.includes(car)) top.push(car);
-        const sig = top.map(c => `${c.rank}:${c.finished ? 1 : 0}:${c === car ? 1 : 0}:${c.name}`).join('|');
+        // Gap to the player in seconds (Gate 2): progress difference over
+        // track spacing at the player's speed; finished cars use real times.
+        const gapOf = (c) => {
+          if (c === car) return '';
+          if (c.finished && car.finished) { const d = c.finishTime - car.finishTime; return Number.isFinite(d) ? ` ${d <= 0 ? '-' : '+'}${Math.abs(d).toFixed(1)}s` : ''; }
+          const spacing = race.track.spacing || 10;
+          const vRef = Math.max(8, car.speed || 0);
+          const d = ((car.progress || 0) - (c.progress || 0)) * spacing / vRef;
+          return Number.isFinite(d) ? ` ${d <= 0 ? '-' : '+'}${Math.min(99, Math.abs(d)).toFixed(1)}s` : '';
+        };
+        const sig = top.map(c => `${c.rank}:${c.finished ? 1 : 0}:${c === car ? 1 : 0}:${c.name}:${gapOf(c)}`).join('|');
         if (cache.standingsSig !== sig) {
           cache.standingsSig = sig;
-          p.standings.innerHTML = top.map(c => `<div class="${c === car ? 'me' : ''}"><span>${c.rank}</span><span>${escapeHtml(c.name)}</span>${c.finished ? '<span> · done</span>' : ''}</div>`).join('');
+          p.standings.innerHTML = top.map(c => `<div class="${c === car ? 'me' : ''}"><span>${c.rank}</span><span>${escapeHtml(c.name)}</span><span>${c.finished && c !== car ? 'done' : gapOf(c).trim()}</span></div>`).join('');
         }
       }
     });
