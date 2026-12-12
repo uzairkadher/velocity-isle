@@ -30,6 +30,7 @@
   --good: #00e5c7;
   --bad: #ff6b1a;
   --scrim: #0a141a;
+  --hud-scale: 1; /* HUD size setting (100/115/130%), set from profile settings */
   font-family: "Instrument Sans", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   color-scheme: dark;   /* dark scrollbars/form controls to match the UI */
 }
@@ -108,16 +109,18 @@ select, input[type=text], input[type=range] { font: inherit; color: var(--text);
 select option { color: #111; }
 input[type=range] { padding: 0; accent-color: var(--accent); }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; }
-.chip { position: relative; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--panel-border); background: rgba(255,255,255,.04); font-size: 14px; font-weight: 600; cursor: pointer; }
-/* Enlarged hit area without enlarging the visual (button-fit layout is
-   deliberate): chips/swatches gain ~8-10 px of tappable height/width. Full
-   44 px would overlap neighbouring swatches in the tight colour rows. */
-.chip::after { content: ''; position: absolute; inset: -4px 0; }
-.swatch::after { content: ''; position: absolute; inset: -5px; border-radius: 50%; }
+.chip { position: relative; display: inline-flex; align-items: center; min-height: 44px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--panel-border); background: rgba(255,255,255,.04); font-size: 14px; font-weight: 600; cursor: pointer; }
+/* 44 px touch targets (Gate 2): chips are 44 px tall outright; swatches are
+   32 px visual with a 44 px hit area. The tight phone paint rows below keep
+   smaller swatches on purpose: 12 across one row cannot reach 44 px each
+   without wrapping the garage sheet, so those rows are the documented
+   exception and their hit areas still expand into the row gap. */
+.chip::after { content: ''; position: absolute; inset: 0; }
+.swatch::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; }
 .chip:focus-visible, .swatch:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .chip.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .chip.disabled { opacity: .4; cursor: not-allowed; }
-.swatch { position: relative; flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+.swatch { position: relative; flex: none; width: 32px; height: 32px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
 .swatch.active { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .card { background: var(--surface-low); border: 1px solid var(--panel-border); border-radius: 16px; padding: 16px; }
@@ -157,13 +160,13 @@ kbd { display: inline-block; line-height: 1.3; margin: 0; font-family: "Instrume
 .hud .top-right { position: absolute; top: max(16px, env(safe-area-inset-top, 0px)); right: max(16px, env(safe-area-inset-right, 0px)); text-align: right; }
 .hud .bottom-right { position: absolute; bottom: max(20px, env(safe-area-inset-bottom, 0px)); right: max(20px, env(safe-area-inset-right, 0px)); text-align: right; }
 .hud .bottom-left { position: absolute; bottom: max(20px, env(safe-area-inset-bottom, 0px)); left: max(20px, env(safe-area-inset-left, 0px)); }
-.hud .pos { font-family: "Lexend", "Instrument Sans", sans-serif; font-size: 56px; font-weight: 800; font-style: italic; line-height: 1; text-shadow: 0 4px 16px rgba(0,0,0,.6); }
+.hud .pos { font-family: "Lexend", "Instrument Sans", sans-serif; font-size: calc(56px * var(--hud-scale)); font-weight: 800; font-style: italic; line-height: 1; text-shadow: 0 4px 16px rgba(0,0,0,.6); }
 .hud .pos .of { font-size: 18px; font-weight: 600; font-style: normal; color: rgba(255,255,255,.7); margin-left: 8px; vertical-align: baseline; }
-.hud .lap { font-size: 18px; font-weight: 700; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+.hud .lap { font-size: calc(18px * var(--hud-scale)); font-weight: 700; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
 .hud .lap span { color: rgba(255,255,255,.75); font-weight: 400; }
-.hud .time { font-family: "Instrument Sans", sans-serif; font-weight: 600; font-size: 15px; font-variant-numeric: tabular-nums; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+.hud .time { font-family: "Instrument Sans", sans-serif; font-weight: 600; font-size: calc(15px * var(--hud-scale)); font-variant-numeric: tabular-nums; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
 .hud .time span { color: rgba(255,255,255,.75); }
-.hud .speed { font-family: "Lexend", "Instrument Sans", sans-serif; font-size: 60px; font-weight: 800; font-style: italic; line-height: 1; text-shadow: 0 4px 16px rgba(0,0,0,.6); }
+.hud .speed { font-family: "Lexend", "Instrument Sans", sans-serif; font-size: calc(60px * var(--hud-scale)); font-weight: 800; font-style: italic; line-height: 1; text-shadow: 0 4px 16px rgba(0,0,0,.6); }
 .hud .speed small { font-size: 16px; font-weight: 600; margin-left: 4px; color: rgba(255,255,255,.85); }
 .hud .gear-bar { height: 8px; width: 200px; background: rgba(10,20,26,.55); border-radius: 12px; overflow: hidden; margin-top: 8px; margin-left: auto; }
 .hud .gear-bar i { display: block; height: 100%; background: var(--accent); transition: width .05s; }
@@ -177,16 +180,16 @@ kbd { display: inline-block; line-height: 1.3; margin: 0; font-family: "Instrume
 .hud .dmg-bar { height: 5px; width: 200px; background: rgba(10,20,26,.55); border-radius: 12px; overflow: hidden; margin-top: 3px; margin-left: auto; }
 .hud .dmg-bar i { display: block; height: 100%; background: #ff3b30; transition: width .2s; }
 .hud .wanted-bar { margin-top: 4px; text-align: right; font-size: 13px; font-weight: 700; color: #ff3b30; letter-spacing: 1px; min-height: 15px; }
-.hud .name { font-size: 12px; text-transform: uppercase; letter-spacing: .2em; color: rgba(255,255,255,.8); text-shadow: 0 2px 8px rgba(0,0,0,.6); }
-.hud .msg { position: absolute; left: 50%; top: 72px; transform: translateX(-50%); font-size: 28px; font-weight: 900; font-style: italic; text-shadow: 0 4px 16px rgba(0,0,0,.7); white-space: normal; max-width: calc(100vw - 24px); opacity: 0; transition: opacity .3s; text-align: center; }
+.hud .name { font-size: calc(13px * var(--hud-scale)); text-transform: uppercase; letter-spacing: .2em; color: rgba(255,255,255,.8); text-shadow: 0 2px 8px rgba(0,0,0,.6); }
+.hud .msg { position: absolute; left: 50%; top: 72px; transform: translateX(-50%); font-size: calc(28px * var(--hud-scale)); font-weight: 900; font-style: italic; text-shadow: 0 4px 16px rgba(0,0,0,.7); white-space: normal; max-width: calc(100vw - 24px); opacity: 0; transition: opacity .3s; text-align: center; }
 .hud .msg.show { opacity: 1; }
-.hud .msg .sub { display: block; font-size: 14px; font-weight: 600; color: var(--accent); font-style: normal; letter-spacing: .1em; }
+.hud .msg .sub { display: block; font-size: calc(14px * var(--hud-scale)); font-weight: 600; color: var(--accent); font-style: normal; letter-spacing: .1em; }
 .hud .wrong { position: absolute; left: 50%; top: 40%; transform: translateX(-50%); color: var(--bad); font-weight: 900; font-size: 28px; text-shadow: 0 2px 10px #000; }
 .hud .minimap { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); width: 150px; height: 150px; opacity: .85; }
 .hud.half-left .minimap, .hud.half-right .minimap { width: 110px; height: 110px; }
 .hud.half-top .minimap, .hud.half-bottom .minimap { width: 110px; height: 110px; left: 20px; bottom: 16px; transform: none; }
 .hud.half-top .bottom-left, .hud.half-bottom .bottom-left { left: 140px; }
-.hud .standings { position: absolute; top: max(16px, env(safe-area-inset-top, 0px)); right: max(16px, env(safe-area-inset-right, 0px)); font-size: 13px; background: rgba(10,20,26,.55); border-radius: 12px; padding: 6px 10px; font-variant-numeric: tabular-nums; }
+.hud .standings { position: absolute; top: max(16px, env(safe-area-inset-top, 0px)); right: max(16px, env(safe-area-inset-right, 0px)); font-size: calc(14px * var(--hud-scale)); background: rgba(10,20,26,.55); border-radius: 12px; padding: 6px 10px; font-variant-numeric: tabular-nums; }
 .hud .standings div { display: flex; gap: 8px; }
 .hud .standings div.me { color: var(--accent-2); font-weight: 700; }
 .hud .standings div span:first-child { width: 20px; text-align: right; color: var(--muted); }
@@ -358,9 +361,9 @@ body.touch-ui .hud .top-left { top: 8px; left: var(--hud-l); gap: 2px; }
 body.touch-ui .hud .pos { font-size: 34px; }
 body.touch-ui .hud .pos .of { font-size: 13px; margin-left: 4px; }
 body.touch-ui .hud .lap { font-size: 13px; }
-body.touch-ui .hud .time { font-size: 11px; }
-body.touch-ui .hud .name { font-size: 9px; }
-body.touch-ui .hud .standings { top: 8px; right: var(--hud-r); font-size: 11px; padding: 4px 8px; }
+body.touch-ui .hud .time { font-size: calc(12px * var(--hud-scale)); }
+body.touch-ui .hud .name { font-size: calc(10px * var(--hud-scale)); }
+body.touch-ui .hud .standings { top: 8px; right: var(--hud-r); font-size: calc(12px * var(--hud-scale)); padding: 4px 8px; }
 body.touch-ui .hud .standings div:nth-child(n+4):not(.me) { display: none; }
 /* free roam */
 body.touch-ui .hz-hint, body.touch-ui .hz-top-left { display: none; }
@@ -490,7 +493,7 @@ body.touch-ui .hz-guide b { font-size: 13px; }
      sits above the HUD, so the card must not overlap them or Skip is
      untappable); waypoint/toasts step down while the card is up */
   body.touch-ui .hz-guide { top: 126px; left: var(--hud-l); right: var(--hud-r); max-width: none; }
-  body.touch-ui .hz-guide button { min-height: 40px; padding: 8px 14px; }
+  body.touch-ui .hz-guide button { min-height: 44px; padding: 8px 14px; }
   body.touch-ui .hud.hz:has(.hz-guide:not(.hidden)) .hz-waypoint { top: 212px; }
   body.touch-ui .hud.hz:has(.hz-guide:not(.hidden)) .hz-toasts { top: 212px; }
   body.touch-ui .hz-prompt { max-width: calc(100% - 32px); top: 30%; }
@@ -550,7 +553,7 @@ body.touch-ui .hz-guide b { font-size: 13px; }
 /* ---------- Free Roam ---------- */
 button.roam { border-color: rgba(0,229,199,.35); }
 .hz-top-left { position: absolute; top: 16px; left: 16px; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
-.hz-mode { font-size: 11px; letter-spacing: .25em; text-transform: uppercase; color: rgba(255,255,255,.75); }
+.hz-mode { font-size: calc(12px * var(--hud-scale)); letter-spacing: .25em; text-transform: uppercase; color: rgba(255,255,255,.75); }
 .hz-region { font-size: 30px; font-weight: 900; font-style: italic; line-height: 1.1; }
 .hz-road { font-size: 14px; color: rgba(255,255,255,.8); min-height: 18px; }
 .hz-top-right { position: absolute; top: max(16px, env(safe-area-inset-top, 0px)); right: max(16px, env(safe-area-inset-right, 0px)); text-align: right; text-shadow: 0 2px 8px rgba(0,0,0,.6); transition: opacity .6s; }
@@ -560,15 +563,16 @@ button.roam { border-color: rgba(0,229,199,.35); }
 .hz-xpbar { height: 6px; width: 160px; background: rgba(10,20,26,.55); border-radius: 12px; overflow: hidden; margin: 6px 0 6px auto; }
 .hz-xpbar i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
 .hz-wallet { position: relative; display: inline-flex; align-items: baseline; gap: 6px; background: rgba(10,20,26,.55); border-radius: 12px; padding: 3px 9px; }
-.hz-wallet span { font-size: 10px; letter-spacing: .2em; color: rgba(255,255,255,.7); font-weight: 700; }
-.hz-money { color: var(--good); font-weight: 800; font-size: 17px; }
+.hz-wallet span { font-size: calc(11px * var(--hud-scale)); letter-spacing: .2em; color: rgba(255,255,255,.7); font-weight: 700; }
+.hz-money { color: var(--good); font-weight: 800; font-size: calc(17px * var(--hud-scale)); }
 .hz-gain { position: absolute; right: 4px; top: 100%; margin-top: 2px; font-style: normal; font-weight: 800; font-size: 14px; color: var(--good); opacity: 0; white-space: nowrap; }
 .hz-gain.pop { animation: gainpop 1.8s ease-out; }
 @keyframes gainpop { 0% { opacity: 0; transform: translateY(-4px); } 12% { opacity: 1; transform: translateY(0); } 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(8px); } }
 .hz-guide { position: absolute; top: max(16px, env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); width: min(560px, calc(100% - 32px)); display: flex; gap: 12px; align-items: center; background: rgba(10,20,26,.88); border: 1px solid var(--panel-border); border-radius: 12px; padding: 10px 14px; pointer-events: auto; animation: fadein .3s; text-shadow: none; }
 .hz-guide > div { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: rgba(255,255,255,.85); }
 .hz-guide b { font-size: 15px; color: #fff; }
-.hz-guide button { flex: none; font-size: 11px; padding: 5px 9px; }
+.hz-guide button { flex: none; font-size: 12px; padding: 5px 12px; min-height: 44px; }
+body.touch-ui .hz-guide button { min-height: 44px; }
 .hz-guide.hidden { display: none; }
 @media (max-width: 1100px) { body:not(.touch-ui) .hz-guide { top: 120px; } }
 .hz-radarbox { position: absolute; bottom: 20px; left: 20px; pointer-events: auto; cursor: pointer; }
@@ -593,9 +597,9 @@ button.roam { border-color: rgba(0,229,199,.35); }
   body:not(.touch-ui) .hz-guide:not(.hidden) ~ .msg { top: 152px; }
 }
 .hz-toasts { position: absolute; right: 16px; top: 166px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
-.hz-toast { background: rgba(10,20,26,.7); border-radius: 12px; padding: 6px 10px; font-size: 14px; font-weight: 700; animation: fadein-plain .25s; transition: opacity .5s; }
+.hz-toast { background: rgba(10,20,26,.7); border-radius: 12px; padding: 6px 10px; font-size: calc(14px * var(--hud-scale)); font-weight: 700; animation: fadein-plain .25s; transition: opacity .5s; }
 .hz-toast.out { opacity: 0; }
-.hz-hint { position: absolute; bottom: 14px; right: 20px; font-size: 11px; color: rgba(255,255,255,.55); }
+.hz-hint { position: absolute; bottom: 14px; right: 20px; font-size: calc(12px * var(--hud-scale)); color: rgba(255,255,255,.55); }
 .hz-prompt { pointer-events: auto; cursor: pointer; }
 
 .hz-hint kbd { font-size: 10px; padding: 1px 5px; }

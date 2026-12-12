@@ -10,16 +10,33 @@
 //  - Everything cross-origin (Google Fonts, CrazyGames SDK): never cached here;
 //    the browser's own HTTP cache handles those.
 //
-// The cache name bumps with every ?v= deploy (v9 now). Registration is in
-// main.js (after the menu shows) and is best-effort: if it fails, the game
-// works exactly as before, just without the offline cache.
-const CACHE = 'velocity-isle-v9';
+// The cache name bumps with every ?v= deploy. VERSION is the single line
+// to bump (with the dist rebuild's ?v=): the cache name and every versioned
+// precache URL below derive from it. Registration is in main.js (after the
+// menu shows) and is best-effort: if it fails, the game works exactly as
+// before, just without the offline cache.
+const VERSION = 10;
+const CACHE = `velocity-isle-v${VERSION}`;
+// Menu module graph: the static import closure of dist/main.js (17 files,
+// all requested as ./dist/<name>.js?v=VERSION) plus the vendor files the
+// import map / GLTFLoader pull in unversioned. Precaching these is what
+// makes a repeat visit open from cache: the SW registers after the menu,
+// so first-visit menu modules were fetched before SW control and never
+// entered the runtime cache (repeat visit used to re-fetch ~1.29 MB).
+const MENU_MODULES = [
+  'main', 'audio', 'career', 'carkit', 'carmodels', 'data', 'glbcars',
+  'input', 'roadtex', 'scenekit', 'surface', 'ui', 'util',
+  'platform/config', 'platform/crazygames', 'platform/index', 'platform/web',
+];
 const CORE = [
   './',
   './index.html',
-  './style.css?v=9',
-  './dist/main.js?v=9',
+  `./style.css?v=${VERSION}`,
+  ...MENU_MODULES.map((m) => `./dist/${m}.js?v=${VERSION}`),
   './vendor/three.module.js',
+  './vendor/addons/loaders/GLTFLoader.js',
+  './vendor/addons/libs/meshopt_decoder.module.js',
+  './vendor/addons/utils/BufferGeometryUtils.js',
   './site.webmanifest',
 ];
 
@@ -36,7 +53,14 @@ self.addEventListener('install', (event) => {
     // worker/cache keep serving until a good deploy arrives. A first-ever
     // install has no incumbent, so it activates regardless.
     caches.open(CACHE)
-      .then((cache) => Promise.all(CORE.map((u) => cache.add(u).then(() => true, () => false))))
+      // Only fetch entries the cache does not already hold: a reinstall of
+      // the same version (update check, browser restart) must not re-pull
+      // the whole menu graph over the network. A version bump uses a new
+      // cache name, so its precache still fetches everything fresh.
+      .then((cache) => Promise.all(CORE.map(async (u) => {
+        if (await cache.match(u).catch(() => null)) return true;
+        return cache.add(u).then(() => true, () => false);
+      })))
       .then((results) => {
         const criticalOk = CRITICAL.every((u) => results[CORE.indexOf(u)]);
         if (criticalOk) return self.skipWaiting();
@@ -109,7 +133,7 @@ self.addEventListener('fetch', (event) => {
       }
       return res;
     });
-    event.respondWith(caches.match(request).then((hit) => {
+    event.respondWith(caches.match(request, { ignoreVary: true }).then((hit) => {
       if (hit) { if (!versioned) event.waitUntil(fetched().catch(() => {})); return hit; }
       return fetched();
     }));
@@ -118,7 +142,7 @@ self.addEventListener('fetch', (event) => {
   // Other same-origin GETs (manifest, icons): stale-while-revalidate, so an
   // update without a cache-name bump still lands on the next load.
   event.respondWith(
-    caches.match(request, { ignoreSearch: true }).then((hit) => {
+    caches.match(request, { ignoreSearch: true, ignoreVary: true }).then((hit) => {
       const fetched = fetch(request).then((res) => {
         if (res && res.ok) {
           const copy = res.clone();
