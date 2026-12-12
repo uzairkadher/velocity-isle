@@ -23,6 +23,9 @@
 // player. Fuel empty -> coast, R reset refuels to 25%. Damage never disables
 // the car. Busted -> respawn + fine, free to drive again.
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
+import { markShared } from './scenekit.js';
 import { mulberry32, inWater } from './world.js';
 import { RAILWAY, RIVER } from './worlddef.js';
 import { CARS } from './data.js';
@@ -433,6 +436,12 @@ export class Systems {
     this._evadeT = 0; this._spotted = false; this._spotT = 1; this._inCover = false;
     this._rbTimer = SYSTEMS_TUNING.roadblockFirstSecs; this._roadblock = null; this._rbHitCd = 0;
     this._policeHeli = null; // {group, rotor, cone, disc, blink, x,z,y, tracking, coverT, lastKnown}
+    // Police asset kit (helicopter/barrier/cone GLBs in assets/police/):
+    // loaded lazily on first need (wanted >= 3 pre-warm, or first heat-4
+    // spawn), never on the menu path. Per-asset: a failed file leaves that
+    // piece procedural for the session, never invisible.
+    this._policeKit = { heli: null, barrier: null, cone: null };
+    this._policeKitState = 'idle'; // idle | loading | done
   }
   getWanted() { return this.wanted; }
   getReputation() { return Math.round(this.reputation); }
@@ -462,6 +471,7 @@ export class Systems {
     this._evadeT = 0; this._spotted = true; this._pursuitState = 'pursuit';
     this._witnessT = this.t; // witnessed: LOS tick must not undo it same frame (A5)
     this._recordMemory(why);
+    if (this.wanted >= 3) this._ensurePoliceKit(); // pre-warm before heat 4
     // re-offence at heli heat with a heli lost far away: bring it back (A7)
     const h = this._policeHeli;
     if (h && this.wanted >= SYSTEMS_TUNING.heliMinHeat && dist2(h.x, h.z, this.car.pos.x, this.car.pos.z) > 400) {
@@ -662,6 +672,35 @@ export class Systems {
     this._clearPursuit();
     this._syncPersisted();
   }
+  // ---- police asset kit (GLB helicopter / barrier / cone) ----
+  // Original low-poly models for Punjabi Studio (assets/police/, meshopt
+  // GLB like the rest of the pipeline). Streamed on first need only, so
+  // they never enter the menu wire budget; the service worker runtime-
+  // caches assets/ after first fetch. Any load failure keeps the
+  // procedural mesh for that piece.
+  _ensurePoliceKit() {
+    if (this._policeKitState !== 'idle') return;
+    this._policeKitState = 'loading';
+    const loader = new GLTFLoader();
+    loader.setMeshoptDecoder(MeshoptDecoder);
+    const files = { heli: 'police_helicopter.glb', barrier: 'roadblock_barrier.glb', cone: 'traffic_cone.glb' };
+    let pending = 3;
+    for (const key of Object.keys(files)) {
+      loader.loadAsync(`./assets/police/${files[key]}`)
+        .then((gltf) => {
+          if (this._disposed) return;
+          markShared(gltf.scene); // clones share geo/mat; dispose skips them
+          this._policeKit[key] = gltf.scene;
+          if (key === 'heli') this._swapHeliModel();
+        })
+        .catch((e) => { console.warn(`[police-kit] ${files[key]} failed to load, procedural fallback stays:`, e); })
+        .finally(() => { if (--pending === 0) this._policeKitState = 'done'; });
+    }
+  }
+  _kitClone(key) {
+    const tpl = this._policeKit[key];
+    return tpl ? tpl.clone(true) : null;
+  }
   // ---- roadblocks (heat >= 4, max 1 active) ----
   _despawnRoadblock() {
     if (!this._roadblock) return;
@@ -705,6 +744,7 @@ export class Systems {
     return false;
   }
   _buildRoadblock(s, dir) {
+    this._ensurePoliceKit();
     const T = this.THREE;
     const group = new T.Group();
     const gapSide = this.rng() < 0.5 ? -1 : 1; // ram-able gap left at this side
@@ -731,14 +771,24 @@ export class Systems {
       const lat = coverFrom + ((coverTo - coverFrom) * i) / (nBar - 1);
       const x = s.p.x + s.n.x * lat + s.t.x * dir * 3.4;
       const z = s.p.z + s.n.z * lat + s.t.z * dir * 3.4;
-      const bar = boxMesh(T, 2.2, 0.85, 0.5, i % 2 ? 0xf2f2f2 : 0xd94f4f);
-      bar.position.set(x, s.p.y + 0.45, z);
+      const kitBar = this._kitClone('barrier');
+      let bar, lampY;
+      if (kitBar) {
+        // GLB: 2.44 m wide, 1.045 m tall, ground-centre pivot, width on X.
+        bar = kitBar;
+        bar.position.set(x, s.p.y + 0.02, z);
+        lampY = s.p.y + 1.16;
+      } else {
+        bar = boxMesh(T, 2.2, 0.85, 0.5, i % 2 ? 0xf2f2f2 : 0xd94f4f);
+        bar.position.set(x, s.p.y + 0.45, z);
+        lampY = s.p.y + 1.0;
+      }
       bar.rotation.y = s.heading + Math.PI / 2;
       group.add(bar);
       colliders.push({ x, z, r: 1.5 });
       const lamp = new T.Mesh(new T.BoxGeometry(0.34, 0.2, 0.34),
         new T.MeshStandardMaterial({ color: 0xffaa22, emissive: 0xffaa22, emissiveIntensity: 2 }));
-      lamp.position.set(x, s.p.y + 1.0, z);
+      lamp.position.set(x, lampY, z);
       group.add(lamp);
       flashers.push(lamp);
     }
@@ -746,9 +796,19 @@ export class Systems {
       const lat = -hw + ((hw * 2) * i) / 5;
       const x = s.p.x + s.n.x * lat - s.t.x * dir * 6;
       const z = s.p.z + s.n.z * lat - s.t.z * dir * 6;
-      const cone = new T.Mesh(new T.ConeGeometry(0.32, 0.85, 10),
-        new T.MeshStandardMaterial({ color: 0xff7722, roughness: 0.7 }));
-      cone.position.set(x, s.p.y + 0.43, z);
+      const kitCone = this._kitClone('cone');
+      let cone;
+      if (kitCone) {
+        // GLB: 0.72 m tall, ground-centre pivot; 1.18x matches the old
+        // procedural cone's 0.85 m height/footprint.
+        cone = kitCone;
+        cone.scale.setScalar(1.18);
+        cone.position.set(x, s.p.y, z);
+      } else {
+        cone = new T.Mesh(new T.ConeGeometry(0.32, 0.85, 10),
+          new T.MeshStandardMaterial({ color: 0xff7722, roughness: 0.7 }));
+        cone.position.set(x, s.p.y + 0.43, z);
+      }
       group.add(cone); // cones are visual only: drive straight through them
     }
     this._group.add(group);
@@ -827,11 +887,42 @@ export class Systems {
     this._disposeObject(this._policeHeli.disc);
     this._policeHeli = null;
   }
+  // Kit helicopter model, or null while loading / after a load failure.
+  // GLB: body-centre pivot, nose +Z (same facing as the procedural build),
+  // 12.65 m long, 9.94 m rotor. 0.75x matches the procedural footprint
+  // (7 m rotor, ~7 m body+tail) at gameplay distance: 9.5 m long,
+  // 7.5 m rotor, 3.1 m tall. The spotlight cone/disc stay world-space as
+  // before; the model's emissive spotlight_lens sits under the nose.
+  _makeKitHeli() {
+    const model = this._kitClone('heli');
+    if (!model) return null;
+    model.scale.setScalar(0.75);
+    return model;
+  }
+  // GLB arrived after the heli already spawned procedural: swap in place.
+  _swapHeliModel() {
+    const h = this._policeHeli;
+    if (!h || h.isKit) return;
+    const model = this._makeKitHeli();
+    if (!model) return;
+    this._disposeObject(h.model);
+    h.group.add(model);
+    h.model = model; h.isKit = true;
+    h.rotorMain = model.getObjectByName('rotor_main');
+    h.rotorTail = model.getObjectByName('rotor_tail');
+  }
   _ensurePoliceHeli() {
     if (this._policeHeli) return;
+    this._ensurePoliceKit();
     const T = this.THREE, car = this.car;
-    const group = this._makeHeli(); // reuse the ambient heli build
-    group.traverse((o) => { if (o.material && o.material.color && o.material.color.getHex() === 0xd94f4f) o.material.color.setHex(0x1c2a4a); });
+    const group = new T.Group();
+    let model = this._makeKitHeli();
+    const isKit = !!model;
+    if (!model) {
+      model = this._makeHeli(); // procedural fallback while kit loads / on failure
+      model.traverse((o) => { if (o.material && o.material.color && o.material.color.getHex() === 0xd94f4f) o.material.color.setHex(0x1c2a4a); });
+    }
+    group.add(model);
     const blink = new T.Mesh(new T.SphereGeometry(0.22, 8, 8),
       new T.MeshStandardMaterial({ color: 0xff2222, emissive: 0xff2222, emissiveIntensity: 3 }));
     blink.position.set(0, 0.35, -5.1);
@@ -846,7 +937,9 @@ export class Systems {
     group.position.set(car.pos.x + 160, gy + SYSTEMS_TUNING.heliAltitude, car.pos.z + 160);
     this._group.add(group); this._group.add(cone); this._group.add(disc);
     this._policeHeli = {
-      group, cone, disc, blink, rotor: group.getObjectByName('rotor'),
+      group, model, isKit, cone, disc, blink,
+      rotorMain: model.getObjectByName(isKit ? 'rotor_main' : 'rotor'),
+      rotorTail: isKit ? model.getObjectByName('rotor_tail') : null,
       x: group.position.x, z: group.position.z, y: group.position.y,
       tracking: false, coverT: 0, _v1: new T.Vector3(), _v2: new T.Vector3(0, -1, 0), lastKnown: { x: car.pos.x, z: car.pos.z }, angle: this.rng() * 6.28,
     };
@@ -887,7 +980,8 @@ export class Systems {
     h.y += clamp(dy, -18 * dt, 18 * dt);
     h.group.position.set(h.x, h.y, h.z);
     h.group.rotation.y = Math.atan2(cx - h.x, cz - h.z);
-    if (h.rotor) h.rotor.rotation.y += dt * 26;
+    if (h.rotorMain) h.rotorMain.rotation.y += dt * 26;
+    if (h.rotorTail) h.rotorTail.rotation.x += dt * 52;
     h.blink.material.emissiveIntensity = Math.floor(this.t * 2) % 2 === 0 ? 3.5 : 0.2;
     // spotlight: cone from heli to the tracked point + ground disc
     const showSpot = h.tracking;
@@ -2188,6 +2282,17 @@ export class Systems {
     // traverse-dispose BEFORE horizon's disposeScene (H6): removing the group
     // first put every systems geometry/material out of disposeScene's reach.
     this._disposeObject(this._group);
+    // Police kit templates are not in the scene and their geo/mat are
+    // marked shared (clones), so dispose them explicitly here.
+    for (const key of Object.keys(this._policeKit)) {
+      const tpl = this._policeKit[key];
+      if (tpl) tpl.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+        if (o.material) for (const m of [].concat(o.material)) m.dispose();
+      });
+      this._policeKit[key] = null;
+    }
+    this._policeKitState = 'idle';
     for (const m of [this._spoiler, this._busShell, this._truckShell]) this._disposeObject(m);
     this._spoiler = this._busShell = this._truckShell = null;
     this._roadblock = null; this._policeHeli = null; this._police = [];
