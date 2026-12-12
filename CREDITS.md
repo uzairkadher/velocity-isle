@@ -22,6 +22,8 @@ publication.
 
 ## 3D models
 
+- **Police kit — original, Punjabi Studio.** Police helicopter, roadblock
+  barrier and traffic cone in `assets/police/`, modelled for Velocity Isle.
 - **Kenney Car Kit — CC0 1.0 (public domain).** 5 playable cars (Gravel
   King, Raiden RZ, Centro GT, Vortex S9, Hornet SS) and 2 traffic vehicles
   (luxury SUV, van) in `assets/models/` and `assets/traffic/`.

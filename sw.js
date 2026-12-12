@@ -15,7 +15,7 @@
 // precache URL below derive from it. Registration is in main.js (after the
 // menu shows) and is best-effort: if it fails, the game works exactly as
 // before, just without the offline cache.
-const VERSION = 10;
+const VERSION = 11;
 const CACHE = `velocity-isle-v${VERSION}`;
 // Menu module graph: the static import closure of dist/main.js (17 files,
 // all requested as ./dist/<name>.js?v=VERSION) plus the vendor files the
