@@ -14,10 +14,12 @@ export class AudioSystem {
     this.volume = 0.7;
     this.enabled = true;
     this.siteMuted = false;   // the portal's mute button wins over the in-game volume
+    this._timers = new Set();   // pending _later ids, removed as they fire (G13)
+    this._crowdNear = []; this._crowdPool = []; this._crowdKeep = new Set();   // updateCrowd scratch (G13)
   }
 
   init() {
-    if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
+    if (this.ctx) { if (this.ctx.state === 'suspended') { try { this.ctx.resume()?.catch(() => {}); } catch { /* next tap retries */ } } return; }
     try {
       this.ctx = new (window.AudioContext || window.webkitAudioContext)();
       this.master = this.ctx.createGain();
@@ -26,7 +28,7 @@ export class AudioSystem {
     } catch (e) { this.ctx = null; }
   }
 
-  setVolume(v) { this.volume = v; if (this.master) this.master.gain.value = this.enabled && !this.siteMuted ? v : 0; }
+  setVolume(v) { this.volume = isFinite(v) ? Math.min(1, Math.max(0, v)) : this.volume; if (this.master) this.master.gain.value = this.enabled && !this.siteMuted ? this.volume : 0; }
   setEnabled(on) { this.enabled = on; this.setVolume(this.volume); }
 
   /** The portal's mute button (and ads): silence everything, whatever the in-game volume is. */
@@ -151,14 +153,19 @@ export class AudioSystem {
    */
   updateCrowd(cars, listener, gain = 1) {
     if (!this.ctx) return;
-    const near = [];
+    const near = this._crowdNear; near.length = 0;
     for (const c of cars) {
       const dx = c.x - listener.x, dz = c.z - listener.z, d = Math.hypot(dx, dz);
-      if (d < CROWD_RANGE) near.push({ c, d, dx, dz });
+      if (d < CROWD_RANGE) {
+        const e = this._crowdPool[near.length] || (this._crowdPool[near.length] = { c: null, d: 0, dx: 0, dz: 0 });
+        e.c = c; e.d = d; e.dx = dx; e.dz = dz;
+        near.push(e);
+      }
     }
     near.sort((a, b) => a.d - b.d);
     near.length = Math.min(near.length, CROWD_VOICES);
-    const keep = new Set(near.map(n => n.c.key));
+    const keep = this._crowdKeep; keep.clear();
+    for (const n of near) keep.add(n.c.key);
     for (const [key, h] of this.crowd) if (!keep.has(key)) { this.crowd.delete(key); this.spare.push(h); }
     const t = this.ctx.currentTime;
     for (const { c, d, dx, dz } of near) {
@@ -177,8 +184,8 @@ export class AudioSystem {
   }
 
   stopEngines() {
-    for (const id of this._timers || []) clearTimeout(id);
-    this._timers = [];
+    for (const id of this._timers) clearTimeout(id);
+    this._timers.clear();
     const safe = (fn) => { try { fn(); } catch { /* each node guarded: one already-stopped osc must not abandon the rest */ } };
     for (const h of this.engines) {
       // the noise layers loop forever unless they are stopped too (they kept running after every race and pause)
@@ -234,7 +241,7 @@ export class AudioSystem {
   }
 
   countdown(n) { this.beep(n === 0 ? 1320 : 660, n === 0 ? 0.5 : 0.18, 'square', 0.22); }
-  _later(fn, ms) { (this._timers ??= []).push(setTimeout(fn, ms)); }
+  _later(fn, ms) { const id = setTimeout(() => { this._timers.delete(id); fn(); }, ms); this._timers.add(id); }
   lap() { this.beep(1046, 0.1, 'sine', 0.25); this._later(() => this.beep(1568, 0.16, 'sine', 0.25), 110); }
   click() { this.beep(520, 0.05, 'triangle', 0.12); }
   finish() { [0, 120, 240, 360].forEach((d, i) => this._later(() => this.beep([784, 988, 1175, 1568][i], 0.25, 'triangle', 0.25), d)); }

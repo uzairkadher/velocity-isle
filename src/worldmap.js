@@ -304,10 +304,10 @@ export function drawMarkerIcon(ctx, x, y, m, state = {}, r = 11) {
 }
 
 /** A map pin whose point sits at (x, y). */
-export function drawPin(ctx, x, y, r, color) {
+export function drawPin(ctx, x, y, r, color, noShadow = false) {
   ctx.save();
   ctx.translate(x, y);
-  ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 5; ctx.shadowOffsetY = 2;
+  if (!noShadow) { ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 5; ctx.shadowOffsetY = 2; }
   ctx.fillStyle = color; ctx.strokeStyle = '#2a2000'; ctx.lineWidth = 1.5;
   ctx.beginPath();
   ctx.moveTo(0, 0);
@@ -320,7 +320,7 @@ export function drawPin(ctx, x, y, r, color) {
 }
 
 /** Player arrow pointing along `heading` (world heading: 0 = +z / south). */
-export function drawPlayerArrow(ctx, x, y, angle, size = 10, pulse = 0) {
+export function drawPlayerArrow(ctx, x, y, angle, size = 10, pulse = 0, noShadow = false) {
   ctx.save();
   ctx.translate(x, y);
   if (pulse > 0) {
@@ -328,7 +328,7 @@ export function drawPlayerArrow(ctx, x, y, angle, size = 10, pulse = 0) {
     ctx.beginPath(); ctx.arc(0, 0, size * (1.2 + pulse * 1.6), 0, Math.PI * 2); ctx.stroke();
   }
   ctx.rotate(angle);
-  ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 4;
+  if (!noShadow) { ctx.shadowColor = 'rgba(0,0,0,0.6)'; ctx.shadowBlur = 4; }
   ctx.fillStyle = '#ff6b1a'; ctx.strokeStyle = '#fff'; ctx.lineWidth = Math.max(1.5, size * 0.18);
   ctx.beginPath(); ctx.moveTo(0, -size); ctx.lineTo(size * 0.72, size * 0.8); ctx.lineTo(0, size * 0.35); ctx.lineTo(-size * 0.72, size * 0.8); ctx.closePath();
   ctx.fill(); ctx.shadowColor = 'transparent'; ctx.stroke();
@@ -381,6 +381,13 @@ export class WorldMap {
     this.keys = new Set();
     this.dirtyBase = true;
     this.time = 0;
+    // Police snapshot: the world is paused under the map, so one capture at
+    // open stays exact for the whole session (same data the radar draws).
+    this._policeSnap = null;
+    try {
+      const d = this.hz.systems && this.hz.systems.getHudData();
+      if (d && d.wanted > 0) this._policeSnap = d;
+    } catch (e) { /* no systems: no police layer */ }
     this.terrain = terrainLayer(this.world);
     this._injectPopCss();
     this._buildDom(host);
@@ -422,7 +429,7 @@ export class WorldMap {
         <canvas class="hzmap-canvas"></canvas>
         <div class="hzmap-top">
           <div class="hzmap-title"><b>MAP</b><span class="hzmap-where"></span></div>
-          <div class="hzmap-stats"><span>LEVEL <b>${sum.level.level}</b></span><span>${sum.xp.toLocaleString()} XP</span><span class="money">${Math.round(sum.money).toLocaleString()} coins</span></div>
+          <div class="hzmap-stats"><span>LEVEL <b>${sum.level.level}</b></span><span>${sum.xp.toLocaleString()} XP</span><span class="money">${Math.round(sum.money).toLocaleString()} coins</span>${this._policeSnap ? `<span>WANTED <b>${'★'.repeat(Math.max(0, Math.min(5, this._policeSnap.wanted)))}</b>${this._policeSnap.pursuit && this._policeSnap.pursuit.label ? ` · ${this._policeSnap.pursuit.label}` : ''}</span>` : ''}</div>
           <button class="small" data-nearest title="Route to the nearest garage (G)">Nearest garage <kbd>G</kbd></button>
           <button class="small ghost" data-close>${this.fromPause ? '← Back' : 'Close'} <kbd>Esc</kbd></button>
         </div>
@@ -459,6 +466,8 @@ export class WorldMap {
     this.selBox = host.querySelector('[data-sel]');
     this.where = host.querySelector('.hzmap-where');
     this.scaleEl = host.querySelector('.hzmap-scale');
+    this.scaleBarI = this.scaleEl.querySelector('i');
+    this.scaleBarSpan = this.scaleEl.querySelector('span');
     // legend icons
     host.querySelectorAll('[data-filter]').forEach(b => {
       const c = b.querySelector('canvas').getContext('2d');
@@ -526,7 +535,7 @@ export class WorldMap {
     on(c, 'pointerup', up); on(c, 'pointercancel', up);
     on(c, 'pointerleave', () => { this.mouse = null; this._updateHover(); });
     on(c, 'dblclick', (e) => this._clickAt(e.offsetX, e.offsetY, true));
-    on(c, 'wheel', (e) => { e.preventDefault(); this._zoomAt(e.offsetX, e.offsetY, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+    on(c, 'wheel', (e) => { e.preventDefault(); const dy = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 400 : 1); this._zoomAt(e.offsetX, e.offsetY, Math.exp(-dy * 0.0015)); }, { passive: false });
     on(window, 'blur', () => this.keys.clear());
     on(window, 'keydown', (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -675,15 +684,14 @@ export class WorldMap {
 
   _pick(sx, sy) {
     let best = null, bd = 18;
+    const v = this.view, hw = this.w / 2, hh = this.h / 2;
     for (const m of this._visibleMarkers()) {
-      const p = this.toScreen(m.x, m.z);
-      const d = Math.hypot(p.x - sx, p.y - sy) * (m.kind === 'board' ? 1.6 : 1);
+      const d = Math.hypot(hw + (m.x - v.x) * v.scale - sx, hh + (m.z - v.z) * v.scale - sy) * (m.kind === 'board' ? 1.6 : 1);
       if (d < bd) { bd = d; best = m; }
     }
     const wp = this.hz.waypoint;
     if (wp && wp.kind === 'custom') {
-      const p = this.toScreen(wp.x, wp.z);
-      if (Math.hypot(p.x - sx, p.y - 14 - sy) < 16) best = wp;
+      if (Math.hypot(hw + (wp.x - v.x) * v.scale - sx, hh + (wp.z - v.z) * v.scale - 14 - sy) < 16) best = wp;
     }
     return best;
   }
@@ -716,14 +724,19 @@ export class WorldMap {
   }
 
   _fastTravel(m) {
-    if (!this._canTravel(m)) return;
+    if (this.app._adActive) return;
+    if (!this._canTravel(m)) {
+      if (this._wanted() && m.kind !== 'board' && m.kind !== 'custom' && this._discovered(m)) this.app.ui.toast('Lose the police first');
+      return;
+    }
     this.app.audio.click();
     this.dispose();
     this.app.fastTravel(m);
   }
 
   _discovered(m) { return m.kind === 'hub' || this.hz.prog.discovered.includes(m.id); }
-  _canTravel(m) { return m.kind !== 'board' && m.kind !== 'custom' && this._discovered(m); }
+  _wanted() { return !!(this.hz.systems && this.hz.systems.wanted > 0); }
+  _canTravel(m) { return m.kind !== 'board' && m.kind !== 'custom' && this._discovered(m) && !this._wanted(); }
 
   _updateHover() {
     if (this.padMode) this.hover = this._pick(this.w / 2, this.h / 2);
@@ -825,7 +838,7 @@ export class WorldMap {
       ${m.kind !== 'custom' && m.kind !== 'board' ? `<div class="hzmap-best">${this._discovered(m) ? hz.markerBest(m) || '&nbsp;' : 'Undiscovered'}</div>` : ''}
       <div class="row" style="margin-top:10px;gap:8px">
         <button class="small primary" data-wp>${isWp ? 'Clear waypoint' : 'Set waypoint'} <kbd>Enter</kbd></button>
-        ${m.kind !== 'custom' && m.kind !== 'board' ? `<button class="small" data-travel ${travel ? '' : 'disabled title="Drive there first to unlock fast travel"'}>Fast travel <kbd>F</kbd></button>` : ''}
+        ${m.kind !== 'custom' && m.kind !== 'board' ? `<button class="small" data-travel ${travel ? '' : `disabled title="${this._wanted() && this._discovered(m) ? 'Lose the police first' : 'Drive there first to unlock fast travel'}"`}>Fast travel <kbd>F</kbd></button>` : ''}
       </div>`;
     const ic = box.querySelector('canvas').getContext('2d');
     ic.scale(2, 2);
@@ -1006,22 +1019,26 @@ export class WorldMap {
       if (m === this.hover || m === this.selected) continue;
       this._drawMarker(ctx, m, R);
     }
-    for (const m of [this.selected, this.hover]) if (m && m.kind !== 'custom' && (m.kind === 'hub' || this.filters[markerCategory(m)] !== false)) this._drawMarker(ctx, m, R, true);
+    // Selected always draws (its panel/pin show even if its filter is off);
+    // hover only when visible, and never twice when it is the selection.
+    if (this.selected && this.selected.kind !== 'custom') this._drawMarker(ctx, this.selected, R, true);
+    if (this.hover && this.hover !== this.selected && this.hover.kind !== 'custom' && (this.hover.kind === 'hub' || this.filters[markerCategory(this.hover)] !== false)) this._drawMarker(ctx, this.hover, R, true);
+    this._drawPolice(ctx);
     // waypoint pin
     const wp = hz.waypoint;
     if (wp) {
       const p = this.toScreen(wp.x, wp.z);
-      if (wp.kind === 'custom') drawPin(ctx, p.x, p.y, 9, MARKER_COLORS.custom);
-      else drawPin(ctx, p.x, p.y - R - 2, 7, MARKER_COLORS.custom);
+      if (wp.kind === 'custom') drawPin(ctx, p.x, p.y, 9, MARKER_COLORS.custom, true);
+      else drawPin(ctx, p.x, p.y - R - 2, 7, MARKER_COLORS.custom, true);
     }
     // a selected custom point that isn't the waypoint yet
     if (this.selected && this.selected.kind === 'custom' && this.selected !== wp) {
       const p = this.toScreen(this.selected.x, this.selected.z);
-      ctx.globalAlpha = 0.65; drawPin(ctx, p.x, p.y, 9, '#ffffff'); ctx.globalAlpha = 1;
+      ctx.globalAlpha = 0.65; drawPin(ctx, p.x, p.y, 9, '#ffffff', true); ctx.globalAlpha = 1;
     }
     // player
     const car = hz.car, pp = this.toScreen(car.pos.x, car.pos.z);
-    drawPlayerArrow(ctx, pp.x, pp.y, Math.PI - car.heading, 11, (this.time % 1.6) / 1.6);
+    drawPlayerArrow(ctx, pp.x, pp.y, Math.PI - car.heading, 11, (this.time % 1.6) / 1.6, true);
     // gamepad reticle
     if (this.padMode) {
       ctx.strokeStyle = 'rgba(255,255,255,0.9)'; ctx.lineWidth = 2;
@@ -1046,17 +1063,51 @@ export class WorldMap {
     drawMarkerIcon(ctx, p.x, p.y, m, { done, locked, selected: m === this.selected, hover: m === this.hover, noShadow: true }, m.kind === 'board' ? R * 0.75 : (emph ? R * 1.15 : R));
   }
 
+  /** Police snapshot markers, styled like the radar: unit dots, ringed H, roadblock bar. */
+  _drawPolice(ctx) {
+    const d = this._policeSnap;
+    if (!d) return;
+    const v = this.view, hw = this.w / 2, hh = this.h / 2;
+    const at = (x, z) => [hw + (x - v.x) * v.scale, hh + (z - v.z) * v.scale];
+    const onScreen = (x, y) => x > -24 && y > -24 && x < this.w + 24 && y < this.h + 24;
+    for (const m of d.policeMarkers || []) {
+      const [x, y] = at(m.x, m.z);
+      if (!onScreen(x, y)) continue;
+      ctx.fillStyle = '#2244ff'; ctx.strokeStyle = '#ff2222'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.arc(x, y, 6, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    }
+    if (d.roadblockMarker) {
+      const [x, y] = at(d.roadblockMarker.x, d.roadblockMarker.z);
+      if (onScreen(x, y)) {
+        ctx.fillStyle = '#ff7722'; ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
+        ctx.fillRect(x - 9, y - 3.5, 18, 7); ctx.strokeRect(x - 9, y - 3.5, 18, 7);
+      }
+    }
+    if (d.heliMarker) {
+      const [x, y] = at(d.heliMarker.x, d.heliMarker.z);
+      if (onScreen(x, y)) {
+        ctx.fillStyle = d.heliMarker.tracking ? '#ff2222' : 'rgba(120,120,120,0.9)';
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(x, y, 9, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        ctx.fillStyle = '#fff'; ctx.font = '900 11px Segoe UI, Arial';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText('H', x, y + 0.5);
+      }
+    }
+  }
+
   _updateScaleBar() {
     const s = this.view.scale;
     if (this._lastScale === s) return;
     this._lastScale = s;
     const target = 120 / s;
     const nice = [50, 100, 200, 250, 500, 1000, 2000].reduce((a, b) => Math.abs(b - target) < Math.abs(a - target) ? b : a);
-    this.scaleEl.querySelector('i').style.width = `${nice * s}px`;
-    this.scaleEl.querySelector('span').textContent = nice >= 1000 ? `${nice / 1000} km` : `${nice} m`;
+    if (this.scaleBarI) this.scaleBarI.style.width = `${nice * s}px`;
+    if (this.scaleBarSpan) this.scaleBarSpan.textContent = nice >= 1000 ? `${nice / 1000} km` : `${nice} m`;
   }
 
   close() {
+    if (this.app._adActive) return;   // an ad is up: closing must not unpause behind it
     if (this.disposed) return;
     this.dispose();
     this.onClose();

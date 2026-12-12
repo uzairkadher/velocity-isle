@@ -172,7 +172,9 @@ export class DriftFx {
   /** @param {import('./car.js').Car[]} cars */
   update(cars, dt) {
     dt = isFinite(dt) ? clamp(dt, 0, 0.05) : 0;   // a hitch/tab-switch must not spawn unbounded puffs
-    if (this.trails.size > 64) {   // recreated cars/wheels must not leak trail entries forever
+    let liveWheels = 0;
+    for (const car of cars) liveWheels += (car.wheels || []).length;
+    if (this.trails.size > liveWheels) {   // recreated/removed wheels must not leak trail entries (G14)
       const live = new Set();
       for (const car of cars) for (const w of car.wheels || []) live.add(w);
       for (const w of this.trails.keys()) if (!live.has(w)) this.trails.delete(w);
@@ -236,6 +238,9 @@ export class DriftFx {
     this.segHead = (i + 1) % this.maxSegs;
     this.segCount = Math.min(this.maxSegs, (this.segCount || 0) + 1);
     this.skids.geometry.setDrawRange(0, this.segCount * 6);
+    // Upload only this segment's slice, not the whole ring buffer (G14).
+    this.skidPos.addUpdateRange(b * 3, 12);
+    this.skidAlpha.addUpdateRange(b, 4);
     this.skidPos.needsUpdate = true;
     this.skidAlpha.needsUpdate = true;
   }

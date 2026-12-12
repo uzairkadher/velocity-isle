@@ -19,6 +19,22 @@ function catmullRom(p0, p1, p2, p3, t) {
  * `straight` (open only) lists segments, by the index of their first point, drawn as a straight line.
  */
 export function sampleSpline(points, spacing = SPACING, open = false, straight = []) {
+  // Degenerate inputs must fail clearly, never hang (spacing <= 0 never
+  // advances the resample walk) or produce NaN samples downstream.
+  if (!Array.isArray(points)) throw new TypeError('sampleSpline: points must be an array');
+  if (!Number.isFinite(spacing) || spacing <= 0) throw new RangeError('sampleSpline: spacing must be a positive finite number');
+  const distinct = [];
+  for (const pt of points) {
+    if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) throw new TypeError('sampleSpline: every point must be [x, z] with finite numbers');
+    const last = distinct[distinct.length - 1];
+    if (!last || Math.hypot(pt[0] - last[0], pt[1] - last[1]) > 1e-9) distinct.push(pt);
+  }
+  if (!open && distinct.length > 1) {
+    const first = distinct[0], last = distinct[distinct.length - 1];
+    if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= 1e-9) distinct.pop();
+  }
+  if (distinct.length < (open ? 2 : 3)) throw new RangeError(`sampleSpline: need at least ${open ? 2 : 3} distinct points`);
+  points = distinct;
   const n = points.length;
   const raw = [];
   if (open) {
@@ -34,6 +50,7 @@ export function sampleSpline(points, spacing = SPACING, open = false, straight =
       const a = raw[i], b = raw[i + 1];
       const dx = b[0] - a[0], dz = b[1] - a[1];
       const segLen = Math.hypot(dx, dz);
+      if (segLen <= 0) continue;
       let t = spacing - carry;
       while (t <= segLen) { out.push([a[0] + dx * (t / segLen), a[1] + dz * (t / segLen)]); t += spacing; }
       carry = segLen - (t - spacing);
@@ -53,6 +70,7 @@ export function sampleSpline(points, spacing = SPACING, open = false, straight =
     const a = raw[i], b = raw[(i + 1) % raw.length];
     const dx = b[0] - a[0], dz = b[1] - a[1];
     const segLen = Math.hypot(dx, dz);
+    if (segLen <= 0) continue;
     let t = spacing - carry;
     while (t <= segLen) {
       const f = t / segLen;
@@ -69,6 +87,8 @@ export function sampleSpline(points, spacing = SPACING, open = false, straight =
 
 export class Track {
   constructor(def, quality = 'high') {
+    if (!def || !THEMES[def.theme]) throw new TypeError(`Track: unknown theme ${def?.theme}`);
+    if (!Number.isFinite(def.width) || def.width <= 0) throw new RangeError('Track: width must be a positive finite number');
     this.def = def;
     this.theme = THEMES[def.theme];
     this.halfWidth = (def.width * ROAD_SCALE) / 2;   // nominal; per-sample values live in samples[i].hw / .wall
@@ -86,15 +106,19 @@ export class Track {
   }
 
   /** Index wrap for loops, clamp for open stages. */
-  wrap(i) { const N = this.samples.length; return this.open ? Math.max(0, Math.min(N - 1, i)) : ((i % N) + N) % N; }
+  wrap(i) {
+    const N = this.samples.length;
+    const idx = Number.isFinite(i) ? Math.floor(i) : 0;   // NaN/Infinity/fractional indices must not index samples[NaN]
+    return this.open ? Math.max(0, Math.min(N - 1, idx)) : ((idx % N) + N) % N;
+  }
 
   _buildSamples() {
     const pts = sampleSpline(this.def.points, SPACING, this.open);
     const N = pts.length;
     const W = (i) => this.open ? Math.max(0, Math.min(N - 1, i)) : ((i % N) + N) % N;
     // Stages: the start line sits after a run-up straight and the finish line before a run-off.
-    this.startIdx = this.open ? Math.min(80, Math.floor(N * 0.1)) : 0;
-    this.finishIdx = this.open ? N - Math.min(100, Math.floor(N * 0.1)) : 0;
+    this.startIdx = this.open ? Math.min(80, Math.floor(N * 0.1), N - 1) : 0;
+    this.finishIdx = this.open ? Math.max(this.startIdx, Math.min(N - 1, N - Math.min(100, Math.floor(N * 0.1)))) : 0;
     const heights = this._elevationProfile(N);
     const widths = this._widthProfile(N);
     this.samples = [];
@@ -150,7 +174,7 @@ export class Track {
   /** Width multiplier around the lap: the road breathes between ~0.82x and ~1.18x. */
   _widthProfile(N) {
     let seed = 7;
-    for (const ch of this.def.id) seed = (seed * 33 + ch.charCodeAt(0)) >>> 0;
+    for (const ch of String(this.def.id || '')) seed = (seed * 33 + ch.charCodeAt(0)) >>> 0;
     const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
     const a1 = 1 + Math.floor(rand() * 3), a2 = 3 + Math.floor(rand() * 4), a3 = 6 + Math.floor(rand() * 5);
     const p1 = rand() * 6.28, p2 = rand() * 6.28, p3 = rand() * 6.28;
@@ -173,7 +197,7 @@ export class Track {
       // Seeded rolling profile for tracks without an authored one.
       const amp = this.def.elevationAmp ?? 6;
       let seed = 0;
-      for (const ch of this.def.id) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+      for (const ch of String(this.def.id || '')) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
       const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
       const K = 5 + Math.floor((N * SPACING) / 350);
       keys = [[0, 0]];
@@ -185,7 +209,7 @@ export class Track {
     const open = this.open;
     const K = (j) => open ? keys[Math.max(0, Math.min(M - 1, j))] : keys[((j % M) + M) % M];
     for (let i = 0; i < N; i++) {
-      const t = open ? i / (N - 1) : i / N;
+      const t = open ? (N > 1 ? i / (N - 1) : 0) : i / N;
       // find segment
       let k = 0;
       while (k < M - 1 && keys[k + 1][0] <= t) k++;
@@ -267,7 +291,8 @@ export class Track {
     const h0 = this.samples[this.wrap(i1 - 1)].p.y, h1 = this.samples[i1].p.y;
     const h2 = this.samples[this.wrap(i1 + 1)].p.y, h3 = this.samples[this.wrap(i1 + 2)].p.y;
     const u2 = u * u, u3 = u2 * u;
-    return 0.5 * ((2 * h1) + (-h0 + h2) * u + (2 * h0 - 5 * h1 + 4 * h2 - h3) * u2 + (-h0 + 3 * h1 - 3 * h2 + h3) * u3);
+    const h = 0.5 * ((2 * h1) + (-h0 + h2) * u + (2 * h0 - 5 * h1 + 4 * h2 - h3) * u2 + (-h0 + 3 * h1 - 3 * h2 + h3) * u3);
+    return Number.isFinite(h) ? h : h1;
   }
 
   /** Road slope (dy/ds) under a world position, interpolated between samples. */
@@ -308,6 +333,12 @@ export class Track {
   /** Nearest sample index, searching around `hint` if provided. */
   nearestIndex(pos, hint = null, window = 40) {
     const N = this.samples.length;
+    // A NaN/Infinity hint (bad physics frame) must not index samples[NaN]:
+    // fall back to the global search, which itself returns 0 for NaN pos.
+    if (hint !== null && hint !== undefined && !Number.isFinite(hint)) hint = null;
+    else if (hint !== null && hint !== undefined) hint = Math.floor(hint);
+    if (!Number.isFinite(window) || window < 0) window = 40;
+    window = Math.floor(window);
     let best = -1, bestD = Infinity;
     if (hint === null || hint === undefined) {
       for (let i = 0; i < N; i++) {
@@ -338,7 +369,8 @@ export class Track {
   lateral(pos, idx) {
     // AUD4-HIGH-01: tolerate an out-of-range index instead of throwing.
     const s = this.samples[Math.max(0, Math.min(this.samples.length - 1, idx | 0))];
-    return (pos.x - s.p.x) * s.n.x + (pos.z - s.p.z) * s.n.z;
+    const lat = (pos.x - s.p.x) * s.n.x + (pos.z - s.p.z) * s.n.z;
+    return Number.isFinite(lat) ? lat : 0;
   }
 
   /**
@@ -355,12 +387,13 @@ export class Track {
     const lat = dx * s.n.x + dz * s.n.z;
     const k = 1 - s.curv * lat;
     if (k > 0.3) f /= k;
-    return f;
+    return Number.isFinite(f) ? f : 0;
   }
 
   /** Continuous progress along the track in sample units. */
   progressAt(pos, idx) {
-    return idx + Math.max(-0.5, Math.min(0.5, this._param(pos, idx)));
+    const base = Number.isFinite(idx) ? idx : 0;
+    return base + Math.max(-0.5, Math.min(0.5, this._param(pos, base)));
   }
 
   sample(i) { return this.samples[this.wrap(i)]; }
@@ -373,7 +406,10 @@ export class Track {
     return m;
   }
 
-  sectorOf(idx) { return Math.min(this.sectorCount - 1, Math.floor(idx / this.sectorSize)); }
+  sectorOf(idx) {
+    if (!Number.isFinite(idx)) return 0;
+    return Math.max(0, Math.min(this.sectorCount - 1, Math.floor(idx / this.sectorSize)));
+  }
 
   /** World position/heading of a grid slot behind the start line. */
   gridSlot(slot) {
@@ -517,24 +553,28 @@ export class Track {
 
   /** Closed triangle strip between lateral offsets a (left) and b (right). */
   _strip(N, a, b, y, uvFn = null, colorFn = null) {
-    const pos = new Float32Array(N * 2 * 3);
-    const uv = new Float32Array(N * 2 * 2);
-    const col = colorFn ? new Float32Array(N * 2 * 3) : null;
+    // Closed strips get a duplicated seam row (sample 0 again, uv continuing
+    // past the end) so texture v does not sweep backwards across the wrap
+    // segment just before the start line.
+    const rows = this.open ? N : N + 1;
+    const pos = new Float32Array(rows * 2 * 3);
+    const uv = new Float32Array(rows * 2 * 2);
+    const col = colorFn ? new Float32Array(rows * 2 * 3) : null;
     const c = new THREE.Color();
-    for (let i = 0; i < N; i++) {
-      const s = this.samples[i];
-      const A = typeof a === 'function' ? a(s, i) : a, Bv = typeof b === 'function' ? b(s, i) : b;
+    for (let i = 0; i < rows; i++) {
+      const s = this.samples[i % N];
+      const A = typeof a === 'function' ? a(s, i % N) : a, Bv = typeof b === 'function' ? b(s, i % N) : b;
       const ax = s.p.x + s.n.x * A, az = s.p.z + s.n.z * A;
       const bx = s.p.x + s.n.x * Bv, bz = s.p.z + s.n.z * Bv;
       const yy = s.p.y + y;
       pos.set([ax, yy, az, bx, yy, bz], i * 6);
       const ua = uvFn ? uvFn(i, 0) : [0, i * SPACING / 8], ub = uvFn ? uvFn(i, 1) : [1, i * SPACING / 8];
       uv.set([ua[0], ua[1], ub[0], ub[1]], i * 4);
-      if (col) { c.set(colorFn(i)); col.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6); }
+      if (col) { c.set(colorFn(i % N)); col.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6); }
     }
     const idx = [];
-    for (let i = 0; i < (this.open ? N - 1 : N); i++) {
-      const j = (i + 1) % N;
+    for (let i = 0; i < rows - 1; i++) {
+      const j = i + 1;
       const a0 = i * 2, b0 = i * 2 + 1, a1 = j * 2, b1 = j * 2 + 1;
       idx.push(a0, b0, a1, b0, b1, a1);
     }
@@ -548,21 +588,22 @@ export class Track {
   }
 
   _wall(N, offset, h, colorFn) {
-    const pos = new Float32Array(N * 2 * 3);
-    const col = new Float32Array(N * 2 * 3);
-    const uv = new Float32Array(N * 2 * 2);
+    const rows = this.open ? N : N + 1;   // duplicated seam row, as _strip
+    const pos = new Float32Array(rows * 2 * 3);
+    const col = new Float32Array(rows * 2 * 3);
+    const uv = new Float32Array(rows * 2 * 2);
     const c = new THREE.Color();
-    for (let i = 0; i < N; i++) {
-      const s = this.samples[i];
-      const off = typeof offset === 'function' ? offset(s, i) : offset;
+    for (let i = 0; i < rows; i++) {
+      const s = this.samples[i % N];
+      const off = typeof offset === 'function' ? offset(s, i % N) : offset;
       const x = s.p.x + s.n.x * off, z = s.p.z + s.n.z * off;
       pos.set([x, s.p.y - 3, z, x, s.p.y + h, z], i * 6);
-      c.set(colorFn(i)); col.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6);
+      c.set(colorFn(i % N)); col.set([c.r, c.g, c.b, c.r, c.g, c.b], i * 6);
       uv.set([i / N, 0, i / N, 1], i * 4);
     }
     const idx = [];
-    for (let i = 0; i < (this.open ? N - 1 : N); i++) {
-      const j = (i + 1) % N;
+    for (let i = 0; i < rows - 1; i++) {
+      const j = i + 1;
       idx.push(i * 2, j * 2, i * 2 + 1, i * 2 + 1, j * 2, j * 2 + 1);
     }
     const g = new THREE.BufferGeometry();

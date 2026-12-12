@@ -81,6 +81,8 @@ const ENTRY_BARRIER = { file: 'entry-barrier.glb', group: null };
 
 const TEMPLATES = new Map();
 let preloadPromise = null;
+let preloadAttempts = 0;
+const MAX_PRELOAD_ATTEMPTS = 3;   // partial failures retry, but a permanently missing file is not hammered (G10)
 
 // Deterministic pseudo-random, same shape as scenery.js.
 function mulberry32(a) {
@@ -149,6 +151,7 @@ function normalizeGeometries(geos, height) {
  */
 export function preloadMintScenery() {
   if (preloadPromise) return preloadPromise;
+  preloadAttempts++;
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
   preloadPromise = (async () => {
@@ -203,6 +206,7 @@ export function preloadMintScenery() {
     // Entry barrier: kept as a Group (its arm is a separate node), used
     // as-is at real size (~1.3 m tall, arm spans ~3 m from its post).
     try {
+      if (!ENTRY_BARRIER.group) {
       const gltf = await loader.loadAsync(`./assets/scenery/${ENTRY_BARRIER.file}`);
       gltf.scene.updateMatrixWorld(true);
       gltf.scene.traverse((o) => {
@@ -215,10 +219,11 @@ export function preloadMintScenery() {
       // AUD8-INFO-01: the barrier template is cloned at every start/finish
       // line, so its assets are shared and must survive disposeScene.
       markShared(ENTRY_BARRIER.group);
+      }
     } catch (e) {
       console.warn(`[mintscenery] ${ENTRY_BARRIER.file} failed to load, skipped:`, e);
     }
-    if (!TEMPLATES.size && !ENTRY_BARRIER.group) preloadPromise = null;   // total failure may be retried
+    if ((TEMPLATES.size < Object.keys(MINT_SCENERY).length || !ENTRY_BARRIER.group) && preloadAttempts < MAX_PRELOAD_ATTEMPTS) preloadPromise = null;   // partial failure may be retried; loaded templates are kept (G10)
     return TEMPLATES;
   })();
   return preloadPromise;
@@ -421,7 +426,8 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   // Billboards along the circuit, outside the wall, faces toward the road.
   const boards = [];
   for (const frac of [0.25, 0.5, 0.75]) {
-    const idx = Math.floor(track.count * frac);
+    if (!track.count) break;
+    const idx = Math.min(track.count - 1, Math.floor(track.count * frac));
     const { x, z, s } = roadside(idx, 1, 6);
     if (track.nearestGlobal(x, z).dist < s.wall + 2) continue;
     boards.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
@@ -439,6 +445,7 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   // Entry barriers flanking the start line, arms raised; and the finish
   // line too on point-to-point stages (finishIdx is 0 on circuits).
   const entryAt = (idx) => {
+    if (!Number.isFinite(idx) || idx < 0 || idx >= track.count || !track.samples[idx]) return;
     for (const side of [-1, 1]) {
       const { x, z, s } = roadside(idx, side, 2.6);
       const b = buildEntryBarrier();

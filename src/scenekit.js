@@ -66,10 +66,14 @@ export function buildEnvironment(renderer, th) {
   const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(4, 8, 8), new THREE.MeshBasicMaterial({ color: th.night ? 0x334466 : 0xffffff }));
   sunDisc.position.set(20, 30, 14);
   env.add(sunDisc);
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const rt = pmrem.fromScene(env, 0.04);
-  pmrem.dispose();
-  env.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+  let pmrem = null, rt;
+  try {
+    pmrem = new THREE.PMREMGenerator(renderer);
+    rt = pmrem.fromScene(env, 0.04);
+  } finally {   // clean up even if PMREM generation throws (G15)
+    if (pmrem) pmrem.dispose();
+    env.traverse(o => { if (o.isMesh) { o.geometry.dispose(); o.material.dispose(); } });
+  }
   rt.texture.userData.renderTarget = rt;   // free it with disposeEnvironment(): the texture alone can't release a render target
   return rt.texture;
 }
@@ -113,7 +117,9 @@ export function markSharedPart(geometry, material) {
   for (const m of [].concat(material)) {
     m.userData.shared = true;
     for (const k of Object.keys(m)) if (m[k] && m[k].isTexture) m[k].userData.shared = true;
-    if (m.uniforms) for (const u of Object.values(m.uniforms)) if (u && u.value && u.value.isTexture) u.value.userData.shared = true;
+    // Mirror disposeScene's walkUniform: textures inside uniform arrays are shared too (G15).
+    const markUniform = (v) => { if (Array.isArray(v)) v.forEach(markUniform); else if (v && v.isTexture) v.userData.shared = true; };
+    if (m.uniforms) for (const u of Object.values(m.uniforms)) markUniform(u?.value);
   }
 }
 

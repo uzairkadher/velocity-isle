@@ -47,9 +47,9 @@ const PEDALS_W = 194, PEDALS_H = 224; // the pedal block, before scaling (see .t
 
 /** Fixed control options. Gamepads are added dynamically from `connectedPads()`. */
 const BASE_CONTROLS = [
-  { id: 'wasd', name: 'Keyboard · WASD', scheme: 'wasd', pad: -1, keys: 'W A S D · Shift · N nitro' },
-  { id: 'arrows', name: 'Keyboard · Arrows', scheme: 'arrows', pad: -1, keys: '↑ ← ↓ → · R-Shift · , nitro' },
-  { id: 'touch', name: 'Touch', scheme: 'none', pad: -1, keys: 'Slide to steer · pedals', touchOnly: true },
+  { id: 'wasd', name: 'Keyboard · WASD', scheme: 'wasd', pad: -1, keys: 'W A S D · Shift · N nitro · R reset' },
+  { id: 'arrows', name: 'Keyboard · Arrows', scheme: 'arrows', pad: -1, keys: '↑ ← ↓ → · R-Shift · , nitro · . reset' },
+  { id: 'touch', name: 'Touch', scheme: 'none', pad: -1, keys: 'Slide to steer · pedals · ↺ reset', touchOnly: true },
 ];
 
 /** Tidy a gamepad id like "Xbox Wireless Controller (STANDARD GAMEPAD Vendor: 045e Product: 0b13)". */
@@ -87,13 +87,13 @@ export function connectedPads() {
 
 /** All selectable controls right now (keyboard, touch, one entry per connected gamepad). */
 export function listControls() {
-  const pads = connectedPads().map(p => ({ id: `pad${p.index}`, name: `${p.name}`, sub: `#${p.index + 1}`, scheme: 'none', pad: p.index, keys: 'Stick · RT/LT · B · LB nitro' }));
+  const pads = connectedPads().map(p => ({ id: `pad${p.index}`, name: `${p.name}`, sub: `#${p.index + 1}`, scheme: 'none', pad: p.index, keys: 'Stick · RT/LT · B · LB nitro · Y reset · Start pause' }));
   return [...BASE_CONTROLS.slice(0, 2), ...pads, BASE_CONTROLS[2]];
 }
 
 export function getControl(id) {
   const m = /^pad(\d+)$/.exec(id || '');
-  if (m) return { id, name: `Gamepad ${+m[1] + 1}`, scheme: 'none', pad: +m[1], keys: 'Stick · RT/LT · B · LB nitro' };
+  if (m) return { id, name: `Gamepad ${+m[1] + 1}`, scheme: 'none', pad: +m[1], keys: 'Stick · RT/LT · B · LB nitro · Y reset · Start pause' };
   return BASE_CONTROLS.find(c => c.id === id) || BASE_CONTROLS[0];
 }
 export function padConnected(i) { return connectedPads().some(p => p.index === i); }
@@ -102,22 +102,25 @@ export class Input {
   constructor() {
     this.keys = new Set();
     this.pressed = new Set();
-    window.addEventListener('keydown', (e) => {
+    this._winHandlers = []; // [type, fn] for dispose()
+    const onWin = (type, fn) => { window.addEventListener(type, fn); this._winHandlers.push([type, fn]); };
+    this._onWin = onWin;
+    onWin('keydown', (e) => {
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
       if (!this.keys.has(e.code)) this.pressed.add(e.code);
       this.keys.add(e.code);
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
     });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
-    window.addEventListener('blur', () => { this.keys.clear(); this.pressed.clear(); });
+    onWin('keyup', (e) => this.keys.delete(e.code));
+    onWin('blur', () => { this.keys.clear(); this.pressed.clear(); });
     this.padPressed = new Map();
     this.padSeen = new Set(); // pads read this frame; their edge state latches in endFrame()
     const announce = () => window.dispatchEvent(new CustomEvent('controls-changed', { detail: connectedPads() }));
-    window.addEventListener('gamepadconnected', (e) => { console.info('[gamepad] connected:', e.gamepad && e.gamepad.id, 'index', e.gamepad && e.gamepad.index); announce(); });
-    window.addEventListener('gamepaddisconnected', (e) => { console.info('[gamepad] disconnected:', e.gamepad && e.gamepad.id); announce(); });
+    onWin('gamepadconnected', (e) => { console.info('[gamepad] connected:', e.gamepad && e.gamepad.id, 'index', e.gamepad && e.gamepad.index); announce(); });
+    onWin('gamepaddisconnected', (e) => { console.info('[gamepad] disconnected:', e.gamepad && e.gamepad.id); announce(); });
     // Some browsers only surface a pad after its first button press; poll lightly as a fallback.
     this._padSig = '';
-    setInterval(() => {
+    this._padTimer = setInterval(() => {
       const sig = connectedPads().map(p => p.index + ':' + p.name).join('|');
       if (sig !== this._padSig) { this._padSig = sig; announce(); }
     }, 1500);
@@ -138,11 +141,18 @@ export class Input {
     // Latch gamepad button state once per frame, after every reader has seen
     // the edge: the pause poll and the race/roam read in the same frame must
     // both observe a Start/Y press (consuming it in read() ate pad reset).
-    for (const i of this.padSeen) {
-      const pad = this.gamepad(i);
-      this.padPressed.set(`${i}:start`, !!pad?.buttons[9]?.pressed);
-      this.padPressed.set(`${i}:y`, !!pad?.buttons[3]?.pressed);
-    }
+    // Latch every connected pad, not just ones read this frame: a Start/Y
+    // press begun in the menu (unread) and held into a race otherwise fired
+    // pause/reset on the first race frame.
+    try {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      for (let i = 0; i < (pads?.length || 0); i++) {
+        const pad = pads[i];
+        if (!pad) { this.padPressed.delete(`${i}:start`); this.padPressed.delete(`${i}:y`); continue; }
+        this.padPressed.set(`${i}:start`, !!pad.buttons[9]?.pressed);
+        this.padPressed.set(`${i}:y`, !!pad.buttons[3]?.pressed);
+      }
+    } catch (e) { /* no gamepad API */ }
     this.padSeen.clear();
   }
 
@@ -153,6 +163,30 @@ export class Input {
   gamepad(i) {
     const pads = navigator.getGamepads ? navigator.getGamepads() : [];
     return pads && pads[i] ? pads[i] : null;
+  }
+
+  /**
+   * Per-frame Start-button edge poll for the pause key, without read()'s
+   * allocation (or connectedPads()' array/labels). Same latch semantics as
+   * read(): a pad first seen seeds its latch from the current state (a held
+   * Start is not an edge), the edge is not consumed here, and every pad is
+   * seeded even after one fires — endFrame() latches the next state.
+   */
+  padStartPressed() {
+    let pressed = false;
+    try {
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      for (let i = 0; i < (pads?.length || 0); i++) {
+        const pad = pads[i];
+        if (!pad || pad.connected === false) continue;
+        this.padSeen.add(i);
+        if (!this.padPressed.has(`${i}:start`)) {
+          this.padPressed.set(`${i}:start`, !!pad.buttons[9]?.pressed);
+          this.padPressed.set(`${i}:y`, !!pad.buttons[3]?.pressed);
+        } else if (pad.buttons[9]?.pressed && !this.padPressed.get(`${i}:start`)) pressed = true;
+      }
+    } catch (e) { /* no gamepad API */ }
+    return pressed;
   }
 
   /** Read a player's controls. Touch controls are merged into player 0. */
@@ -182,8 +216,15 @@ export class Input {
       // Edge vs last frame's latched state; read() must not consume it, or
       // the first reader each frame (the pause poll) eats reset for the rest.
       this.padSeen.add(padIndex);
-      if (pad.buttons[9]?.pressed && !this.padPressed.get(`${padIndex}:start`)) out.pause = true;
-      if (pad.buttons[3]?.pressed && !this.padPressed.get(`${padIndex}:y`)) out.reset = true;
+      // First read of a pad (endFrame may not have run in the menu): seed the
+      // latch from the current state so a button already held is not an edge.
+      if (!this.padPressed.has(`${padIndex}:start`)) {
+        this.padPressed.set(`${padIndex}:start`, !!pad.buttons[9]?.pressed);
+        this.padPressed.set(`${padIndex}:y`, !!pad.buttons[3]?.pressed);
+      } else {
+        if (pad.buttons[9]?.pressed && !this.padPressed.get(`${padIndex}:start`)) out.pause = true;
+        if (pad.buttons[3]?.pressed && !this.padPressed.get(`${padIndex}:y`)) out.reset = true;
+      }
     }
 
     if (playerIndex === 0 && this.touchVisible) {
@@ -425,13 +466,13 @@ export class Input {
     this._els.fs.addEventListener('click', () => { if (this.onFullscreen) this.onFullscreen(); });
     el.addEventListener('contextmenu', stop);
 
-    window.addEventListener('resize', () => {
+    this._onWin('resize', () => {
       this.touchEl.style.setProperty('--s', String(this._scale()));
       if (this.touchVisible) this._layoutTouch();
     });
-    window.addEventListener('deviceorientation', (e) => {
+    this._onWin('deviceorientation', (e) => {
       if (e.beta == null || e.gamma == null) return;
-      this._tilt = { beta: e.beta, gamma: e.gamma };
+      this._tilt = { beta: e.beta, gamma: e.gamma, t: performance.now() };
     });
   }
 
@@ -603,15 +644,32 @@ export class Input {
       this._layoutTouch();
       changed();
     });
-    layer.querySelector('[data-e=done]').addEventListener('click', () => {
-      layer.remove();
-      for (const e of el.querySelectorAll('.tc-movable')) e.classList.remove('tc-movable', 'grabbed');
-      el.classList.remove('editing');
-      if (ed.wasHidden && !this.touchVisible) el.classList.add('hidden');
-      this._edit = null;
-      this._layoutTouch();
-      if (onDone) onDone();
-    });
+    ed.onDone = onDone;
+    layer.querySelector('[data-e=done]').addEventListener('click', () => this._endEdit(true));
+  }
+
+  /** Leave edit mode (Done, or navigating away): without this, hiding the
+   * controls mid-edit left _edit set and every later editLayout a no-op. */
+  _endEdit(done) {
+    const ed = this._edit;
+    if (!ed) return;
+    this._edit = null;
+    ed.layer?.remove();
+    for (const e of this.touchEl.querySelectorAll('.tc-movable')) e.classList.remove('tc-movable', 'grabbed');
+    this.touchEl.classList.remove('editing');
+    if (ed.wasHidden && !this.touchVisible) this.touchEl.classList.add('hidden');
+    this._layoutTouch();
+    if (done && ed.onDone) ed.onDone();
+  }
+
+  /** Remove every window listener, the pad poll and the touch DOM. */
+  dispose() {
+    this._endEdit(false);
+    for (const [type, fn] of this._winHandlers || []) window.removeEventListener(type, fn);
+    this._winHandlers = [];
+    if (this._padTimer) { clearInterval(this._padTimer); this._padTimer = null; }
+    this.touchEl?.remove();
+    document.body.classList.remove('touch-ui', 'tc-thumbs');
   }
 
   _moveControl(d, cx, cy) {
@@ -755,6 +813,7 @@ export class Input {
   _tiltSteer() {
     const t = this._tilt;
     if (!t) return 0;
+    if (performance.now() - (t.t || 0) > 500) { this._tilt = null; return 0; } // sensor stopped/revoked: don't steer on a frozen angle
     const D = Math.PI / 180, b = t.beta * D, g = t.gamma * D;
     // gravity in device coordinates (W3C deviceorientation, Z-X'-Y'' Euler angles)
     const dx = Math.sin(g) * Math.cos(b), dy = -Math.sin(b);
@@ -772,6 +831,7 @@ export class Input {
 
   /** Show the on-screen controls. `where` is 'race' or 'roam' (the free-roam HUD has a MAP button). */
   setTouchVisible(on, where = 'race') {
+    if (!on) this._endEdit(false);
     this.touchVisible = on && this.isTouchDevice;
     this.touchEl.classList.toggle('hidden', !this.touchVisible);
     this.touchEl.classList.toggle('roam', where === 'roam');

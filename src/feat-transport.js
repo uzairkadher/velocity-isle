@@ -13,12 +13,19 @@ import { SYSTEMS_FOOTPRINTS } from './feat-systems.js';
 // Built rail height profile (2 m samples along RAILWAY, bridge blend included),
 // exported so the systems train rides the rails as built (M19).
 let _railProfileY = null;
+let _railProfileS = null;   // cumulative arc length of each profile sample
 export function railHeightAtS(s) {
+  if (!Number.isFinite(s)) return null;   // NaN must trigger the caller's fallback (C22)
   if (!_railProfileY || !_railProfileY.length) return null;
-  const f = Math.max(0, Math.min(_railProfileY.length - 1, s / 2));
-  const i = Math.floor(f), u = f - i;
-  const a = _railProfileY[i], b = _railProfileY[Math.min(_railProfileY.length - 1, i + 1)];
-  return a + (b - a) * u;
+  // Interpolate on true cumulative arc length, not s/2: resampling spacing is
+  // only approximately 2 m, so index arithmetic drifted metres (C22).
+  const S = _railProfileS, Y = _railProfileY;
+  if (s <= 0) return Y[0];
+  if (s >= S[S.length - 1]) return Y[Y.length - 1];
+  let lo = 0, hi = S.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (S[mid] <= s) lo = mid; else hi = mid; }
+  const u = (s - S[lo]) / Math.max(1e-9, S[hi] - S[lo]);
+  return Y[lo] + (Y[hi] - Y[lo]) * u;
 }
 
 export const TRANSPORT_FOOTPRINTS = [
@@ -54,7 +61,10 @@ function makeHelpers(THREE, W) {
   const cyl = (rt, rb, h, material, seg = 10) => new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), material);
   const place = (mesh, x, y, z, rotY = 0) => { mesh.position.set(x, y, z); mesh.rotation.y = rotY; return mesh; };
 
+  const texCache = new Map();
   function textTexture(text, bg, fg, w = 1024, h = 128, font = 'bold 64px Arial') {
+    const key = `${text}|${bg}|${fg}|${w}|${h}|${font}`;
+    if (texCache.has(key)) return texCache.get(key);   // repeated TOLL/crossing signs share one texture (C8)
     const c = document.createElement('canvas'); c.width = w; c.height = h;
     const ctx = c.getContext('2d');
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
@@ -68,7 +78,20 @@ function makeHelpers(THREE, W) {
     }
     ctx.fillText(label, w / 2, h / 2 + 2);
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+    texCache.set(key, t);
     return t;
+  }
+  // Sign board with the texture only on the named face(s); blank elsewhere so
+  // backs do not read mirrored and sides are not stretched (C21).
+  // Box material order: +x, -x, +y, -y, +z, -z. `faces` lists textured indices.
+  const signMats = new Map();
+  function signBoard(w, h, d, tex, faces = [4]) {
+    let face = signMats.get(tex);
+    if (!face) { face = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6 }); signMats.set(tex, face); }
+    const blank = mat('signblank', { color: 0x2a2d33, roughness: 0.7 });
+    const mats = [blank, blank, blank, blank, blank, blank];
+    for (const f of faces) mats[f] = face;
+    return new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mats);
   }
 
   /** Roadside sign: post + board with canvas text. */
@@ -77,10 +100,8 @@ function makeHelpers(THREE, W) {
     const bw = opts.w || 4.4, bh = opts.h || 1.3, postH = opts.postH || 3.2;
     const post = cyl(0.12, 0.14, postH, mat('post', { color: 0x8a8f99, metalness: 0.5, roughness: 0.4 }), 6);
     post.position.y = postH / 2; g.add(post);
-    const board = box(bw, bh, 0.16, new THREE.MeshStandardMaterial({
-      map: textTexture(text, opts.bg || '#15171d', opts.fg || '#ffffff', 1024, Math.round(1024 * bh / bw),
-        `bold ${Math.round(1024 * bh / bw * 0.5)}px Arial`), roughness: 0.6,
-    }));
+    const board = signBoard(bw, bh, 0.16, textTexture(text, opts.bg || '#15171d', opts.fg || '#ffffff', 1024, Math.round(1024 * bh / bw),
+        `bold ${Math.round(1024 * bh / bw * 0.5)}px Arial`));
     board.position.y = postH + bh / 2 + 0.1; g.add(board);
     // Ground the sign at its own position, not the anchor's height: on a
     // steep slope an offset sign otherwise floats metres in the air.
@@ -98,9 +119,8 @@ function makeHelpers(THREE, W) {
       const arm = box(1.7, 0.24, 0.06, white);
       arm.position.y = 3.0; arm.rotation.z = a; g.add(arm);
     }
-    const board = box(2.2, 0.55, 0.08, new THREE.MeshStandardMaterial({
-      map: textTexture('RAILWAY CROSSING', '#f2f2f2', '#111111', 1024, 256, 'bold 110px Arial'), roughness: 0.6,
-    }));
+    const board = signBoard(2.2, 0.55, 0.08,
+      textTexture('RAILWAY CROSSING', '#f2f2f2', '#111111', 1024, 256, 'bold 110px Arial'), [4, 5]);   // read from both approaches
     board.position.y = 2.35; g.add(board);
     g.position.set(x, y, z); g.rotation.y = heading;
     return g;
@@ -115,14 +135,12 @@ function makeHelpers(THREE, W) {
       const post = new THREE.Mesh(postGeo, postMat);
       post.position.set(sd * (span / 2), height / 2, 0); g.add(post);
     }
-    const beam = box(span + 1, 1.4, 0.8, new THREE.MeshStandardMaterial({
-      map: textTexture(text, bg, fg, 1024, 128, 'bold 64px Arial'), roughness: 0.6,
-    }));
+    const beam = signBoard(span + 1, 1.4, 0.8, textTexture(text, bg, fg, 1024, 128, 'bold 64px Arial'), [4, 5]);   // both traffic directions
     beam.position.set(0, height - 0.2, 0); g.add(beam);
     return g;
   }
 
-  return { mat, box, cyl, place, textTexture, makeSign, makeCrossbuck, makeGantry };
+  return { mat, box, cyl, place, textTexture, signBoard, makeSign, makeCrossbuck, makeGantry };
 }
 
 // ------------------------------------------------------------------ geometry helpers (plain data, no THREE needed)
@@ -149,23 +167,36 @@ function makePath(pts) {
   const cum = [0];
   for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y, pts[i].z - pts[i - 1].z));
   const total = cum[cum.length - 1];
-  function pointAt(s) {
+  function pointAt(s, out = {}) {
+    if (!Number.isFinite(s)) s = 0;
     s = Math.max(0, Math.min(total, s));
     let i = 1;
     while (i < cum.length - 1 && cum[i] < s) i++;
     const segLen = cum[i] - cum[i - 1] || 1;
     const t = (s - cum[i - 1]) / segLen;
     const a = pts[i - 1], b = pts[i];
-    return {
-      x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t, z: a.z + (b.z - a.z) * t,
-      tx: (b.x - a.x) / segLen, ty: (b.y - a.y) / segLen, tz: (b.z - a.z) / segLen,
-    };
+    out.x = a.x + (b.x - a.x) * t; out.y = a.y + (b.y - a.y) * t; out.z = a.z + (b.z - a.z) * t;
+    out.tx = (b.x - a.x) / segLen; out.ty = (b.y - a.y) / segLen; out.tz = (b.z - a.z) / segLen;
+    return out;
   }
   return { total, pointAt };
 }
 
 // ------------------------------------------------------------------ main build
+let _prevTransportGroup = null;
 export function buildTransport(scene, W, THREE) {
+  if (_prevTransportGroup) {
+    // Rebuild replaces, never duplicates (C13; places got this in pass 1).
+    if (_prevTransportGroup.parent) _prevTransportGroup.parent.remove(_prevTransportGroup);
+    const seen = new Set();
+    _prevTransportGroup.traverse((o) => {
+      if (o.geometry && !seen.has(o.geometry)) { seen.add(o.geometry); o.geometry.dispose(); }
+      const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+      for (const m of mats) if (!seen.has(m)) { seen.add(m); if (m.map && !seen.has(m.map)) { seen.add(m.map); m.map.dispose(); } m.dispose(); }
+    });
+    _prevTransportGroup = null;
+  }
+  anim.gondolas = []; anim.funicular = null;
   const H = makeHelpers(THREE, W);
   const { mat, box, cyl, place } = H;
   const g = new THREE.Group();
@@ -176,7 +207,7 @@ export function buildTransport(scene, W, THREE) {
     cableCar: null, funicular: null, venue: null, karting: null, dirtbike: null,
     helipads: [], skatePark: null, railSamples: [], skipped: [
       'Multi-storey parking garage / underground parking: the car follows a heightfield, a drivable multi-level structure is not cleanly feasible.',
-      'Full multi-level stack interchange: the diamond interchange at the highway x ring crossing already exists in the data (4 ramps + flyover at (1831,324), deckY 36.82); that IS the interchange, no second one built.',
+      'Full multi-level stack interchange: the diamond interchange at the highway x ring crossing already exists in the data (4 ramps + flyover); that IS the interchange, no second one built.',
     ],
   };
   const steel = mat('steel', { color: 0x9aa0a8, metalness: 0.85, roughness: 0.35 });
@@ -212,15 +243,20 @@ export function buildTransport(scene, W, THREE) {
   }
   railGround.forEach((p, i) => { p.y = railY[i]; });
   _railProfileY = railY.slice(); // for railHeightAtS (M19)
-  const railYAt = (x, z) => {
-    // nearest profile sample (railPts are every 2 m; linear scan is build-time only)
-    let best = 0, bd = Infinity;
-    for (let i = 0; i < railPts.length; i++) {
-      const d = (railPts[i].x - x) ** 2 + (railPts[i].z - z) ** 2;
-      if (d < bd) { bd = d; best = i; }
+  _railProfileS = [0];
+  for (let i = 1; i < railPts.length; i++) _railProfileS.push(_railProfileS[i - 1] + Math.hypot(railPts[i].x - railPts[i - 1].x, railPts[i].z - railPts[i - 1].z));
+  // Height at each 5 m run point via a monotonic pointer over the 2 m profile
+  // (both walk the same polyline in order): O(n+m), not a full scan per call (C8).
+  const railRunY = [];
+  {
+    const runs0 = resamplePolyline(RAILWAY.points, 5);
+    let ptr = 0;
+    for (const rp of runs0) {
+      while (ptr < railPts.length - 1 &&
+        dist2(rp.x, rp.z, railPts[ptr + 1].x, railPts[ptr + 1].z) < dist2(rp.x, rp.z, railPts[ptr].x, railPts[ptr].z)) ptr++;
+      railRunY.push(railY[ptr]);
     }
-    return railY[best];
-  };
+  }
   // rails: instanced boxes along 5 m resampled runs (short runs hug the terrain)
   const railRuns = resamplePolyline(RAILWAY.points, 5);
   {
@@ -233,18 +269,18 @@ export function buildTransport(scene, W, THREE) {
       const a = railRuns[i], b = railRuns[i + 1];
       const len = Math.hypot(b.x - a.x, b.z - a.z) || 0.001;
       const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
-      const my = (railYAt(a.x, a.z) + railYAt(b.x, b.z)) / 2 + 0.15;
+      const my = (railRunY[i] + railRunY[i + 1]) / 2 + 0.15;
       const heading = Math.atan2(b.x - a.x, b.z - a.z);
       const nx = Math.cos(heading), nz = -Math.sin(heading); // lateral unit (normal)
       for (const side of [1, -1]) {
         dummy.position.set(mx + nx * side * 0.75, my, mz + nz * side * 0.75);
         dummy.rotation.order = 'YXZ';
-        dummy.rotation.set(-Math.atan2(railYAt(b.x, b.z) - railYAt(a.x, a.z), len), heading, 0); // pitch on grades (L9)
+        dummy.rotation.set(-Math.atan2(railRunY[i + 1] - railRunY[i], len), heading, 0); // pitch on grades (L9)
         dummy.scale.set(1, 1, len);
         dummy.updateMatrix();
         rails.setMatrixAt(idx++, dummy.matrix);
       }
-      if (i % 5 === 0) summary.railSamples.push({ x: +mx.toFixed(1), z: +mz.toFixed(1), y: +my.toFixed(2) });
+      if (i % 25 === 0) summary.railSamples.push   // capped summary (C13)({ x: +mx.toFixed(1), z: +mz.toFixed(1), y: +my.toFixed(2) });
     }
     rails.count = idx;
     rails.instanceMatrix.needsUpdate = true;
@@ -258,7 +294,8 @@ export function buildTransport(scene, W, THREE) {
       for (let k = 0; k < 2; k++) {
         const t = k / 2, x = a.x + (b.x - a.x) * t, z = a.z + (b.z - a.z) * t;
         dummy.position.set(x, railY[i] * (1 - t) + railY[i + 1] * t + 0.06, z);
-        dummy.rotation.set(0, a.heading, 0);
+        dummy.rotation.order = 'YXZ';
+        dummy.rotation.set(-Math.atan2(railY[i + 1] - railY[i], Math.hypot(b.x - a.x, b.z - a.z) || 1), a.heading, 0);   // pitch on grades (C19)
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
         sleepers.setMatrixAt(si++, dummy.matrix);
@@ -320,18 +357,19 @@ export function buildTransport(scene, W, THREE) {
       for (let i = road.i0; i <= road.i1; i++) {
         const s = W.samples[i];
         const r = nearRail(s.p.x, s.p.z);
-        if (r.d < 3) hits.push({ idx: i, d: r.d });
+        if (r.d < 3) hits.push({ idx: i, d: r.d, railIdx: r.i });
       }
       const clusters = [];
       for (const h of hits) {
         const last = clusters[clusters.length - 1];
-        if (last && h.idx - last[last.length - 1].idx <= 25) last.push(h);
+        if (last && h.idx - last[last.length - 1].idx <= 25 && Math.abs(h.railIdx - last[last.length - 1].railIdx) <= 25) last.push(h);   // two crossings near each other stay separate (C24)
         else clusters.push([h]);
       }
       for (const cluster of clusters) {
         const best = cluster.reduce((a, b) => (a.d <= b.d ? a : b));
         const s = W.samples[best.idx];
-        const roadY = s.p.y, railY = W.terrainHeight(s.p.x, s.p.z);
+        const roadY = s.p.y;
+        const railProfileY = railY[best.railIdx];   // built profile, not terrain (C24)
       // deck: flat box over the rails at the road's height, aligned to the road
       const deckG = new THREE.Group();
       const deck = box(s.hw * 2 + 6, 0.18, 6, mat('deck', { color: 0xb8b0a0, roughness: 0.9 })); // wide across road, 6 m along it (M15)
@@ -343,13 +381,24 @@ export function buildTransport(scene, W, THREE) {
       const tx = Math.sin(s.heading), tz = Math.cos(s.heading);
       const nx = tz, nz = -tx;
       for (const dir of [1, -1]) {
-        const x = s.p.x + tx * dir * (s.hw + 5) + nx * (s.hw + 2.5);
-        const z = s.p.z + tz * dir * (s.hw + 5) + nz * (s.hw + 2.5);
+        let x = s.p.x + tx * dir * (s.hw + 5) + nx * (s.hw + 2.5);
+        let z = s.p.z + tz * dir * (s.hw + 5) + nz * (s.hw + 2.5);
+        // Nudge outward if another road part passes through the sign spot (C24).
+        for (let k = 0; k < 3; k++) {
+          const nn = W.nearestGlobal(x, z, 2);
+          if (nn.idx < 0 || nn.dist > W.samples[nn.idx].hw + 1) break;
+          x += nx * 3; z += nz * 3;
+        }
         g.add(H.makeCrossbuck(x, W.terrainHeight(x, z), z, s.heading + (dir > 0 ? Math.PI : 0)));
       }
       summary.crossings.push({
         road: road.id, name: road.name, x: +s.p.x.toFixed(1), z: +s.p.z.toFixed(1),
-        roadY: +roadY.toFixed(2), railY: +railY.toFixed(2), deckRailGap: +(roadY - railY).toFixed(2), signs: 2,
+        roadY: +roadY.toFixed(2), railProfileY: +railProfileY.toFixed(2),
+        deckTopMinusRailTop: +((roadY + 0.18) - (railProfileY + 0.225)).toFixed(2), signs: 2,
+        // Sunflower Lane crosses at the station centre, quarryroad at the yard
+        // centre: record that explicitly instead of hiding it (C24).
+        inFacility: Math.hypot(s.p.x - RAILWAY_STATION.x, s.p.z - RAILWAY_STATION.z) < 45 ? 'station'
+          : Math.hypot(s.p.x - FREIGHT_YARD.x, s.p.z - FREIGHT_YARD.z) < 60 ? 'freight yard' : null,
       });
       } // one crossing per cluster
     } // per road
@@ -358,22 +407,26 @@ export function buildTransport(scene, W, THREE) {
   // ---------------------------------------------------------- 2. railway station
   {
     const st = RAILWAY_STATION;
-    // track direction at the station: railway segment containing it
+    // The station sits exactly on a railway vertex. Align to the BISECTOR of
+    // the incoming/outgoing segments, not the incoming one alone, so the
+    // outgoing rail does not drift through the platform (C10).
     let segH = 1.446;
-    for (let j = 0; j < RAILWAY.points.length - 1; j++) {
-      const [ax, az] = RAILWAY.points[j], [bx, bz] = RAILWAY.points[j + 1];
-      const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz;
-      let t = ((st.x - ax) * dx + (st.z - az) * dz) / L2;
-      if (t >= -0.05 && t <= 1.05) { segH = Math.atan2(dx, dz); break; }
+    for (let j = 1; j < RAILWAY.points.length - 1; j++) {
+      if (Math.hypot(RAILWAY.points[j][0] - st.x, RAILWAY.points[j][1] - st.z) > 1) continue;
+      const [px, pz] = RAILWAY.points[j - 1], [cx2, cz2] = RAILWAY.points[j], [qx, qz] = RAILWAY.points[j + 1];
+      const u1 = [cx2 - px, cz2 - pz], u2 = [qx - cx2, qz - cz2];
+      const l1 = Math.hypot(...u1), l2 = Math.hypot(...u2);
+      segH = Math.atan2(u1[0] / l1 + u2[0] / l2, u1[1] / l1 + u2[1] / l2);
+      break;
     }
     const tx = Math.sin(segH), tz = Math.cos(segH), nx = tz, nz = -tx;
     const gy = W.terrainHeight(st.x, st.z);
     // platforms: long low boxes beside the rails, parallel to the track
     for (const side of [1, -1]) {
-      const plat = box(4, 1.1, 60, concrete);
+      const plat = box(4, 1.1, 44, concrete);   // 44 m: rail drift at the ends stays clear of the platform face (C10)
       place(plat, st.x + nx * side * 4.5, gy + 0.65, st.z + nz * side * 4.5, segH);
       g.add(plat);
-      const edge = box(0.3, 0.12, 60, mat('platformedge', { color: 0xf5d90a, roughness: 0.8 }));
+      const edge = box(0.3, 0.12, 44, mat('platformedge', { color: 0xf5d90a, roughness: 0.8 }));
       place(edge, st.x + nx * side * 2.6, gy + 1.24, st.z + nz * side * 2.6, segH);
       g.add(edge);
     }
@@ -405,34 +458,55 @@ export function buildTransport(scene, W, THREE) {
     roofB.position.y = 5.7; bldG.add(roofB);
     const door = box(0.2, 3.4, 3, mat('stationdoor', { color: 0x2b3a4a, roughness: 0.6 }));
     door.position.set(4.05, 1.7, 0); bldG.add(door); // +x local faces the track on either side
-    const sign = box(0.2, 1.6, 14, new THREE.MeshStandardMaterial({
-      map: H.textTexture('VELOCITY CENTRAL STATION', '#27435e', '#ffffff', 1024, 128, 'bold 56px Arial'), roughness: 0.6,
-    }));
+    const sign = H.signBoard(0.2, 1.6, 14,
+      H.textTexture('VELOCITY CENTRAL STATION', '#27435e', '#ffffff', 1024, 128, 'bold 56px Arial'), [0, 1]);   // textured +/-x faces only (C21)
     sign.position.set(4.15, 4.4, 0); bldG.add(sign);
     bldG.position.set(bx, by, bz);
     bldG.rotation.y = segH + (bldSide > 0 ? Math.PI : 0);
     g.add(bldG);
     g.add(H.makeSign('VELOCITY CENTRAL STATION', st.x + nx * bldSide * 12, gy, st.z + nz * bldSide * 12, segH, { w: 6, h: 1.2, bg: '#27435e', fg: '#ffffff' }));
-    summary.station = { x: st.x, z: st.z, trackHeading: +segH.toFixed(3), buildingX: +bx.toFixed(1), buildingZ: +bz.toFixed(1), buildingSide: bldSide > 0 ? 'north(+normal)' : 'south(-normal)', buildingOffsetM: bldOff, buildingRoadClearM: +bldClear.toFixed(1), platformLengthM: 60 };
+    summary.station = { x: st.x, z: st.z, trackHeading: +segH.toFixed(3), buildingX: +bx.toFixed(1), buildingZ: +bz.toFixed(1), buildingSide: bldSide > 0 ? 'north(+normal)' : 'south(-normal)', buildingOffsetM: bldOff, buildingRoadClearM: +bldClear.toFixed(1), platformLengthM: 44 };
   }
 
   // ---------------------------------------------------------- 3. freight yard
   {
     const yd = FREIGHT_YARD;
-    let segH = 1.292;
-    for (let j = 0; j < RAILWAY.points.length - 1; j++) {
-      const [ax, az] = RAILWAY.points[j], [bx, bz] = RAILWAY.points[j + 1];
-      const dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz;
-      let t = ((yd.x - ax) * dx + (yd.z - az) * dz) / L2;
-      if (t >= -0.05 && t <= 1.05) { segH = Math.atan2(dx, dz); break; }
-    }
-    const tx = Math.sin(segH), tz = Math.cos(segH), nx = tz, nz = -tx;
-    const at = (along, lat) => ({ x: yd.x + tx * along + nx * lat, z: yd.z + tz * along + nz * lat });
+    // The yard sits on a 37.7-degree railway vertex: a straight siding crosses
+    // the outgoing main line ~12 m out (C10). Sidings/cars/containers instead
+    // follow the BENT main line: `at(along, lat)` walks the railway polyline
+    // from the yard vertex by arc length and offsets laterally per segment.
+    let vIdx = 0, vBest = Infinity;
+    RAILWAY.points.forEach(([px, pz], j) => { const d = Math.hypot(px - yd.x, pz - yd.z); if (d < vBest) { vBest = d; vIdx = j; } });
+    const at = (along, lat) => {
+      let rem = Math.abs(along), j = vIdx;
+      const dir = along >= 0 ? 1 : -1;
+      while (true) {
+        const [ax, az] = RAILWAY.points[j];
+        const nb = RAILWAY.points[j + dir];
+        if (!nb) { // past the line end: continue on the end segment's heading
+          const other = RAILWAY.points[j - dir];
+          const dx = (ax - other[0]) * dir, dz = (az - other[1]) * dir, L = Math.hypot(dx, dz) || 1;
+          const ux = dx / L, uz = dz / L;   // forward direction of travel along the line
+          const fx = dir > 0 ? ux : -ux, fz = dir > 0 ? uz : -uz;
+          return { x: ax + ux * rem + fz * lat, z: az + uz * rem - fx * lat, heading: Math.atan2(fx, fz) };
+        }
+        const dx = nb[0] - ax, dz = nb[1] - az, L = Math.hypot(dx, dz);
+        if (rem <= L) {
+          // Forward line direction of this segment (lateral/heading never
+          // flip sign on the backward side of the vertex).
+          const fx = (dx / L) * dir, fz = (dz / L) * dir;
+          const bx = ax + (dx / L) * rem, bz = az + (dz / L) * rem;
+          return { x: bx + fz * lat, z: bz - fx * lat, heading: Math.atan2(fx, fz) };
+        }
+        rem -= L; j += dir;
+      }
+    };
+    const segH = at(1, 0).heading;
     // 2 sidings: short parallel rail spurs at +/-9 m lateral
     const sidingPts = (lat) => {
       const pts = [];
       for (let a = -75; a <= 75; a += 5) { const p = at(a, lat); pts.push({ x: p.x, z: p.z, y: W.terrainHeight(p.x, p.z) }); }
-      return pts;
+      return pts;   // bent with the main line (C10)
     };
     const addSiding = (lat) => {
       const pts = sidingPts(lat);
@@ -466,22 +540,29 @@ export function buildTransport(scene, W, THREE) {
       const near = W.nearestGlobal(x, z, 2);
       return near.idx >= 0 ? near.dist - W.samples[near.idx].hw : 999;
     };
-    const clearAlong = (along, lat) => {
+    const clearAlong = (along, lat, minAlong = -69) => {
+      // Shifts stay on the siding: cars are 12 m, siding ends at +/-75 (C23).
+      let best = null;
       for (const d of [0, 20, -20, 40, -40, 60, -60, 80, -80, 100, -100]) {
-        const p = at(along + d, lat);
-        if (roadClearAt(p.x, p.z) >= 10) return { along: along + d, clear: +roadClearAt(p.x, p.z).toFixed(1) };
+        const a2 = along + d;
+        if (a2 < Math.max(-69, minAlong) || a2 > 69) continue;
+        const p = at(a2, lat);
+        const clear = roadClearAt(p.x, p.z);
+        if (clear >= 10) return { along: a2, clear: +clear.toFixed(1) };
+        if (!best || clear > best.clear) best = { along: a2, clear: +clear.toFixed(1), foul: true };
       }
-      const p = at(along, lat);
-      return { along, clear: +roadClearAt(p.x, p.z).toFixed(1) };
+      if (best) console.warn(`[feat-transport] freight car at along ${best.along} lat ${lat} only ${best.clear} m clear of roads`);
+      return best || { along, clear: 0, foul: true };
     };
     // place cars: clear of roads, and >=15 m apart on the same siding (cars are 12 m long)
     const placed = carSpots.map(c => ({ ...c, ...clearAlong(c.along, c.lat) }));
     for (const lat of [9, -9]) {
       const same = placed.filter(p => p.lat === lat).sort((a, b) => a.along - b.along);
       for (let k = 1; k < same.length; k++) {
-        let guard = 0;
-        while (same[k].along - same[k - 1].along < 15 && guard++ < 3) {
-          const np = clearAlong(same[k].along + 20, lat);
+        if (same[k].along - same[k - 1].along < 15) {
+          // Force the separation: search only at/after prev+15 (the old loop
+          // could shift back onto the previous car).
+          const np = clearAlong(same[k - 1].along + 15, lat, same[k - 1].along + 15);
           same[k].along = np.along; same[k].clear = np.clear;
         }
       }
@@ -499,7 +580,9 @@ export function buildTransport(scene, W, THREE) {
       const under = box(2.6, 0.8, 11, mat('carunder', { color: 0x1c1c1c, roughness: 1 }));
       under.position.y = 0.5; car.add(under);
       car.position.set(p.x, y + 0.15, p.z);
-      car.rotation.y = segH;
+      car.rotation.order = 'YXZ';
+      const pA = at(c.along - 6, c.lat), pB = at(c.along + 6, c.lat);
+      car.rotation.set(-Math.atan2(W.terrainHeight(pB.x, pB.z) - W.terrainHeight(pA.x, pA.z), 12), p.heading, 0);   // pitch to siding grade (C23)
       g.add(car);
     });
     // container stacks beside siding A: one shared along-track shift for the
@@ -521,7 +604,10 @@ export function buildTransport(scene, W, THREE) {
       if (level === 0) contClear.push({ along: adj, roadClearM: +roadClearAt(p.x, p.z).toFixed(1) });
       const y = W.terrainHeight(p.x, p.z);
       const c = box(2.6, 2.6, 6, mat('cont' + i, { color: contCols[i % contCols.length], roughness: 0.8, metalness: 0.4 })); // length along track (M16)
-      place(c, p.x, y + 1.3 + level * 2.6, p.z, segH);
+      place(c, p.x, y + 1.3 + level * 2.6, p.z, p.heading);
+      c.rotation.order = 'YXZ';
+      const cA = at(adj - 3, lat), cB = at(adj + 3, lat);
+      c.rotation.x = -Math.atan2(W.terrainHeight(cB.x, cB.z) - W.terrainHeight(cA.x, cA.z), 6);   // pitch to grade (C23)
       g.add(c);
     });
     const signP = at(0, -16);
@@ -549,16 +635,15 @@ export function buildTransport(scene, W, THREE) {
     mouth.rotation.z = Math.PI / 2; mouth.rotation.y = Math.PI / 2;
     mouth.position.set(0, 0.4, -1.2); tg.add(mouth);
     const dark = box(5.6, 5.4, 0.3, new THREE.MeshStandardMaterial({ color: 0x050505, roughness: 1 }));
-    dark.position.set(0, 2.6, -3.2); tg.add(dark);
+    dark.position.set(0, 2.6, -0.7); tg.add(dark);   // at the mound front face (z -1), not inside it (C7)
     // old rusty rails leading in (local +z, toward the road)
     for (const side of [1, -1]) {
       const rail = box(0.14, 0.12, 14, rustSteel);
       rail.position.set(side * 0.75, 0.12, 7); tg.add(rail);
     }
     // fallen barrier across the mouth: striped box, tilted, one end on the ground
-    const barrier = box(6.5, 0.35, 0.25, new THREE.MeshStandardMaterial({
-      map: H.textTexture('KEEP OUT', '#c8102e', '#ffffff', 512, 64, 'bold 40px Arial'), roughness: 0.8,
-    }));
+    const barrier = H.signBoard(6.5, 0.35, 0.25,
+      H.textTexture('KEEP OUT', '#c8102e', '#ffffff', 512, 64, 'bold 40px Arial'), [4, 5]);
     barrier.position.set(0.6, 0.9, 1.2); barrier.rotation.z = 0.55; barrier.rotation.y = 0.15; tg.add(barrier);
     g.add(tg);
     g.add(H.makeSign('DANGER - KEEP OUT', x + Math.sin(faceHeading) * 8, W.terrainHeight(x + Math.sin(faceHeading) * 8, z + Math.cos(faceHeading) * 8), z + Math.cos(faceHeading) * 8, faceHeading + Math.PI, { w: 4.4, h: 1.3, bg: '#c8102e', fg: '#ffffff' }));
@@ -585,8 +670,14 @@ export function buildTransport(scene, W, THREE) {
     trunk.position.set(x, y + 1.6, z); g.add(trunk);
     const crown = new THREE.Mesh(new THREE.ConeGeometry(2.2, 4.5, 8), mat('tree', { color: 0x2e6b34, roughness: 1 }));
     crown.position.set(x, y + 4.6, z); g.add(crown);
-    g.add(H.makeSign('ROUNDABOUT', x + 12, y, z + 12, Math.PI / 4, { w: 3.6, h: 1.0, bg: '#27435e', fg: '#ffffff' }));
-    summary.roundabouts.push({ label, x, z, y: +y.toFixed(2), discR: 15, islandR: 5 });
+    // Sign on a diagonal that clears every road edge, else no sign (C14).
+    let signAt = null;
+    for (const [ox, oz] of [[12, 12], [-12, 12], [12, -12], [-12, -12], [17, 17], [-17, -17]]) {
+      const nn = W.nearestGlobal(x + ox, z + oz, 2);
+      if (nn.idx < 0 || nn.dist > W.samples[nn.idx].hw + 3) { signAt = [x + ox, z + oz]; break; }
+    }
+    if (signAt) g.add(H.makeSign('ROUNDABOUT', signAt[0], y, signAt[1], Math.PI / 4, { w: 3.6, h: 1.0, bg: '#27435e', fg: '#ffffff' }));
+    summary.roundabouts.push({ label, x, z, y: +y.toFixed(2), discR: 15, islandR: 5, signAt });
   };
   buildRoundabout(-904, 1785, 'Velocity Highway x Millbrook Lane');
   buildRoundabout(1525, 760, 'City Bypass x Sunflower Lane');
@@ -604,9 +695,7 @@ export function buildTransport(scene, W, THREE) {
       const post = box(0.5, 6.8, 0.5, mat('gantrypost', { color: 0x8a8f99, metalness: 0.5, roughness: 0.4 }));
       post.position.set(side * 16, 3.4, 0); tg.add(post);
     }
-    const beam = box(33, 1.5, 0.8, new THREE.MeshStandardMaterial({
-      map: H.textTexture('TOLL', '#1d3f7a', '#ffffff', 1024, 128, 'bold 72px Arial'), roughness: 0.6,
-    }));
+    const beam = H.signBoard(33, 1.5, 0.8, H.textTexture('TOLL', '#1d3f7a', '#ffffff', 1024, 128, 'bold 72px Arial'), [4, 5]);
     beam.position.set(0, 6.2, 0); tg.add(beam);
     // booths on the shoulders at +/-14.5 m from the centreline (half-width 12 m):
     // clear of the asphalt edge, never on the driving line
@@ -618,9 +707,7 @@ export function buildTransport(scene, W, THREE) {
       roofB.position.y = 3.1; booth.add(roofB);
       const win = box(2.0, 1.0, 0.1, mat('boothwin', { color: 0x2b3a4a, metalness: 0.4, roughness: 0.3 }));
       win.position.set(0, 1.9, 2.28); booth.add(win);
-      const bsign = box(2.4, 0.8, 0.1, new THREE.MeshStandardMaterial({
-        map: H.textTexture('TOLL', '#1d3f7a', '#ffffff', 512, 160, 'bold 72px Arial'), roughness: 0.6,
-      }));
+      const bsign = H.signBoard(2.4, 0.8, 0.1, H.textTexture('TOLL', '#1d3f7a', '#ffffff', 512, 160, 'bold 72px Arial'));
       bsign.position.set(0, 2.7, 2.28); booth.add(bsign);
       booth.position.set(side * 14.5, 0, 0);
       tg.add(booth);
@@ -642,34 +729,83 @@ export function buildTransport(scene, W, THREE) {
 
   // ---------------------------------------------------------- 8. cable car
   {
-    const base = { x: 600, z: -2000 }, summit = { x: 950, z: -2500 };
+    // Base at (600,-2000); summit endpoint offset 16 m laterally from the
+    // summit helipad centre (950,-2500) so gondolas no longer dock over the
+    // parked heli, and the summit hut sits beside the endpoint, not 49 m
+    // away (C3). Endpoints are terrain+4.8 so the cabin bottom (endpoint
+    // -3.8) docks ~1 m over the ground beside the hut (C19).
+    const base = { x: 600, z: -2000 };
+    const summitCentre = { x: 950, z: -2500 };
+    const dx0 = summitCentre.x - base.x, dz0 = summitCentre.z - base.z;
+    const len0 = Math.hypot(dx0, dz0), ux0 = dx0 / len0, uz0 = dz0 / len0;
+    const nx = -uz0, nz = ux0;   // lateral unit (toward +x/+z side)
+    const summit = { x: summitCentre.x + nx * 16, z: summitCentre.z + nz * 16 };
     const by = W.terrainHeight(base.x, base.z), sy = W.terrainHeight(summit.x, summit.z);
     const dx = summit.x - base.x, dz = summit.z - base.z;
     const len = Math.hypot(dx, dz), ux = dx / len, uz = dz / len;
-    const nx = uz, nz = -ux;
-    // towers at t = 0.2..0.8; tops at terrain + 16 m
-    const tops = [{ x: base.x, z: base.z, y: by + 8 }];
-    const towerTops = [];
-    for (const t of [0.2, 0.4, 0.6, 0.8]) {
+    // Tower tops start at terrain+16, then are RAISED until every span clears
+    // sampled terrain by >= 7 m (cabin bottom >= 3.2 m). The old straight
+    // spans clipped 14 m into the peak on the last span (C3).
+    const tops = [{ x: base.x, z: base.z, y: by + 4.8, fixed: true }];
+    for (const t of [0.2, 0.4, 0.6, 0.8, 0.9]) {
       const x = base.x + dx * t, z = base.z + dz * t;
-      const ty = W.terrainHeight(x, z);
-      const topY = ty + 16;
-      towerTops.push({ x, z, topY, groundY: ty });
+      tops.push({ x, z, y: W.terrainHeight(x, z) + 16, groundY: W.terrainHeight(x, z) });
+    }
+    tops.push({ x: summit.x, z: summit.z, y: sy + 4.8, fixed: true });
+    const spanClearance = () => {
+      // Required clearance is 7 m mid-span, tapering to the 4.8 m docking
+      // height within 40 m of a fixed endpoint.
+      let mn = Infinity, mnMid = Infinity, margin = Infinity, at = null;
+      for (let i = 0; i < tops.length - 1; i++) {
+        const spanLen = Math.hypot(tops[i + 1].x - tops[i].x, tops[i + 1].z - tops[i].z);
+        for (let k = 0; k <= 100; k++) {
+          const u = k / 100;
+          const x = tops[i].x + (tops[i + 1].x - tops[i].x) * u;
+          const z = tops[i].z + (tops[i + 1].z - tops[i].z) * u;
+          const y = tops[i].y + (tops[i + 1].y - tops[i].y) * u;
+          const c = y - W.terrainHeight(x, z);
+          let req = 7;
+          if (tops[i].fixed) req = Math.min(req, 4.8 + 2.2 * Math.min(1, (u * spanLen) / 40));
+          if (tops[i + 1].fixed) req = Math.min(req, 4.8 + 2.2 * Math.min(1, ((1 - u) * spanLen) / 40));
+          if (c < mn) mn = c;
+          if (req >= 7 && c < mnMid) mnMid = c;
+          if (c - req < margin) { margin = c - req; at = { x, z, span: i, u }; }
+        }
+      }
+      return { mn, mnMid, margin, at };
+    };
+    for (let iter = 0; iter < 80; iter++) {
+      const { margin, at } = spanClearance();
+      if (margin >= 0) break;
+      const deficit = -margin + 0.5;
+      const a = tops[at.span], b = tops[at.span + 1];
+      // Raise the tower end(s) of the offending span, weighted toward the
+      // end nearest the low point; endpoints stay at docking height.
+      if (!a.fixed && !b.fixed) { a.y += deficit * (1 - at.u) * 1.6; b.y += deficit * at.u * 1.6; }
+      else if (!a.fixed) a.y += deficit / Math.max(0.15, 1 - at.u);
+      else if (!b.fixed) b.y += deficit / Math.max(0.15, at.u);
+      else break;
+    }
+    const clearance = spanClearance();
+    if (clearance.margin < 0) console.warn(`[feat-transport] cable car clearance only ${clearance.mn.toFixed(1)} m at (${clearance.at.x.toFixed(0)},${clearance.at.z.toFixed(0)})`);
+    const towerTops = [];
+    for (let i = 1; i < tops.length - 1; i++) {
+      const tp = tops[i];
+      const height = tp.y - tp.groundY;
+      towerTops.push({ x: tp.x, z: tp.z, topY: tp.y, groundY: tp.groundY, height });
       const tower = new THREE.Group();
       for (const side of [1, -1]) {
-        const leg = box(0.5, 16, 0.5, mat('tower', { color: 0x6b6f76, metalness: 0.6, roughness: 0.4 }));
-        leg.position.set(side * 1.4, 8, 0); tower.add(leg);
+        const leg = box(0.5, height, 0.5, mat('tower', { color: 0x6b6f76, metalness: 0.6, roughness: 0.4 }));
+        leg.position.set(side * 1.4, height / 2, 0); tower.add(leg);
       }
       const arm = box(4.5, 0.5, 0.5, mat('tower', { color: 0x6b6f76, metalness: 0.6, roughness: 0.4 }));
-      arm.position.y = 16; tower.add(arm);
+      arm.position.y = height; tower.add(arm);
       const cross = box(0.4, 3, 0.4, mat('tower', { color: 0x6b6f76, metalness: 0.6, roughness: 0.4 }));
-      cross.position.y = 14; cross.rotation.z = 0.5; tower.add(cross);
-      tower.position.set(x, ty, z);
+      cross.position.y = Math.max(2, height - 2); cross.rotation.z = 0.5; tower.add(cross);
+      tower.position.set(tp.x, tp.groundY, tp.z);
       tower.rotation.y = Math.atan2(ux, uz);
       g.add(tower);
-      tops.push({ x, z, y: topY });
     }
-    tops.push({ x: summit.x, z: summit.z, y: sy + 8 });
     // cable: thin cylinders between consecutive tops
     const cableMat = mat('cable', { color: 0x222226, metalness: 0.7, roughness: 0.4 });
     const cablePts = tops.map(p => ({ x: p.x, y: p.y, z: p.z }));
@@ -682,8 +818,9 @@ export function buildTransport(scene, W, THREE) {
       cable.rotateX(Math.PI / 2);
       g.add(cable);
     }
-    // stations
-    const stationHut = (x, z, label) => {
+    // stations: hut beside the endpoint (8 m lateral), sign beside the hut
+    const stationHut = (ex, ez, label) => {
+      const x = ex + nx * 8, z = ez + nz * 8;
       const y = W.terrainHeight(x, z);
       const hut = new THREE.Group();
       const walls = box(6, 3.6, 4.5, mat('cablehut', { color: 0x8a5a2e, roughness: 0.85 }));
@@ -694,10 +831,10 @@ export function buildTransport(scene, W, THREE) {
       hut.rotation.y = Math.atan2(ux, uz);
       g.add(hut);
       g.add(H.makeSign(label, x + nx * 6, y, z + nz * 6, Math.atan2(ux, uz), { w: 4.4, h: 1.1, bg: '#8a5a2e', fg: '#ffffff' }));
-      return y;
+      return { x: +x.toFixed(1), z: +z.toFixed(1), y: +y.toFixed(1) };
     };
-    stationHut(base.x, base.z, 'CABLE CAR BASE');
-    stationHut(985, -2455, 'SUMMIT STATION');
+    const baseHut = stationHut(base.x, base.z, 'CABLE CAR BASE');
+    const summitHut = stationHut(summit.x, summit.z, 'SUMMIT STATION');
     // gondolas: 2 cabins sliding along the cable path (animated in updateTransport)
     const path = makePath(cablePts);
     const gondolaMat = mat('gondola', { color: 0xd23f2e, metalness: 0.3, roughness: 0.5 });
@@ -714,11 +851,16 @@ export function buildTransport(scene, W, THREE) {
       roofG.position.y = -1.55; cab.add(roofG);
       cab.userData.transportAnim = 'gondola';
       g.add(cab);
-      anim.gondolas.push({ obj: cab, path, s: phase * path.total, dir: 1, speed: 2.5 });
+      anim.gondolas.push({ obj: cab, path, s: phase * path.total, dir: 1, speed: 2.5, _p: {} });
     });
     summary.cableCar = {
-      base: { x: base.x, z: base.z, y: +by.toFixed(1) }, summit: { x: summit.x, z: summit.z, y: +sy.toFixed(1) },
-      towers: towerTops.map(t => ({ x: +t.x.toFixed(1), z: +t.z.toFixed(1), topY: +t.topY.toFixed(1) })),
+      base: { x: base.x, z: base.z, y: +by.toFixed(1) },
+      summit: { x: +summit.x.toFixed(1), z: +summit.z.toFixed(1), y: +sy.toFixed(1) },
+      summitHelipadCentre: summitCentre,
+      baseHut, summitHut,
+      towers: towerTops.map(t => ({ x: +t.x.toFixed(1), z: +t.z.toFixed(1), topY: +t.topY.toFixed(1), heightM: +t.height.toFixed(1) })),
+      minClearanceM: +clearance.mn.toFixed(2), minMidSpanClearanceM: +clearance.mnMid.toFixed(2), clearanceMarginM: +clearance.margin.toFixed(2),
+      clearanceAt: { x: +clearance.at.x.toFixed(0), z: +clearance.at.z.toFixed(0) },
       gondolas: 2, moving: true, pathLengthM: +path.total.toFixed(1),
     };
   }
@@ -764,7 +906,7 @@ export function buildTransport(scene, W, THREE) {
     hutAt(p1, 'WEST PEAK');
     // car: cabin on the rails, slides along the profile (animated).
     // Long axis along local Z so lookAt() aims it along the track with the grade.
-    const path = makePath(prof.map(p => ({ x: p.x, y: p.y + 0.9, z: p.z })));
+    const path = makePath(prof.map(p => ({ x: p.x, y: p.y + 0.33, z: p.z })));   // chassis bottom (local +0.05) meets rail top (profile+0.375) (C19)
     const car = new THREE.Group();
     const body = box(2.4, 2.4, 4.2, mat('funicar', { color: 0x2e6bc8, metalness: 0.3, roughness: 0.5 }));
     body.position.y = 1.5; car.add(body);
@@ -774,7 +916,7 @@ export function buildTransport(scene, W, THREE) {
     chassis.position.y = 0.3; car.add(chassis);
     car.userData.transportAnim = 'funicular';
     g.add(car);
-    anim.funicular = { obj: car, path, s: 0, dir: 1, speed: 3 };
+    anim.funicular = { obj: car, path, s: 0, dir: 1, speed: 3, _p: {} };
     summary.funicular = {
       base: { x: p0.x, z: p0.z, y: +prof[0].y.toFixed(1) },
       top: { x: p1.x, z: p1.z, y: +prof[prof.length - 1].y.toFixed(1) },
@@ -800,23 +942,59 @@ export function buildTransport(scene, W, THREE) {
     }
     for (const sgm of segs) {
       const len = Math.hypot(sgm.bx - sgm.ax, sgm.by - sgm.ay);
-      const strip = box(len + 0.3, 0.14, 12, asphalt);
-      strip.position.set((sgm.ax + sgm.bx) / 2, (sgm.ay + sgm.by) / 2 + 0.07, z);
+      // Sample the strip EDGES too (C14): the skirt reaches below the lowest
+      // edge terrain so the slab never floats/buries across its 12 m width.
+      let mn = Infinity, mx = -Infinity;
+      for (const ex of [sgm.ax, sgm.bx]) for (const ez of [z - 6, z, z + 6]) {
+        const h = W.terrainHeight(ex, ez);
+        mn = Math.min(mn, h); mx = Math.max(mx, h);
+      }
+      const top = Math.max(sgm.ay, sgm.by) + 0.14, bottom = mn - 0.1;
+      const strip = box(len + 0.3, top - bottom, 12, asphalt);
+      strip.position.set((sgm.ax + sgm.bx) / 2, (top + bottom) / 2, z);
       strip.rotation.z = Math.atan2(sgm.by - sgm.ay, sgm.bx - sgm.ax);
       g.add(strip);
+    }
+    // A live road crosses the strip (C14): detect it, paint a marked crossing
+    // over the strip at the road's heading, sign both approaches, record it.
+    const dragCrossings = [];
+    {
+      const byRoad = new Map();
+      for (const smp of W.samples) {
+        if (smp.p.x < x0 || smp.p.x > x1 || Math.abs(smp.p.z - z) > 6) continue;
+        const id = W.roads[smp.road].id;
+        if (!byRoad.has(id) || Math.abs(smp.p.z - z) < Math.abs(byRoad.get(id).p.z - z)) byRoad.set(id, smp);
+      }
+      for (const [id, smp] of byRoad) {
+        const paint = box(smp.hw * 2 + 4, 0.08, 14, mat('dragcross', { color: 0xf2f2f2, roughness: 0.8 }));
+        paint.position.set(smp.p.x, Math.max(smp.p.y, W.terrainHeight(smp.p.x, z)) + 0.22, z);
+        paint.rotation.y = smp.heading;
+        g.add(paint);
+        const tx2 = Math.sin(smp.heading), tz2 = Math.cos(smp.heading);
+        for (const dir of [1, -1]) {
+          const sx2 = smp.p.x + tx2 * dir * (smp.hw + 14), sz2 = z + tz2 * dir * (smp.hw + 14);
+          g.add(H.makeSign('DRAG STRIP XING', sx2, W.terrainHeight(sx2, sz2), sz2, smp.heading + (dir > 0 ? Math.PI : 0), { w: 4.4, h: 1.1, bg: '#111111', fg: '#ffd23f' }));
+        }
+        dragCrossings.push({ road: id, x: +smp.p.x.toFixed(1), z, hw: smp.hw, marked: true });
+        console.warn(`[feat-transport] drag strip crosses road ${id} at x ${smp.p.x.toFixed(0)}; marked crossing built`);
+      }
     }
     // start line + start gantry with 3 lights at the west end; finish line east
     const startY = W.terrainHeight(x0 + 5, z), finY = W.terrainHeight(x1 - 5, z);
     const startLine = box(0.9, 0.06, 12, mat('startline', { color: 0xffffff, roughness: 0.7 }));
-    startLine.position.set(x0 + 5, startY + 0.16, z); g.add(startLine);
+    startLine.position.set(x0 + 5, startY + 0.16, z);
+    startLine.rotation.z = Math.atan2(heights[1] - heights[0], 10);   // pitched to its segment (C14)
+    g.add(startLine);
     const finTex = (() => {
       const c = document.createElement('canvas'); c.width = 256; c.height = 64;
       const ctx = c.getContext('2d');
       for (let i = 0; i < 8; i++) for (let j = 0; j < 2; j++) { ctx.fillStyle = (i + j) % 2 ? '#111' : '#fff'; ctx.fillRect(i * 32, j * 32, 32, 32); }
       const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
     })();
-    const finLine = box(0.9, 0.06, 12, new THREE.MeshStandardMaterial({ map: finTex, roughness: 0.7 }));
-    finLine.position.set(x1 - 5, finY + 0.16, z); g.add(finLine);
+    const finLine = H.signBoard(0.9, 0.06, 12, finTex, [2]);   // checker on the top face only (C21)
+    finLine.position.set(x1 - 5, finY + 0.16, z);
+    finLine.rotation.z = Math.atan2(heights[heights.length - 1] - heights[heights.length - 2], 10);
+    g.add(finLine);
     const sg = H.makeGantry(12 + 6, 'DRAG STRIP', '#111111', '#ffd23f', 6.4);
     sg.position.set(x0 + 2, startY, z); sg.rotation.y = Math.PI / 2; g.add(sg);
     const lightCols = [0xff2a1a, 0xffb020, 0x2aff5a];
@@ -840,7 +1018,7 @@ export function buildTransport(scene, W, THREE) {
     summary.dragStrip = {
       from: { x: x0, z }, to: { x: x1, z }, lengthM: 800, widthM: 12,
       maxStepPer10m: +maxStep.toFixed(2), terrainRangeM: +(maxY - minY).toFixed(1),
-      startLine: { x: x0 + 5, z }, finishLine: { x: x1 - 5, z },
+      startLine: { x: x0 + 5, z }, finishLine: { x: x1 - 5, z }, crossings: dragCrossings,
     };
   }
 
@@ -860,30 +1038,35 @@ export function buildTransport(scene, W, THREE) {
       const cz = s.p.z + tz * along + nz * pitSide * (s.hw + 10);
       const cy = W.terrainHeight(cx, cz);
       const pit = new THREE.Group();
+      // Local +x faces the road on either pit side (see rotation below), so
+      // the 9 m width runs ALONG the road (local z) and the 6 m depth across
+      // it, opening toward the track (C9; was axis-swapped).
       const wallMat = mat('pitwall', { color: 0x8a8f99, roughness: 0.85 });
-      const back = box(9, 4.5, 0.3, wallMat); back.position.set(0, 2.25, -3); pit.add(back);
+      const back = box(0.3, 4.5, 9, wallMat); back.position.set(-3, 2.25, 0); pit.add(back);
       for (const sd of [1, -1]) {
-        const sideW = box(0.3, 4.5, 6, wallMat);
-        sideW.position.set(sd * 4.5, 2.25, 0); pit.add(sideW);
+        const sideW = box(6, 4.5, 0.3, wallMat);
+        sideW.position.set(0, 2.25, sd * 4.5); pit.add(sideW);
       }
-      const roofP = box(9.4, 0.3, 6.4, mat('pitroof', { color: 0xff6b1a, roughness: 0.7 }));
+      const roofP = box(6.4, 0.3, 9.4, mat('pitroof', { color: 0xff6b1a, roughness: 0.7 }));
       roofP.position.y = 4.6; pit.add(roofP);
-      const num = box(2, 1, 0.15, new THREE.MeshStandardMaterial({
-        map: H.textTexture('PIT ' + (i + 1), '#15171d', '#ffd23f', 512, 256, 'bold 100px Arial'), roughness: 0.6,
-      }));
-      num.position.set(0, 3.4, -2.8); pit.add(num);
+      const num = H.signBoard(0.15, 1, 2,
+        H.textTexture('PIT ' + (i + 1), '#15171d', '#ffd23f', 512, 256, 'bold 100px Arial'), [0]);
+      num.position.set(-2.8, 3.4, 0); pit.add(num);
       pit.position.set(cx, cy, cz);
       pit.rotation.y = s.heading + (pitSide > 0 ? Math.PI : 0);
       g.add(pit);
     }
     // stands: 3 stepped rows on the opposite side
     const stands = new THREE.Group();
+    // Length along the road (local z), rows stepping away from it (local -x
+    // on either side). Was axis-swapped: inner edge reached hw-2, inside the
+    // carriageway (C9). Now inner edge is hw+14.8.
     for (let r = 0; r < 3; r++) {
-      const step = box(36, 1.1, 2.4, concrete);
-      step.position.set(0, 0.55 + r * 1.1, -r * 2.4);
+      const step = box(2.4, 1.1, 36, concrete);
+      step.position.set(-r * 2.4, 0.55 + r * 1.1, 0);
       stands.add(step);
-      const seats = box(36, 0.5, 2.0, mat('standseat' + r, { color: [0x2e6bc8, 0xff6b1a, 0x3f8a4d][r], roughness: 0.8 }));
-      seats.position.set(0, 1.35 + r * 1.1, -r * 2.4);
+      const seats = box(2.0, 0.5, 36, mat('standseat' + r, { color: [0x2e6bc8, 0xff6b1a, 0x3f8a4d][r], roughness: 0.8 }));
+      seats.position.set(-r * 2.4, 1.35 + r * 1.1, 0);
       stands.add(seats);
     }
     const sx = s.p.x + nx * -pitSide * (s.hw + 16), sz = s.p.z + nz * -pitSide * (s.hw + 16);
@@ -898,7 +1081,7 @@ export function buildTransport(scene, W, THREE) {
     g.add(H.makeSign('SUNRISE CIRCUIT', s.p.x + nx * pitSide * (s.hw + 4), s.p.y, s.p.z + nz * pitSide * (s.hw + 4), s.heading, { w: 5, h: 1.2, bg: '#ff6b1a', fg: '#ffffff' }));
     summary.venue = {
       event: 'sunrise', x: +s.p.x.toFixed(1), z: +s.p.z.toFixed(1), y: +s.p.y.toFixed(2),
-      road: W.roads[s.road].id, hw: s.hw, pits: 4, standsRows: 3, gantrySpan: s.hw * 2 + 8,
+      road: W.roads[s.road].id, hw: s.hw, pits: 4, standsRows: 3, gantrySpan: s.hw * 2 + 8, pitInnerEdgeFromCentreline: s.hw + 7, standInnerEdgeFromCentreline: s.hw + 14.8,
     };
   }
 
@@ -909,7 +1092,7 @@ export function buildTransport(scene, W, THREE) {
     const gt = H.makeGantry(s.hw * 2 + 6, gantryText, '#111111', '#ffd23f', 6.0);
     gt.position.set(s.p.x, s.p.y, s.p.z); gt.rotation.y = s.heading; g.add(gt);
     g.add(H.makeSign(signText, s.p.x + s.n.x * (s.hw + 4), s.p.y, s.p.z + s.n.z * (s.hw + 4), s.heading, { w: 5, h: 1.2, bg: '#111111', fg: '#ffd23f' }));
-    let tyreCount = 0;
+    let tyreCount = 0, tyreSkipped = 0;
     if (tyres) {
       // tyre stacks around the loop's outside, every ~12 m
       let cx = 0, cz = 0;
@@ -920,7 +1103,11 @@ export function buildTransport(scene, W, THREE) {
         const sp = W.samples[i];
         let ox = sp.p.x - cx, oz = sp.p.z - cz;
         const l = Math.hypot(ox, oz) || 1; ox /= l; oz /= l;
-        spots.push({ x: sp.p.x + ox * (sp.hw + 3), z: sp.p.z + oz * (sp.hw + 3) });
+        const sx3 = sp.p.x + ox * (sp.hw + 3), sz3 = sp.p.z + oz * (sp.hw + 3);
+        // Reject stacks that land on another leg of the loop (C30).
+        const nn = W.nearestGlobal(sx3, sz3, 2);
+        if (nn.idx >= 0 && nn.dist < W.samples[nn.idx].hw + 2) { tyreSkipped++; continue; }
+        spots.push({ x: sx3, z: sz3 });
       }
       const tyreGeo = new THREE.CylinderGeometry(0.36, 0.36, 0.26, 10);
       const tyreMat = mat('tyre', { color: 0x181818, roughness: 1 });
@@ -939,7 +1126,7 @@ export function buildTransport(scene, W, THREE) {
       g.add(inst);
       tyreCount = spots.length;
     }
-    return { road: roadId, x: +s.p.x.toFixed(1), z: +s.p.z.toFixed(1), y: +s.p.y.toFixed(2), tyreStacks: tyreCount };
+    return { road: roadId, x: +s.p.x.toFixed(1), z: +s.p.z.toFixed(1), y: +s.p.y.toFixed(2), tyreStacks: tyreCount, tyreSkipped: tyres ? tyreSkipped : 0 };
   };
   summary.karting = buildLoopVenue('karting', 'ISLE KARTING', 'ISLE KARTING', true);
   summary.dirtbike = buildLoopVenue('dirtbike', 'DIRT BIKE LOOP', 'DIRT BIKE LOOP', false);
@@ -995,15 +1182,27 @@ export function buildTransport(scene, W, THREE) {
   // parked helicopters already sit, instead of a second diverging coord set
   const heliReq = [['Hospital', SYSTEMS_FOOTPRINTS.helipads[0]], ['City', SYSTEMS_FOOTPRINTS.helipads[1]], ['Summit', SYSTEMS_FOOTPRINTS.helipads[2]]];
   for (const [label, pad] of heliReq) {
-    const rx = pad.x, rz = pad.z;
+    // Remember the original request across rebuilds, then write the actual
+    // built spot back into the shared footprint: feat-systems builds its
+    // parked helicopters after transport, so the heli follows a moved pad
+    // instead of staying at the requested coords (C18).
+    if (pad.reqX === undefined) { pad.reqX = pad.x; pad.reqZ = pad.z; }
+    const rx = pad.reqX, rz = pad.reqZ;
     const spot = findClearSpot(rx, rz);
+    pad.x = spot.x; pad.z = spot.z;
     const y = W.terrainHeight(spot.x, spot.z);
     const disc = new THREE.Mesh(new THREE.CylinderGeometry(9, 9, 0.15, 32), asphalt);
     disc.position.set(spot.x, y + 0.05, spot.z); g.add(disc);
     const hPlane = new THREE.Mesh(new THREE.PlaneGeometry(18, 18),
       new THREE.MeshBasicMaterial({ map: helipadTexture, transparent: true, depthWrite: false }));
     hPlane.rotation.x = -Math.PI / 2; hPlane.position.set(spot.x, y + 0.16, spot.z); g.add(hPlane);
-    g.add(H.makeSign('HELIPAD', spot.x + 11, y, spot.z + 11, 0.8, { w: 3.2, h: 1.0, bg: '#1d3f7a', fg: '#ffffff' }));
+    if (spot.moved !== 0) console.warn(`[feat-transport] ${label} helipad moved ${spot.moved} m from the parked heli at (${rx},${rz}) tier ${spot.tier} (C18)`);
+    let heliSignAt = null;
+    for (const [ox, oz] of [[11, 11], [-11, 11], [11, -11], [-11, -11]]) {
+      const c = spotClearances(spot.x + ox, spot.z + oz);
+      if (c.road >= 4 && c.bldg >= 4) { heliSignAt = [spot.x + ox, spot.z + oz]; break; }
+    }
+    if (heliSignAt) g.add(H.makeSign('HELIPAD', heliSignAt[0], y, heliSignAt[1], 0.8, { w: 3.2, h: 1.0, bg: '#1d3f7a', fg: '#ffffff' }));
     summary.helipads.push({ label, requestedX: rx, requestedZ: rz, x: spot.x, z: spot.z, y: +y.toFixed(2), movedM: spot.moved, tier: spot.tier, clearances: spotClearances(spot.x, spot.z) });
   }
 
@@ -1014,7 +1213,7 @@ export function buildTransport(scene, W, THREE) {
     let spot = { x: 1500, z: 2200, moved: 0 };
     const okPad = (xx, zz) => {
       const c = spotClearances(xx, zz);
-      return c.bldg >= 26 && c.road >= 24;
+      return c.bldg >= 26 && c.road >= 26;   // pad half-diagonal is 25 (C18)
     };
     if (!okPad(spot.x, spot.z)) {
       outer: for (let r = 5; r <= 150; r += 5) for (let a = 0; a < 24; a++) {
@@ -1037,6 +1236,7 @@ export function buildTransport(scene, W, THREE) {
     for (const [dx, dz, rotY] of [[10, -8, 0], [12, 6, Math.PI / 2], [-2, 10, Math.PI], [14, 0, -Math.PI / 2]]) {
       const ramp = box(6, 0.3, 3, mat('ramp', { color: 0x7a7a80, roughness: 0.9 }));
       ramp.position.set(spot.x + dx, y + 0.45, spot.z + dz);
+      ramp.rotation.order = 'YXZ';   // yaw first, then tilt about the ramp's own axis (C30)
       ramp.rotation.y = rotY; ramp.rotation.z = 0.11; // ~6 deg tilt, high edge ~0.65 m
       g.add(ramp);
     }
@@ -1056,7 +1256,30 @@ export function buildTransport(scene, W, THREE) {
     };
   }
 
+  // TRANSPORT_FOOTPRINTS regenerated from ACTUAL built positions (C13): the
+  // hard-coded requested coords diverged (skate park, helipads, tolls...).
+  const setFP = (label, x, z, r) => {
+    const e = TRANSPORT_FOOTPRINTS.find(f => f.label === label);
+    if (e) { e.x = +x.toFixed(1); e.z = +z.toFixed(1); if (r) e.r = r; }
+    else TRANSPORT_FOOTPRINTS.push({ x: +x.toFixed(1), z: +z.toFixed(1), r: r || 25, label });
+  };
+  setFP('Velocity Central Station', summary.station.x, summary.station.z, 45);
+  setFP('Isle Freight Yard', summary.yard.x, summary.yard.z, 60);
+  for (const rb of summary.roundabouts) setFP(`Roundabout: ${rb.label}`, rb.x, rb.z, 22);
+  if (summary.tolls[0]) setFP('Toll plaza (highway x spine)', summary.tolls[0].x, summary.tolls[0].z, 30);
+  if (summary.tolls[1]) setFP('Toll plaza (north of city)', summary.tolls[1].x, summary.tolls[1].z, 30);
+  setFP('Drag strip', (summary.dragStrip.from.x + summary.dragStrip.to.x) / 2, summary.dragStrip.from.z, 420);
+  setFP('Sunrise Circuit venue', summary.venue.x, summary.venue.z, 45);
+  setFP('Isle Karting Circuit', summary.karting.x, summary.karting.z, 170);
+  setFP('Dirt Bike Loop', summary.dirtbike.x, summary.dirtbike.z, 170);
+  setFP('Cable car base station', summary.cableCar.baseHut.x, summary.cableCar.baseHut.z, 25);
+  setFP('Cable car summit / summit helipad', summary.cableCar.summit.x, summary.cableCar.summit.z, 40);
+  setFP('Funicular base', summary.funicular.base.x, summary.funicular.base.z, 25);
+  setFP('Funicular top (West Peak)', summary.funicular.top.x, summary.funicular.top.z, 25);
+  for (const hp of summary.helipads) setFP(`${hp.label} helipad`, hp.x, hp.z, 18);
+  setFP('Skate park', summary.skatePark.x, summary.skatePark.z, 35);
   scene.add(g);
+  _prevTransportGroup = g;
   g.userData.transport = summary;
   return g;
 }
@@ -1070,7 +1293,7 @@ export function updateTransport(dt, t) {
     gd.s += gd.dir * gd.speed * dt;
     if (gd.s >= gd.path.total) { gd.s = gd.path.total; gd.dir = -1; }
     if (gd.s <= 0) { gd.s = 0; gd.dir = 1; }
-    const p = gd.path.pointAt(gd.s);
+    const p = gd.path.pointAt(gd.s, gd._p);
     gd.obj.position.set(p.x, p.y, p.z);
   }
   // funicular car: slide up/down the incline, ping-pong; pitch to the grade
@@ -1079,7 +1302,7 @@ export function updateTransport(dt, t) {
     f.s += f.dir * f.speed * dt;
     if (f.s >= f.path.total) { f.s = f.path.total; f.dir = -1; }
     if (f.s <= 0) { f.s = 0; f.dir = 1; }
-    const p = f.path.pointAt(f.s);
+    const p = f.path.pointAt(f.s, f._p);
     f.obj.position.set(p.x, p.y, p.z);
     // long axis is local Z: lookAt aims it along the track, grade included
     f.obj.lookAt(p.x + p.tx, p.y + p.ty, p.z + p.tz);

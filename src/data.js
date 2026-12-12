@@ -93,14 +93,17 @@ export const UPGRADES = [
   { id: 'aero', name: 'Aero kit', desc: '+turn-in response, +high-speed stability', maxLevel: 5 },
 ];
 
+const clampLevel = (v) => Number.isFinite(v) ? Math.max(0, Math.min(5, Math.floor(v))) : 0;
+
 export function upgradeCost(car, upgradeId, currentLevel) {
-  const base = 900 + car.price * 0.045;
-  return Math.round((base * Math.pow(currentLevel + 1, 1.45)) / 50) * 50;
+  const price = Number.isFinite(car?.price) ? Math.max(0, car.price) : 0;
+  const base = 900 + price * 0.045;
+  return Math.round((base * Math.pow(clampLevel(currentLevel) + 1, 1.45)) / 50) * 50;
 }
 
 /** Apply upgrade levels to a car's base stats. */
 export function effectiveStats(car, levels = {}) {
-  const e = levels.engine || 0, t = levels.tires || 0, b = levels.brakes || 0, a = levels.aero || 0;
+  const e = clampLevel(levels?.engine), t = clampLevel(levels?.tires), b = clampLevel(levels?.brakes), a = clampLevel(levels?.aero);
   const s = car.stats;
   return {
     maxSpeed: s.maxSpeed * (1 + 0.045 * e),

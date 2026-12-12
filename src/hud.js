@@ -68,22 +68,30 @@ export class HUD {
       if (i === 0) this.mapPath.moveTo(x, y); else this.mapPath.lineTo(x, y);
     });
     if (!this.track.open) this.mapPath.closePath();
+    // Prerender the static track once; per frame only blit + car dots.
+    this.mapBase = document.createElement('canvas');
+    this.mapBase.width = this.mapBase.height = size;
+    const bctx = this.mapBase.getContext('2d');
+    bctx.lineCap = 'round'; bctx.lineJoin = 'round';
+    bctx.strokeStyle = 'rgba(0,0,0,0.55)'; bctx.lineWidth = 11; bctx.stroke(this.mapPath);
+    bctx.strokeStyle = 'rgba(255,255,255,0.75)'; bctx.lineWidth = 7; bctx.stroke(this.mapPath);
+    const s0 = this.track.samples[this.track.startIdx || 0];
+    if (s0) { bctx.fillStyle = '#fff'; bctx.fillRect(s0.p.x * scale + this.mapOff.x - 4, s0.p.z * scale + this.mapOff.z - 4, 8, 8); }
+    if (this.track.open) { const sf = this.track.samples[this.track.finishIdx]; if (sf) { bctx.fillStyle = '#3ddc84'; bctx.fillRect(sf.p.x * scale + this.mapOff.x - 4, sf.p.z * scale + this.mapOff.z - 4, 8, 8); } }
+    this._carColors = new WeakMap();
   }
 
   _drawMinimap(p, me) {
     const ctx = p.map.getContext('2d');
     ctx.clearRect(0, 0, 220, 220);
-    ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-    ctx.strokeStyle = 'rgba(0,0,0,0.55)'; ctx.lineWidth = 11; ctx.stroke(this.mapPath);
-    ctx.strokeStyle = 'rgba(255,255,255,0.75)'; ctx.lineWidth = 7; ctx.stroke(this.mapPath);
-    const s0 = this.track.samples[this.track.startIdx || 0];
-    if (s0) { ctx.fillStyle = '#fff'; ctx.fillRect(s0.p.x * this.mapScale + this.mapOff.x - 4, s0.p.z * this.mapScale + this.mapOff.z - 4, 8, 8); }
-    if (this.track.open) { const sf = this.track.samples[this.track.finishIdx]; if (sf) { ctx.fillStyle = '#3ddc84'; ctx.fillRect(sf.p.x * this.mapScale + this.mapOff.x - 4, sf.p.z * this.mapScale + this.mapOff.z - 4, 8, 8); } }
+    if (this.mapBase) ctx.drawImage(this.mapBase, 0, 0);
     for (const c of this.cars) {
       const x = c.pos.x * this.mapScale + this.mapOff.x, y = c.pos.z * this.mapScale + this.mapOff.z;
       ctx.beginPath();
       ctx.arc(x, y, c === me ? 6 : c.isPlayer ? 5 : 3.5, 0, Math.PI * 2);
-      ctx.fillStyle = '#' + (Number.isFinite(c.color) ? c.color : 0x888888).toString(16).padStart(6, '0');
+      let col = this._carColors && this._carColors.get(c);
+      if (!col || col.src !== c.color) { col = { src: c.color, css: '#' + (Number.isFinite(c.color) ? c.color : 0x888888).toString(16).padStart(6, '0') }; if (this._carColors) this._carColors.set(c, col); }
+      ctx.fillStyle = col.css;
       ctx.fill();
       if (c === me) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); }
     }
@@ -135,8 +143,11 @@ export class HUD {
         const list = race.ranking || race.cars;
         const top = list.slice(0, 5);
         if (!top.includes(car)) top.push(car);
-        const html = top.map(c => `<div class="${c === car ? 'me' : ''}"><span>${c.rank}</span><span>${escapeHtml(c.name)}</span>${c.finished ? '<span> · done</span>' : ''}</div>`).join('');
-        if (cache.standings !== html) { cache.standings = html; p.standings.innerHTML = html; }
+        const sig = top.map(c => `${c.rank}:${c.finished ? 1 : 0}:${c === car ? 1 : 0}:${c.name}`).join('|');
+        if (cache.standingsSig !== sig) {
+          cache.standingsSig = sig;
+          p.standings.innerHTML = top.map(c => `<div class="${c === car ? 'me' : ''}"><span>${c.rank}</span><span>${escapeHtml(c.name)}</span>${c.finished ? '<span> · done</span>' : ''}</div>`).join('');
+        }
       }
     });
   }

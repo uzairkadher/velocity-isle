@@ -14,7 +14,7 @@ import { HorizonHUD } from './horizonhud.js';
 import { Traffic } from './traffic.js';
 import { PropKit, mergeByMaterial } from './props.js';
 import { addMintSceneryForWorld } from './mintscenery.js';
-import { roadTextures, roadTexturesReady } from './roadtex.js';
+import { roadTextures, roadTexturesReady, onRoadTexturesReady } from './roadtex.js';
 import { Batcher } from './batcher.js';
 import { getCar, getSeries, PLAYER_COLORS } from './data.js';
 import { speckleGrain } from './util.js';
@@ -167,11 +167,14 @@ export class Horizon {
     if (!P.discovered.includes('hq')) P.discovered.push('hq');   // Festival HQ is always on the map
     this._makeCar();
     const saved = P.pos;
-    if (saved && Math.abs(saved[0]) < WORLD_HALF && Math.abs(saved[1]) < WORLD_HALF && coastDist(saved[0], saved[1]) > 20) {
+    if (Array.isArray(saved) && Number.isFinite(saved[0]) && Number.isFinite(saved[1])
+      && Math.abs(saved[0]) < WORLD_HALF && Math.abs(saved[1]) < WORLD_HALF && coastDist(saved[0], saved[1]) > 20) {
       const idx = this.world.nearestGlobal(saved[0], saved[1]).idx;
       this.car.trackIdx = Math.max(0, idx);
       this.tmp.set(saved[0], 0, saved[1]);
-      this.car.place(saved[0], saved[1], saved[2], this.world.heightAtPos(this.tmp, this.car.trackIdx));
+      const heading = Number.isFinite(saved[2]) ? saved[2]
+        : (this.world.samples[this.car.trackIdx] ? this.world.samples[this.car.trackIdx].heading : 0); // length-2 save (A14)
+      this.car.place(saved[0], saved[1], heading, this.world.heightAtPos(this.tmp, this.car.trackIdx));
     } else {
       // a fresh start: on the ring just short of Festival HQ, driving toward it
       const hq = this.world.garages[0];
@@ -204,7 +207,7 @@ export class Horizon {
       sys._savedStats = { ...this.car.stats };
       sys._baseMax = this.car.stats.maxSpeed;
       sys._baseGrip = this.car.stats.grip;
-      sys.onTeleport();
+      sys.onTeleport(false); // same spot: pursuit stands
     }
     snapChaseCamera(this.camera, this.car, this.tmp2);
   }
@@ -249,12 +252,14 @@ export class Horizon {
 
   /** Put the car on the road at a sample index, stopped and facing along it. */
   placeAt(idx, back = 0) {
-    const s = this.world.samples[this.world.roadWrap(this.world.roadOf(idx), idx - back, true)];
-    this.car.trackIdx = idx;
+    const wrapped = this.world.roadWrap(this.world.roadOf(idx), idx - back, true);
+    const s = this.world.samples[wrapped];
+    const far = Math.hypot(s.p.x - this.car.pos.x, s.p.z - this.car.pos.z) > 200;
+    this.car.trackIdx = wrapped; // the sample actually used (A14)
     this.car.place(s.p.x, s.p.z, s.heading, s.p.y);
     this.car.slide = 0;
     this.prompt = null;
-    if (this.systems) this.systems.onTeleport(); // vf drop is not a crash (H4)
+    if (this.systems) this.systems.onTeleport(far); // vf drop is not a crash (H4); far jump resets tracking (A1)
   }
 
   resize() {
@@ -610,6 +615,11 @@ export class Horizon {
       if (all) this.batcher.compact();
     }
     const ccx = Math.floor(px / CHUNK), ccz = Math.floor(pz / CHUNK);
+    // A17: skip the want-list build/sort when the player has not moved 50 m,
+    // no eviction was due and no chunk builds are pending.
+    const cellKey = Math.floor(px / 50) + ',' + Math.floor(pz / 50);
+    if (!all && this.evictTimer > 0 && this._streamCell === cellKey && !this._streamPending) return;
+    this._streamCell = cellKey;
     const R = Math.ceil(VIEW_R / CHUNK);
     const want = [];
     for (let dx = -R; dx <= R; dx++) for (let dz = -R; dz <= R; dz++) {
@@ -623,6 +633,7 @@ export class Horizon {
     }
     want.sort((a, b) => a.d - b.d);
     const budget = all ? want.length : 2;
+    this._streamPending = want.length > budget;
     for (let i = 0; i < Math.min(budget, want.length); i++) {
       const w = want[i];
       const c = this._buildChunk(w.cx, w.cz);
@@ -823,11 +834,11 @@ export class Horizon {
     const idx = this.world.nearestGlobal(this.car.pos.x, this.car.pos.z).idx;
     if (idx >= 0) this.placeAt(idx);
     this.endDrift(true); this.zone = null;
-    if (this.systems) this.systems.onReset(); // refuels to 25% when empty
+    if (idx >= 0 && this.systems) this.systems.onReset(); // refuel only on an actual reset (A30)
   }
 
   update(dt) {
-    if (this.paused || this.suspended) return;
+    if (this._disposed || this.paused || this.suspended) return;
     if (!Number.isFinite(dt) || dt <= 0) return; // NaN/negative dt guard (L13)
     dt = Math.min(dt, 1 / 20);
     this.time += dt;
@@ -837,7 +848,7 @@ export class Horizon {
     this.input.vf = car.vf;
     const r = this.input.read(ctl.scheme === 'none' ? 'wasd' : ctl.scheme, this.padIndex(), 0);
     car.input.throttle = r.throttle; car.input.brake = r.brake; car.input.steer = r.steer; car.input.handbrake = r.handbrake; car.input.nitro = r.nitro;
-    if (this.systems && this.systems.fuel <= 0) { car.input.throttle = 0; car.input.nitro = false; } // empty tank gates throttle BEFORE physics (H5)
+    if (this.systems && this.systems.fuel <= 0) { car.input.throttle = 0; car.input.nitro = false; if (car.vf <= 0.3) car.input.brake = 0; } // empty: no throttle/reverse BEFORE physics (H5/A3)
     if (r.reset) this.resetCar();
     const accept = this.input.justPressed('Enter') || this.input.justPressed('NumpadEnter') || this.input.justPressed('KeyE') || this._padJust(0);
     if ((this.input.justPressed('KeyM') || this.input.justPressed('Tab') || this._padJust(8))) this.requestMap = true;
@@ -878,6 +889,7 @@ export class Horizon {
       if (car.carHit > 6 && this.crashCd <= 0) { this.crashCd = 2; this.hud.toast(`Crash · ΔV ${Math.round(car.carHit * 3.6)} km/h`); }
     }
     car.carHit = 0;
+    const teleported = (this.systems && this.systems._teleported) || Math.hypot(car.pos.x - prevPos.x, car.pos.z - prevPos.z) > 50;
     let moved = Math.hypot(car.pos.x - prevPos.x, car.pos.z - prevPos.z);
     // a systems teleport (busted) is not driving (H3): exclude the jump from
     // distance and rebase the zone index instead of crossing everything between
@@ -889,7 +901,7 @@ export class Horizon {
     } else this._updateZones(car, prevIdx, dt);
     this.prog.stats.distance = (this.prog.stats.distance || 0) + moved / 1000;
 
-    this._updateBoards(car, prevPos);
+    this._updateBoards(car, teleported ? car.pos : prevPos); // teleport segment collects nothing (A12)
     this._updateMarkers(car, dt);
     this.routeTimer = (this.routeTimer || 0) - dt;
     if (this.waypoint && this.routeTimer <= 0) { this.routeTimer = 0.4; this._updateRoute(); }
@@ -904,7 +916,9 @@ export class Horizon {
     if (this.waterGroup) updateWater(dt, this.time, this.waterGroup);
     if (this.placesGroup) updatePlaces(dt, this.time);
     if (this.transportGroup) updateTransport(dt, this.time);
-    if (car.wallHit > 4) { this.camera.userData.shake = Math.min(0.6, car.wallHit * 0.05); this.audio.impact(car.wallHit); }
+    const wallPeak = Math.max(car.wallHit || 0, car.wallHitPeak || 0); // both substeps (A13)
+    if (wallPeak > 4) { this.camera.userData.shake = Math.min(0.6, wallPeak * 0.05); this.audio.impact(wallPeak); }
+    car.wallHitPeak = 0; // consumed (systems already read it this frame)
     updateChaseCamera(this.camera, car, dt, this.tmp2);
     // Never let the chase camera bury itself in a hillside: on steep
     // switchbacks the heading lag swings it into the slope behind the car.
@@ -986,6 +1000,12 @@ export class Horizon {
       const c = this.chunks.get(this._chunkKey(ccx + dx, ccz + dz));
       if (!c || !c.buildings.length) continue;
       for (const b of c.buildings) {
+        // different level (A16): above the roof (flyover over a building)
+        // or well below its base (tunnel under it) does not collide
+        if (b.h) {
+          const baseY = this.world.terrainHeight(b.x, b.z);
+          if (car.pos.y > baseY + b.h - 0.4 || car.pos.y < baseY - 6) continue;
+        }
         const ox = car.pos.x - b.x, oz = car.pos.z - b.z;
         if (ox * ox + oz * oz > (b.r + 3) * (b.r + 3)) continue;
         const cs = Math.cos(b.rot), sn = Math.sin(b.rot);
@@ -1002,6 +1022,7 @@ export class Horizon {
       car.vf = car.vel.x * fx + car.vel.z * fz;
       car.vr = car.vel.x * -fz + car.vel.z * fx;
       car.wallHit = Math.max(car.wallHit, hit);
+      car.wallHitPeak = Math.max(car.wallHitPeak || 0, hit);
     }
   }
 
@@ -1034,7 +1055,7 @@ export class Horizon {
       if (car.speed < 1.5) this.drift.stopped += dt; else this.drift.stopped = 0;
       const exitIdx = (this.drift.dir || 1) > 0 ? z.i1 : z.i0;
       if (crossed(exitIdx)) this.endDrift(false); // passing the END gantry completes, seam or not (M13)
-      else if (!inside || this.drift.stopped > 2) this.endDrift(this.drift.stopped > 2 || !sameRoad);
+      else if (!inside || this.drift.stopped > 2) this.endDrift(true); // only the END gantry pays out (A15)
     } else if (onRoad) {
       for (const z of W.drifts) if ((crossed(z.i0) && delta > 0) || (crossed(z.i1) && delta < 0)) {
         this.drift = { zone: z, score: 0, stopped: 0, dir: delta > 0 ? 1 : -1 };
@@ -1239,7 +1260,10 @@ export class Horizon {
       const why = [lock.rank ? `finish ${series.requireRank === 1 ? '1st' : 'top ' + series.requireRank} in ${getSeries(series.requires).name}` : '', lock.level ? `reach level ${series.level}` : ''].filter(Boolean).join(' and ');
       return { locked: true, text: `Locked: ${why}` };
     }
-    if (st.complete) return { text: st.finalRank === 1 ? 'Champion' : `Finished ${st.finalRank}${['th', 'st', 'nd', 'rd'][st.finalRank] || 'th'}` };
+    if (st.complete) {
+      const r = st.finalRank, ord = (r % 100 >= 11 && r % 100 <= 13) ? 'th' : (['th', 'st', 'nd', 'rd'][r % 10] || 'th');
+      return { text: r === 1 ? 'Champion' : `Finished ${r}${ord}` };
+    }
     const next = series.events[st.event];
     return { next, nextName: getTrack(next.track).name, text: `Round ${st.event + 1} of ${series.events.length}` };
   }
@@ -1296,22 +1320,24 @@ export class Horizon {
   }
 
   dispose() {
+    if (this._disposed) return; // idempotent / partial-init safe (A23)
+    this._disposed = true;
     if (this._levelTimer) { clearTimeout(this._levelTimer); this._levelTimer = null; }
-    this.audio.stopEngines();
-    this.hud.dispose();
+    if (this.audio) this.audio.stopEngines();
+    if (this.hud) this.hud.dispose();
     if (this.systems) this.systems.dispose();
-    this.fx.dispose();
-    this.input.setTouchVisible(false);
-    disposeEnvironment(this.envTex);
-    disposeScene(this.scene);   // everything, lights' shadow maps and every texture slot included
-    this.batcher.dispose();     // and the batches' own matrix textures
+    if (this.fx) this.fx.dispose();
+    if (this.input) this.input.setTouchVisible(false);
+    if (this.envTex) disposeEnvironment(this.envTex);
+    if (this.scene) disposeScene(this.scene);   // everything, lights' shadow maps and every texture slot included
+    if (this.batcher) this.batcher.dispose();     // and the batches' own matrix textures
     // materials shared between chunks are only reachable through loaded chunks: free them
     // directly in case none of the chunks that use them is loaded now
-    this.propKit.dispose();
+    if (this.propKit) this.propKit.dispose();
     for (const m of [...(this.facadeMats || []), ...(this.warehouseMats || []), ...(this.shopMats || []), this.roofMat]) {
       if (m) { m.map?.dispose(); m.dispose(); }
     }
-    releaseShadowTextures(this.renderer);
+    if (this.renderer) releaseShadowTextures(this.renderer);
   }
 }
 
@@ -1448,39 +1474,47 @@ function makeWorldRoadTexture(kind, width) {
   c.width = 256; c.height = 256;
   const ctx = c.getContext('2d');
   const base = new THREE.Color(ROAD_COLORS[kind] || 0x3a3a40);
-  if (kind !== 'dirt' && kind !== 'pad' && roadTexturesReady && roadTextures.diff?.image) {
-    // Photo asphalt base, same treatment as the race tracks (see track.js).
-    ctx.drawImage(roadTextures.diff.image, 0, 0, 256, 256);
-    ctx.globalCompositeOperation = 'multiply';
-    const tint = base.clone().offsetHSL(0, 0, 0.35);
-    ctx.fillStyle = `rgb(${tint.r * 255 | 0},${tint.g * 255 | 0},${tint.b * 255 | 0})`;
-    ctx.fillRect(0, 0, 256, 256);
-    ctx.globalCompositeOperation = 'source-over';
-  } else {
-    ctx.fillStyle = `rgb(${base.r * 255 | 0},${base.g * 255 | 0},${base.b * 255 | 0})`;
-    ctx.fillRect(0, 0, 256, 256);
-  }
-  // PERF: grain without getImageData — the first readback in a session costs
-  // seconds on software GL (3.4 s measured); speckle dots look the same and
-  // the old noise was random per load anyway.
-  speckleGrain(ctx, 256, 256, kind === 'dirt' ? 20 : 3);
-  if (kind !== 'dirt' && kind !== 'pad') {
-    // bold markings: solid edge lines; highways and main roads have four lanes (solid yellow
-    // centre, dashed white dividers), streets and lanes two (dashed white centre)
-    ctx.fillStyle = 'rgba(255,255,255,0.88)';
-    ctx.fillRect(5, 0, 6, 256); ctx.fillRect(245, 0, 6, 256);
-    if (kind === 'highway' || kind === 'road') {
-      ctx.fillStyle = 'rgba(255,205,40,0.95)'; ctx.fillRect(125, 0, 6, 256);
-      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(65, 0, 5, 96); ctx.fillRect(186, 0, 5, 96);
+  const draw = () => {
+    if (kind !== 'dirt' && kind !== 'pad' && roadTexturesReady && roadTextures.diff?.image) {
+      // Photo asphalt base, same treatment as the race tracks (see track.js).
+      ctx.drawImage(roadTextures.diff.image, 0, 0, 256, 256);
+      ctx.globalCompositeOperation = 'multiply';
+      const tint = base.clone().offsetHSL(0, 0, 0.35);
+      ctx.fillStyle = `rgb(${tint.r * 255 | 0},${tint.g * 255 | 0},${tint.b * 255 | 0})`;
+      ctx.fillRect(0, 0, 256, 256);
+      ctx.globalCompositeOperation = 'source-over';
     } else {
-      ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(125, 0, 6, 96);
+      ctx.fillStyle = `rgb(${base.r * 255 | 0},${base.g * 255 | 0},${base.b * 255 | 0})`;
+      ctx.fillRect(0, 0, 256, 256);
     }
-  }
+    // PERF: grain without getImageData — the first readback in a session costs
+    // seconds on software GL (3.4 s measured); speckle dots look the same and
+    // the old noise was random per load anyway.
+    speckleGrain(ctx, 256, 256, kind === 'dirt' ? 20 : 3);
+    if (kind !== 'dirt' && kind !== 'pad') {
+      // bold markings: solid edge lines; highways and main roads have four lanes (solid yellow
+      // centre, dashed white dividers), streets and lanes two (dashed white centre)
+      ctx.fillStyle = 'rgba(255,255,255,0.88)';
+      ctx.fillRect(5, 0, 6, 256); ctx.fillRect(245, 0, 6, 256);
+      if (kind === 'highway' || kind === 'road') {
+        ctx.fillStyle = 'rgba(255,205,40,0.95)'; ctx.fillRect(125, 0, 6, 256);
+        ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(65, 0, 5, 96); ctx.fillRect(186, 0, 5, 96);
+      } else {
+        ctx.fillStyle = 'rgba(255,255,255,0.85)'; ctx.fillRect(125, 0, 6, 96);
+      }
+    }
+  };
+  draw();
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapT = THREE.RepeatWrapping; tex.wrapS = THREE.ClampToEdgeWrapping;
   tex.anisotropy = 8;
   tex.userData.shared = true;
+  // Built before the asphalt photo landed: redraw the same canvas in place
+  // when it does, so early-built roads do not stay flat all session (B21).
+  if (kind !== 'dirt' && kind !== 'pad' && !roadTexturesReady) {
+    onRoadTexturesReady((t) => { if (t.diff?.image) { draw(); tex.needsUpdate = true; } });
+  }
   return tex;
 }
 

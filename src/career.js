@@ -39,7 +39,7 @@ export function loadProfile() {
     if (!raw) return defaultProfile();
     const parsed = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaultProfile();
-    const p = parsed;
+    const p = { ...parsed }; // copy: p.paint/upgrades/series/bestLaps are rebuilt below, and aliasing parsed would wipe each source before it is read
     const d = defaultProfile();
     // Hostile/corrupt values must not poison the wallet, renderer or physics:
     // validate the whole shape, not just money. (xp: 1e999 parses as Infinity
@@ -49,47 +49,62 @@ export function loadProfile() {
     const fin = (v, fb) => (Number.isFinite(v) ? v : fb);
     const nonNeg = (v, fb = 0) => Math.max(0, fin(v, fb));
     const paintIdx = (v) => (Number.isInteger(v) && v >= 0 && v < PLAYER_COLORS.length ? v : null);
-    if (typeof p.name !== 'string' || !p.name) p.name = d.name;
+    // '__proto__' would vanish into the points object's prototype setter, and
+    // an AI driver's name would merge the player's points into that row.
+    if (typeof p.name !== 'string' || !p.name || p.name.length > 40 || ['__proto__', 'constructor', 'prototype'].includes(p.name) || AI_DRIVERS.some(a => a.name === p.name)) p.name = d.name;
     p.money = nonNeg(p.money, d.money);
     p.cars = Array.isArray(p.cars) ? p.cars.filter(id => typeof id === 'string') : [];
     if (typeof p.selected !== 'string') p.selected = d.selected;
     p.colorIndex = paintIdx(p.colorIndex) ?? 0;
     p.paint = {};
-    for (const [id, v] of Object.entries(obj(parsed.paint))) { const i = paintIdx(v); if (i !== null) p.paint[id] = i; }
+    for (const [id, v] of Object.entries(obj(parsed.paint))) { const i = paintIdx(v); if (i !== null && CARS.some(c => c.id === id)) p.paint[id] = i; }
     p.upgrades = {};
     for (const [id, lv] of Object.entries(obj(parsed.upgrades))) {
+      if (!CARS.some(c => c.id === id) && !RETIRED_CARS[id]) continue; // retired kept: migrateCars transfers them
       const o = obj(lv), clean = {};
       for (const u of UPGRADES) clean[u.id] = Math.max(0, Math.min(u.maxLevel, Math.floor(fin(o[u.id], 0))));
       p.upgrades[id] = clean;
     }
     p.series = {};
     for (const [id, st] of Object.entries(obj(parsed.series))) {
-      const o = obj(st), points = {};
-      for (const [name, v] of Object.entries(obj(o.points))) if (Number.isFinite(v)) points[name] = v;
+      const o = obj(st), points = Object.create(null); // null-proto: a '__proto__' row stays a row
+      for (const [name, v] of Object.entries(obj(o.points))) if (Number.isFinite(v) && name.length <= 40) points[name] = Math.max(0, Math.min(10000, v));
       p.series[id] = {
         event: Math.floor(nonNeg(o.event)), points, complete: !!o.complete,
-        finalRank: Number.isFinite(o.finalRank) ? o.finalRank : null,
-        results: Array.isArray(o.results) ? o.results.filter(r => r && typeof r === 'object') : [],
+        // 0/-5/1.5 would satisfy seriesLock's finalRank <= requireRank and unlock everything
+        finalRank: Number.isInteger(o.finalRank) && o.finalRank >= 1 && o.finalRank <= 12 ? o.finalRank : null,
+        results: Array.isArray(o.results) ? o.results.filter(r => r && typeof r === 'object' && !Array.isArray(r)).slice(0, 64)
+          .map(r => ({ event: Math.floor(nonNeg(r.event)), position: Number.isInteger(r.position) && r.position >= 0 && r.position <= 12 ? r.position : 0 })) : [],
       };
     }
     p.bestLaps = {};
     for (const [k, v] of Object.entries(obj(parsed.bestLaps))) if (Number.isFinite(v) && v > 0) p.bestLaps[k] = v;
     const st = obj(p.stats);
     p.stats = { races: nonNeg(st.races), wins: nonNeg(st.wins), podiums: nonNeg(st.podiums), earned: nonNeg(st.earned) };
-    p.settings = { ...obj(p.settings) };
+    const setIn = obj(p.settings);
+    p.settings = {};
+    for (const k of ['quality', 'volume', 'sound', 'p1Control', 'p2Control', 'touch']) if (k in setIn) p.settings[k] = setIn[k];
     if (!['high', 'low'].includes(p.settings.quality)) p.settings.quality = d.settings.quality;
     p.settings.volume = Math.max(0, Math.min(1, fin(p.settings.volume, d.settings.volume)));
     if (typeof p.settings.sound !== 'boolean') p.settings.sound = d.settings.sound;
     for (const k of ['p1Control', 'p2Control']) if (typeof p.settings[k] !== 'string') p.settings[k] = d.settings[k];
-    if (p.settings.touch !== undefined && (typeof p.settings.touch !== 'object' || p.settings.touch === null || Array.isArray(p.settings.touch))) delete p.settings.touch;
+    if (p.settings.touch !== undefined) {
+      if (typeof p.settings.touch !== 'object' || p.settings.touch === null || Array.isArray(p.settings.touch)) delete p.settings.touch;
+      else { const t = {}; for (const k of ['steer', 'sens', 'autoGas', 'size', 'swap', 'haptics', 'fullscreen', 'chosen', 'pos']) if (k in p.settings.touch) t[k] = p.settings.touch[k]; p.settings.touch = t; }
+    }
     const hzIn = obj(p.horizon);
-    const hz = { ...d.horizon, ...hzIn };
+    const hz = { ...d.horizon }; // whitelist: extra keys are save bloat, not state
     hz.xp = nonNeg(hzIn.xp);
-    for (const k of ['traps', 'drifts', 'zones', 'events']) hz[k] = obj(hzIn[k]);
-    for (const k of ['boards', 'discovered']) hz[k] = Array.isArray(hzIn[k]) ? hzIn[k] : [];
-    hz.pos = Array.isArray(hzIn.pos) && hzIn.pos.length >= 2 && hzIn.pos.every(v => Number.isFinite(v)) ? hzIn.pos.slice(0, 3) : null;
+    for (const k of ['traps', 'drifts', 'zones', 'events']) {
+      hz[k] = {};
+      for (const [id, v] of Object.entries(obj(hzIn[k]))) if (Number.isFinite(v) && id.length <= 64) hz[k][id] = Math.max(0, Math.min(1e6, v));
+    }
+    for (const k of ['boards', 'discovered', 'treasure']) hz[k] = Array.isArray(hzIn[k])
+      ? [...new Set(hzIn[k].filter(v => typeof v === 'string' && v.length <= 64))].slice(0, 1000) : [];
+    // pos is [x, z, heading]: length 2 left heading undefined and NaN'd the car
+    hz.pos = Array.isArray(hzIn.pos) && hzIn.pos.length >= 3 && hzIn.pos.slice(0, 3).every(v => Number.isFinite(v)) ? hzIn.pos.slice(0, 3) : null;
     hz.stats = { distance: nonNeg(obj(hzIn.stats).distance) };
-    if (typeof hz.guide !== 'string') hz.guide = null;
+    hz.guide = typeof hzIn.guide === 'string' && hzIn.guide.length <= 32 ? hzIn.guide : null;
     return migrateCars({ ...d, ...p, settings: { ...d.settings, ...p.settings }, horizon: hz });
   } catch (e) { return defaultProfile(); }
 }
@@ -126,8 +141,12 @@ export function saveProfile(p) {
 export function resetProfile() { try { storage().removeItem(KEY); storage().removeItem(OLD_KEY); } catch (e) { /* ignore */ } return defaultProfile(); } // OLD too, or the pre-rename save resurrects on next boot
 
 export function seriesState(profile, id) {
-  if (!profile.series[id]) profile.series[id] = { event: 0, points: {}, complete: false, finalRank: null, results: [] };
-  return profile.series[id];
+  if (!profile.series[id]) profile.series[id] = { event: 0, points: Object.create(null), complete: false, finalRank: null, results: [] };
+  const st = profile.series[id];
+  if (!st.points || typeof st.points !== 'object') st.points = Object.create(null);
+  else if (Object.getPrototypeOf(st.points) !== null) st.points = Object.assign(Object.create(null), st.points);
+  if (!Array.isArray(st.results)) st.results = [];
+  return st;
 }
 
 /** Why a championship is locked ({ rank, level } flags), or null when it is open. */
@@ -148,6 +167,8 @@ export function playerStats(profile, carId = profile.selected) {
 }
 
 export function canBuyUpgrade(profile, carId, upId) {
+  // Upgrades for an unowned car were charged, then wiped by buyCar's reset.
+  if (!profile.cars?.includes(carId)) return { ok: false, reason: 'Not owned', cost: 0 };
   const car = getCar(carId);
   const lvl = (profile.upgrades[carId] || {})[upId] || 0;
   const up = UPGRADES.find(u => u.id === upId);
@@ -182,6 +203,7 @@ export function paintOf(profile, carId = profile.selected) {
 /** Respray a car you own: PAINT_COST credits. Returns { ok, cloudOk } (see buyUpgrade):
  * ok is false (and nothing changes) if it is already that colour or you can't pay. */
 export function setPaint(profile, carId, index) {
+  if (!profile.cars?.includes(carId) || !Number.isInteger(index) || index < 0 || index >= PLAYER_COLORS.length) return { ok: false, cloudOk: true };
   if (paintOf(profile, carId) === index || profile.money < PAINT_COST) return { ok: false, cloudOk: true };
   profile.money -= PAINT_COST;
   profile.paint = profile.paint || {};
@@ -192,9 +214,13 @@ export function setPaint(profile, carId, index) {
 /** Buy a car at the given price (H8: the garage passes the drifted market
  * price; when `price` is omitted the list price is charged, as before). */
 export function buyCar(profile, carId, paint, price) {
-  const car = getCar(carId);
+  const car = CARS.find(c => c.id === carId);
+  if (!car) return { ok: false, cloudOk: true }; // unknown id: getCar's fallback would charge for a phantom car
   const cost = price ?? car.price;
-  if (!Number.isFinite(cost) || cost < 0) return { ok: false, cloudOk: true }; // never mint money / NaN the wallet
+  // Integer coins only; 0 is only the free starter car (a broken market lookup
+  // returning 0 must not give a paid car away), fractional prices poison money.
+  if (!Number.isInteger(cost) || cost < 0 || (cost === 0 && car.price !== 0)) return { ok: false, cloudOk: true };
+  if (paint !== undefined && (!Number.isInteger(paint) || paint < 0 || paint >= PLAYER_COLORS.length)) return { ok: false, cloudOk: true };
   if (profile.cars.includes(carId) || profile.money < cost) return { ok: false, cloudOk: true };
   profile.money -= cost;
   profile.cars.push(carId);
@@ -214,11 +240,13 @@ export function standings(profile, seriesId) {
 
 /** Build the AI field for a series (consistent across its events). */
 export function seriesField(series) {
-  const tierCar = ['classic', 'hornet', 'fiamma', 'formula'][series.tier - 1] || 'formula';
-  const lvl = Math.min(5, series.tier - 1);
+  const tier = Number.isFinite(series?.tier) ? Math.max(1, Math.min(4, Math.floor(series.tier))) : 1;
+  const tierCar = ['classic', 'hornet', 'fiamma', 'formula'][tier - 1] || 'formula';
+  const lvl = Math.max(0, Math.min(5, tier - 1));
   const baseStats = effectiveStats(getCar(tierCar), { engine: lvl, tires: lvl, brakes: lvl, aero: lvl });
-  return AI_DRIVERS.slice(0, series.aiCount).map((d, i) => {
-    const skill = series.aiSkill * d.skill;
+  const aiSkill = Number.isFinite(series.aiSkill) ? Math.max(0, Math.min(2, series.aiSkill)) : 1;
+  return AI_DRIVERS.slice(0, Math.max(0, Math.min(AI_DRIVERS.length, Math.floor(series.aiCount) || 0))).map((d, i) => {
+    const skill = aiSkill * d.skill;
     const stats = { ...baseStats, maxSpeed: baseStats.maxSpeed * (0.86 + 0.14 * skill), accel: baseStats.accel * (0.88 + 0.12 * skill), grip: baseStats.grip * (0.9 + 0.1 * skill) };
     return { name: d.name, skill, color: AI_COLORS[i % AI_COLORS.length], stats, shape: getCar(tierCar).shape };
   });
@@ -227,6 +255,8 @@ export function seriesField(series) {
 /** Generic AI field for quick races. difficulty 0..1 */
 export function quickField(count, difficulty, carId) {
   const car = getCar(carId);
+  difficulty = Number.isFinite(difficulty) ? Math.max(0, Math.min(1, difficulty)) : 0; // NaN difficulty NaN'd every AI stat
+  count = Math.max(0, Math.min(AI_DRIVERS.length, Math.floor(count) || 0));
   const lvl = Math.round(difficulty * 4);
   const base = effectiveStats(car, { engine: lvl, tires: lvl, brakes: lvl, aero: lvl });
   return AI_DRIVERS.slice(0, count).map((d, i) => {
@@ -243,12 +273,24 @@ export function quickField(count, difficulty, carId) {
  * counts locally when it is false, but the caller must say the sync failed.
  */
 export function applyCareerResult(profile, seriesId, results) {
-  const series = getSeries(seriesId);
-  const st = seriesState(profile, seriesId);
   let summary = { pointsEarned: 0, money: 0, position: 0, seriesComplete: false, finalRank: null, championBonus: 0, unlocked: null, cloudOk: true };
+  const series = SERIES.find(s => s.id === seriesId);
+  if (!series || !Array.isArray(results)) return summary; // unknown id must not score into the rookie series under a phantom state
+  const st = seriesState(profile, seriesId);
+  // A completed series pays once: a repeat call (double finish handling)
+  // re-paid prize + champion bonus and re-counted stats every time.
+  if (st.complete || st.event >= series.events.length) {
+    summary.seriesComplete = true;
+    summary.finalRank = Number.isInteger(st.finalRank) && st.finalRank >= 1 ? st.finalRank : null;
+    return summary;
+  }
+  const seen = new Set();
   for (const r of results) {
-    const pts = POINTS[r.rank - 1] || 0;
+    if (!r || !Number.isInteger(r.rank) || r.rank < 1 || r.rank > series.prize.length) continue;
     const name = r.isPlayer ? profile.name : r.name;
+    if (typeof name !== 'string' || !name || seen.has(name)) continue;
+    seen.add(name);
+    const pts = POINTS[r.rank - 1] || 0;
     st.points[name] = (st.points[name] || 0) + pts;
     if (r.isPlayer) {
       summary.pointsEarned = pts;
@@ -268,7 +310,8 @@ export function applyCareerResult(profile, seriesId, results) {
   if (st.event >= series.events.length) {
     st.complete = true;
     const rows = standings(profile, seriesId);
-    st.finalRank = rows.findIndex(r => r.isPlayer) + 1;
+    const fi = rows.findIndex(r => r.isPlayer);
+    st.finalRank = fi >= 0 ? fi + 1 : null; // no player entry: 0 would read as a qualifying rank
     summary.seriesComplete = true;
     summary.finalRank = st.finalRank;
     const bonus = st.finalRank === 1 ? series.bonus : st.finalRank === 2 ? Math.round(series.bonus / 2) : st.finalRank === 3 ? Math.round(series.bonus / 4) : 0;
@@ -283,13 +326,15 @@ export function applyCareerResult(profile, seriesId, results) {
 }
 
 export function restartSeries(profile, seriesId) {
-  profile.series[seriesId] = { event: 0, points: {}, complete: false, finalRank: null, results: [] };
+  profile.series[seriesId] = { event: 0, points: Object.create(null), complete: false, finalRank: null, results: [] };
   return saveProfile(profile); // VEL-AUD-001: the caller reports a failed cloud save
 }
 
 export function recordBestLap(profile, trackId, carId, t) {
+  if (!Number.isFinite(t) || t <= 0 || typeof trackId !== 'string' || !trackId || typeof carId !== 'string' || !carId) return { newBest: false, cloudOk: true };
+  profile.bestLaps = profile.bestLaps || {};
   const k = `${trackId}:${carId}`;
-  if (t && (!profile.bestLaps[k] || t < profile.bestLaps[k])) {
+  if (!profile.bestLaps[k] || t < profile.bestLaps[k]) {
     profile.bestLaps[k] = t;
     // VEL-AUD-001: a new best still counts locally when the cloud save fails.
     return { newBest: true, cloudOk: saveProfile(profile) };

@@ -132,6 +132,34 @@ function flatDisc(THREE, radius, mat) {
   return new THREE.Mesh(geo, mat);
 }
 
+// Water disc trimmed to the shoreline: a flat circle of fixed radius floats
+// over the downhill side of a tilted bowl (Mirror Lake's rim hung 1.27 m
+// over the slope). Each ring vertex sits where the ground first rises to
+// the water level along its angle (capped at maxR), so the edge meets the
+// bank all round; ground poking through inside the disc is fine (islands).
+function shorelineDisc(THREE, W, cx, cz, waterY, maxR, mat) {
+  const SEG = 72, pos = [0, 0, 0], idx = [];
+  let minR = maxR, maxUsed = 0;
+  for (let i = 0; i < SEG; i++) {
+    const th = (i / SEG) * Math.PI * 2, c = Math.cos(th), sn = Math.sin(th);
+    let r = maxR;
+    for (let d = 4; d <= maxR; d += 2) {
+      if (W.baseHeight(cx + c * d, cz + sn * d) >= waterY) { r = d; break; }
+    }
+    minR = Math.min(minR, r); maxUsed = Math.max(maxUsed, r);
+    pos.push(c * r, 0, sn * r);
+  }
+  for (let i = 0; i < SEG; i++) idx.push(0, 1 + (i + 1) % SEG, 1 + i);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(pos), 3));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.position.set(cx, waterY, cz);
+  mesh.userData.shoreMinR = minR; mesh.userData.shoreMaxR = maxUsed;
+  return mesh;
+}
+
 function box(THREE, w, h, d, mat, x, y, z, ry = 0) {
   const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
   m.position.set(x, y, z);
@@ -193,15 +221,28 @@ function nearestOtherRoad(W, x, z, roadIdx) {
 
 // ---------------------------------------------------------------- main build
 export function buildWater(scene, W, THREE) {
-  if (_prevGroup && _prevGroup.parent) {
-    _prevGroup.parent.remove(_prevGroup);
+  if (_prevGroup) {
+    // dispose whether or not the caller already detached it from its parent,
+    // including InstancedMesh instance buffers (parapets/pillars/reeds/posts)
+    if (_prevGroup.parent) _prevGroup.parent.remove(_prevGroup);
     const seen = new Set();
     _prevGroup.traverse((o) => {
+      if (o.isInstancedMesh) o.dispose();
       if (o.geometry && !seen.has(o.geometry)) { seen.add(o.geometry); o.geometry.dispose(); }
       const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
-      for (const m of mats) if (!seen.has(m)) { seen.add(m); if (m.map) m.map.dispose(); m.dispose(); }
+      for (const m of mats) if (!seen.has(m)) {
+        seen.add(m);
+        for (const k of Object.keys(m)) if (m[k] && m[k].isTexture && !seen.has(m[k])) { seen.add(m[k]); m[k].dispose(); }
+        m.dispose();
+      }
     });
+    _prevGroup = null;
   }
+  // clear animation/footprint state up front: if this build throws part-way,
+  // updateWater must not animate the disposed group and the footprints must
+  // not describe water that no longer exists
+  _anims = [];
+  WATER_FOOTPRINTS.length = 0;
   const group = new THREE.Group();
   group.name = 'water';
   const stats = { river: null, lakes: [], swamp: null, dam: null, spans: [], ferry: null, fishing: [] };
@@ -246,25 +287,23 @@ export function buildWater(scene, W, THREE) {
     }
     const waterY = Math.min(floorY + 2, rimMin - 0.3);
     lakeWater.set(L.name, waterY);
-    const disc = flatDisc(THREE, L.r * 0.9, waterMat);
-    disc.position.set(L.x, waterY, L.z);
+    const disc = shorelineDisc(THREE, W, L.x, L.z, waterY, L.r * 0.9, waterMat);
     disc.name = `lake-${L.name}`;
     group.add(disc);
     const rimY = Math.min(
       W.baseHeight(L.x + L.r, L.z), W.baseHeight(L.x - L.r, L.z),
       W.baseHeight(L.x, L.z + L.r), W.baseHeight(L.x, L.z - L.r),
     );
-    stats.lakes.push({ name: L.name, x: L.x, z: L.z, r: L.r, waterY: +waterY.toFixed(2), floorY: +floorY.toFixed(2), rimY: +rimY.toFixed(2), spillY: +rimMin.toFixed(2), capped: waterY < floorY + 2 });
+    stats.lakes.push({ name: L.name, x: L.x, z: L.z, r: L.r, waterY: +waterY.toFixed(2), floorY: +floorY.toFixed(2), rimY: +rimY.toFixed(2), spillY: +rimMin.toFixed(2), capped: waterY < floorY + 2, shoreMinR: +disc.userData.shoreMinR.toFixed(1), shoreMaxR: +disc.userData.shoreMaxR.toFixed(1) });
   }
 
   // ------------------------------------------------ 3. Swamp + reeds
   const swampFloor = W.baseHeight(SWAMP.x, SWAMP.z);
   const swampY = swampFloor + 0.5;
-  const swampDisc = flatDisc(THREE, 300, swampMat);
-  swampDisc.position.set(SWAMP.x, swampY, SWAMP.z);
+  const swampDisc = shorelineDisc(THREE, W, SWAMP.x, SWAMP.z, swampY, 300, swampMat);
   swampDisc.name = 'swamp-water';
   group.add(swampDisc);
-  stats.swamp = { x: SWAMP.x, z: SWAMP.z, waterY: +swampY.toFixed(2), floorY: +swampFloor.toFixed(2) };
+  stats.swamp = { x: SWAMP.x, z: SWAMP.z, waterY: +swampY.toFixed(2), floorY: +swampFloor.toFixed(2), shoreMinR: +swampDisc.userData.shoreMinR.toFixed(1), shoreMaxR: +swampDisc.userData.shoreMaxR.toFixed(1) };
   {
     const rnd = mulberry32(77);
     const reedItems = [];
@@ -373,21 +412,31 @@ export function buildWater(scene, W, THREE) {
       ab.name = 'dam-abutment';
       group.add(ab);
     }
+    // Downstream-face offset (along dDown from M) at wall-axis position
+    // `off`: the arc bulges ~12.5 m upstream of M at the centre, so
+    // attachments placed relative to M floated ~13 m off the face.
+    // centreline(off) = centreDist - sqrt(R^2 - off^2); face is +3.5 (half
+    // the 7 m wall thickness) downstream of the centreline.
+    const faceDown = (off) => centreDist - Math.sqrt(Math.max(0, R * R - off * off)) + 3.5;
     // Sign on the downstream face.
     const sign = makeSign(THREE, 'ISLE DAM', 18, 4.5, { bg: '#20242a', fg: '#ffd23f', font: 'bold 72px sans-serif', border: '#ffd23f' });
-    sign.position.set(M.x + dDown.x * 4.2, crestY - 6, M.z + dDown.z * 4.2);
+    sign.position.set(M.x + dDown.x * (faceDown(0) + 0.2), crestY - 6, M.z + dDown.z * (faceDown(0) + 0.2));
     sign.rotation.y = Math.atan2(dDown.x, dDown.z);
     sign.name = 'dam-sign';
     group.add(sign);
 
-    // Reservoir: flat ribbon up the river valley ~400 m upstream of the dam.
+    // Reservoir: flat ribbon up the river valley ~400 m upstream of the dam,
+    // ending at the wall's upstream face (16 m upstream of M at the centre:
+    // 12.5 m sagitta + 3.5 m half-thickness), not at M -- ending at M put
+    // ~9 m of reservoir surface through the wall and out the downstream face.
     const resSamples = [];
     const startD = Math.max(0, damProj.d - 400);
-    for (let d = startD; d <= damProj.d; d += 20) {
+    const endD = Math.max(startD, damProj.d - 16);
+    for (let d = startD; d <= endD; d += 20) {
       const p = pointAtDistance(RIVER.points, d);
       resSamples.push({ x: p.x, z: p.z });
     }
-    resSamples.push({ x: M.x, z: M.z });
+    { const p = pointAtDistance(RIVER.points, endD); resSamples.push({ x: p.x, z: p.z }); }
     const resMesh = new THREE.Mesh(ribbonGeometry(THREE, resSamples, 14, () => reservoirY), waterMat);
     resMesh.name = 'dam-reservoir';
     group.add(resMesh);
@@ -411,15 +460,17 @@ export function buildWater(scene, W, THREE) {
     }
     // Penstocks: 3 pipes down the downstream face into the powerhouse roof.
     for (const off of [-12, 0, 12]) {
+      const fd = faceDown(off) + 0.3;
       tubeBetween(THREE,
-        { x: M.x + wAxis.x * off + dDown.x * 3.8, y: crestY - 1, z: M.z + wAxis.z * off + dDown.z * 3.8 },
+        { x: M.x + wAxis.x * off + dDown.x * fd, y: crestY - 1, z: M.z + wAxis.z * off + dDown.z * fd },
         { x: P.x + wAxis.x * off, y: pFloor + 9.5, z: P.z + wAxis.z * off },
         1.2, metalMat, group, 'dam-penstock');
     }
 
     // Spillway waterfall (b): over the dam face at the east end, into the tailwater.
-    const spillX = M.x + wAxis.x * 38 + dDown.x * 4.0;
-    const spillZ = M.z + wAxis.z * 38 + dDown.z * 4.0;
+    const spillDown = faceDown(38) + 0.3;
+    const spillX = M.x + wAxis.x * 38 + dDown.x * spillDown;
+    const spillZ = M.z + wAxis.z * 38 + dDown.z * spillDown;
     const spillTop = Math.min(crestY - 0.5, reservoirY + 0.5), spillBot = downWaterY + 0.5;   // spills from reservoir level, not the crest
     const spill = new THREE.Mesh(new THREE.PlaneGeometry(12, Math.max(1, spillTop - spillBot)), fallMat());
     spill.position.set(spillX, (spillTop + spillBot) / 2, spillZ);
@@ -428,7 +479,7 @@ export function buildWater(scene, W, THREE) {
     group.add(spill);
     fallAnims.push({ mat: spill.material, phase: 1.7 });
     const spillFoam = flatDisc(THREE, 6.5, foamMat);
-    spillFoam.position.set(M.x + wAxis.x * 38 + dDown.x * 10, downWaterY + 0.3, M.z + wAxis.z * 38 + dDown.z * 10);
+    spillFoam.position.set(M.x + wAxis.x * 38 + dDown.x * (spillDown + 6), downWaterY + 0.3, M.z + wAxis.z * 38 + dDown.z * (spillDown + 6));
     spillFoam.name = 'waterfall-dam-foam';
     group.add(spillFoam);
 
@@ -471,14 +522,21 @@ export function buildWater(scene, W, THREE) {
         let px = s.p.x, pz = s.p.z;
         let topY = s.p.y + (road.yOff || 0);   // underside of the rendered deck
         const riverD = distToPolyline(px, pz, RIVER.points);
-        if (riverD < 5) {
+        if (riverD < 11) {
+          // shift clear of the channel (half-width 9 m + foot), not just to
+          // 7 m which is still inside it; if the shift would take the pier
+          // off the deck laterally (narrow decks), skip this pier instead
           const near = projectOnPolyline(px, pz, RIVER.points);
           let ox = px - near.x, oz = pz - near.z;
           const ol = Math.hypot(ox, oz);
           if (ol < 0.01) { ox = s.n.x; oz = s.n.z; } else { ox /= ol; oz /= ol; }
-          px = near.x + ox * 7; pz = near.z + oz * 7;
+          const qx = near.x + ox * 11, qz = near.z + oz * 11;
+          if (Math.abs((qx - s.p.x) * s.n.x + (qz - s.p.z) * s.n.z) > s.hw) continue;
+          px = qx; pz = qz;
         }
-        let groundY = W.baseHeight(px, pz);
+        // sit on the rendered terrain, not the natural ground: where terrain
+        // hugs another road or a pad the two differ and bases floated/buried
+        let groundY = W.terrainHeight ? W.terrainHeight(px, pz) : W.baseHeight(px, pz);
         let h = topY - groundY - 0.3;
         if (h < 1.5) {
           // Ground at or above the deck: the deck crosses a cutting or a
@@ -507,13 +565,13 @@ export function buildWater(scene, W, THREE) {
           if (h < 1.5) continue;
         }
         const other = nearestOtherRoad(W, px, pz, roadIdx);
-        // Skip only if the pier would actually land on the road below: the
-        // margin is the pier's own foot radius, not a blanket 3 m (a pier
-        // standing on the verge just past a road's edge is fine).
-        const footR = h > 15 ? 2.4 : 1.1;
+        // Foot width scales with height (a 138 m viaduct pier on a 2.4 m
+        // foot radius was a toothpick); the clearance margin is the actual
+        // foot radius, not a blanket 3 m (a pier on the verge is fine).
+        const footScale = h > 15 ? Math.min(3, Math.max(1, h / 45)) : 0.45;
+        const footR = 2.4 * footScale;
         if (other && other.dist < other.sample.hw + footR && other.sample.p.y > groundY + 1 && other.sample.p.y < topY - 1) continue;
-        const tall = h > 15;
-        pillarItems.push({ p: [px, groundY + h / 2, pz], s: [tall ? 1 : 0.45, h, tall ? 1 : 0.45] });
+        pillarItems.push({ p: [px, groundY + h / 2, pz], s: [footScale, h, footScale] });
         pillars++;
         maxPillarH = Math.max(maxPillarH, h);
       }

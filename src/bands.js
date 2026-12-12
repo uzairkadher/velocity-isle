@@ -11,7 +11,9 @@ import * as THREE from 'three';
  * (ox, oz) is added to the geometry's x/z to get world coordinates.
  */
 export function addBandAttributes(geo, near, ox = 0, oz = 0, cycle = 48) {
-  const P = geo.attributes.position, n = P.count;
+  const P = geo?.attributes?.position;
+  if (!P) { console.warn('[bands] addBandAttributes: geometry has no position attribute'); return; }
+  const n = P.count;
   const phase = new Float32Array(n), dist = new Float32Array(n);
   const fallbackCycle = cycle > 0 && isFinite(cycle) ? cycle : 48;
   for (let i = 0; i < n; i++) {
@@ -25,7 +27,11 @@ export function addBandAttributes(geo, near, ox = 0, oz = 0, cycle = 48) {
 }
 
 /** A whole number of band pairs round a loop of length L, each close to `cycle` metres. */
-export function loopCycle(L, cycle = 48) { return L / Math.max(1, Math.round(L / cycle)); }
+export function loopCycle(L, cycle = 48) {
+  if (!(L > 0) || !Number.isFinite(L)) return Number.isFinite(cycle) && cycle > 0 ? cycle : 48;
+  if (!(cycle > 0) || !Number.isFinite(cycle)) cycle = 48;
+  return L / Math.max(1, Math.round(L / cycle));
+}
 
 /**
  * Patch a MeshStandardMaterial to draw the bands.
@@ -36,8 +42,14 @@ export function loopCycle(L, cycle = 48) { return L / Math.max(1, Math.round(L /
 export function bandMaterial(mat, o = {}) {
   const near = isFinite(o.near) ? o.near : 70;
   const far = isFinite(o.far) && o.far > near ? o.far : near + 40;
+  // a NaN/Infinity lift used to be baked straight into the fragment shader
+  const lift = Number.isFinite(o.lift) ? Math.min(5, Math.max(-0.9, o.lift)) : 0.7;
   const flat = Array.isArray(o.colors) && o.colors.length >= 2;
+  // chain any existing shader patch instead of silently replacing it
+  const prevCompile = mat.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ? mat.onBeforeCompile : null;
+  const prevKey = mat.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey ? mat.customProgramCacheKey : null;
   mat.onBeforeCompile = (sh) => {
+    if (prevCompile) prevCompile(sh);
     sh.uniforms.uBandA = { value: new THREE.Color(flat ? o.colors[0] : 0xffffff) };
     sh.uniforms.uBandB = { value: new THREE.Color(flat ? o.colors[1] : 0xffffff) };
     sh.vertexShader = 'attribute float aBand;\nattribute float aBandDist;\nvarying float vBand;\nvarying float vBandDist;\n' +
@@ -49,12 +61,12 @@ export function bandMaterial(mat, o = {}) {
   // the same step as the flat bands, in linear colour: darker ground gets lighter bands,
   // pale ground (snow, sand, concrete) darker ones
   float bandLum = dot(diffuseColor.rgb, vec3(0.2126, 0.7152, 0.0722));
-  vec3 bandCol = bandLum > 0.42 ? diffuseColor.rgb * mix(0.68, 0.86, smoothstep(0.5, 0.85, bandLum)) : min(diffuseColor.rgb * ${(1 + (o.lift ?? 0.7)).toFixed(3)} + 0.01, vec3(1.0));
+  vec3 bandCol = bandLum > 0.42 ? diffuseColor.rgb * mix(0.68, 0.86, smoothstep(0.5, 0.85, bandLum)) : min(diffuseColor.rgb * ${(1 + lift).toFixed(3)} + 0.01, vec3(1.0));
   diffuseColor.rgb = mix(diffuseColor.rgb, bandCol, bandOn);`}`);
   };
   // baked near/far/lift are part of the program, so they belong in the cache key too:
   // two band materials with different fade distances must not share one compiled program
-  mat.customProgramCacheKey = () => `bands-${flat ? 'flat' : 'lift'}-${near.toFixed(1)}-${far.toFixed(1)}-${(o.lift ?? 0.7).toFixed(3)}`;
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey() + '+' : ''}bands-${flat ? 'flat' : 'lift'}-${near.toFixed(1)}-${far.toFixed(1)}-${lift.toFixed(3)}`;
   mat.needsUpdate = true;
   return mat;
 }

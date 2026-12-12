@@ -2,7 +2,7 @@
 // their lane, slow for corners, queue behind each other and the player, pick a
 // turn at junctions, and are recycled as the player moves on.
 import * as THREE from 'three';
-import { buildCarLOD, setBrakeLights } from './carmodels.js';
+import { buildCarLOD, setBrakeLights, disposeCarMesh } from './carmodels.js';
 import { trafficReady, trafficSpeedFactor } from './glbcars.js';
 import { mulberry32 } from './world.js';
 import { specOf, contact, resolve, applyToCar, carBody } from './crash.js';
@@ -86,6 +86,7 @@ export class Traffic {
       const ready = TRAFFIC_SHAPES.filter((s) => trafficReady(s));
       if (ready.length) {
         shape = ready[Math.floor(this.rand() * ready.length)];
+        disposeCarMesh(mesh);   // substituted: free the abandoned car's per-car materials
         mesh = buildCarLOD(shape, color, this.hz.quality);
       }
     }
@@ -160,13 +161,26 @@ export class Traffic {
       if (maxCurv > 1e-4) target = Math.min(target, Math.sqrt(3.2 / maxCurv));
       // queue behind traffic in the same lane and direction
       for (const o of this.cars) {
-        if (o === car || o.road !== road || o.dir !== car.dir || Math.abs(o.lane - car.lane) > 2) continue;
-        let ds = (o.s - car.s) * car.dir * sp;
-        if (road.closed) { const L = N * sp; ds = ((ds % L) + L) % L; }
+        if (o === car) continue;
+        let ds, oSpeed;
+        if (o.knock) {
+          // A wreck's s/lane are frozen where it was hit; queue behind where
+          // it actually slid to, not behind the ghost of its old lane slot.
+          const dx = o.pos.x - car.pos.x, dz = o.pos.z - car.pos.z;
+          const fx = Math.sin(car.heading), fz = Math.cos(car.heading);
+          ds = dx * fx + dz * fz;
+          if (Math.abs(dx * -fz + dz * fx) > 2.6) continue;
+          oSpeed = 0;
+        } else {
+          if (o.road !== road || o.dir !== car.dir || Math.abs(o.lat - car.lat) > 2) continue;
+          ds = (o.s - car.s) * car.dir * sp;
+          if (road.closed) { const L = N * sp; ds = ((ds % L) + L) % L; }
+          oSpeed = o.speed;
+        }
         if (ds > 0 && ds < 45) {
           const gap = 7 + car.speed * 0.9;
-          if (ds < gap) target = Math.min(target, ds < 6 ? 0 : o.speed * 0.9);
-          else target = Math.min(target, o.speed + (ds - gap) * 0.3);
+          if (ds < gap) target = Math.min(target, ds < 6 ? 0 : oSpeed * 0.9);
+          else target = Math.min(target, oSpeed + (ds - gap) * 0.3);
         }
       }
       // the player ahead in our lane
@@ -197,7 +211,15 @@ export class Traffic {
       }
       // junctions: maybe turn onto the crossing road
       for (const j of W.roadJunctions[W.samples[road.i0].road]) {
-        const passed = car.dir > 0 ? (prevS < j.li && car.s >= j.li) : (prevS > j.li && car.s <= j.li);
+        // Wrap-aware crossing on closed roads: a junction at li=0 is crossed
+        // from s=N-eps to N+eps, which prevS < 0 could never satisfy.
+        let passed;
+        if (road.closed) {
+          const prevN = ((prevS % N) + N) % N;
+          const travelled = Math.abs(car.s - prevS);
+          const off = car.dir > 0 ? ((j.li - prevN) % N + N) % N : ((prevN - j.li) % N + N) % N;
+          passed = off > 0 && off <= travelled;
+        } else passed = car.dir > 0 ? (prevS < j.li && car.s >= j.li) : (prevS > j.li && car.s <= j.li);
         if (!passed || car.lastJunction === j.li) continue;
         car.lastJunction = j.li;
         if (this.rand() < 0.4) {
@@ -217,9 +239,13 @@ export class Traffic {
       // never did: after the first lap car.s > N and the junction test above
       // (j.li < N) could never pass again, so traffic stopped turning at
       // junctions. Wrap after the test, so a lap behaves like the first one.
-      if (road.closed) car.s = ((car.s % N) + N) % N;
+      // Re-read the road: a junction turn above may have switched it, and
+      // wrapping/recycling the new s against the OLD road teleported the car
+      // along its new road or recycled it on the spot at the junction.
+      const cur = car.road;
+      if (cur.closed) car.s = ((car.s % cur.n) + cur.n) % cur.n;
       // off the end of an open road: recycle
-      if (!road.closed && (car.s < 2 || car.s > road.n - 3)) { this._recycle(car); this.cars.splice(i, 1); continue; }
+      if (!cur.closed && (car.s < 2 || car.s > cur.n - 3)) { this._recycle(car); this.cars.splice(i, 1); continue; }
       this._placeMesh(car, dt);
       // wheels & lights
       car.spin += (car.speed / 0.36) * dt;
@@ -236,12 +262,12 @@ export class Traffic {
       if (!a.knock) continue;
       for (const b of this.cars) {
         if (b === a || (b.knock && b.knockId < a.knockId)) continue;
-        const A = this._body(a), B = this._body(b);
+        const A = this._body(a, this._bodyA || (this._bodyA = {})), B = this._body(b, this._bodyB || (this._bodyB = {}));
         const hit = contact(A, B);
         if (!hit) continue;
         const r = resolve(A, B, hit);
         a.pos.x = A.x; a.pos.z = A.z;
-        if (!r) { b.pos.x = B.x; b.pos.z = B.z; continue; }
+        if (!r) { this._syncSeparated(b, B); continue; }
         Object.assign(a.knock, { vx: A.vx, vz: A.vz, w: A.w, rest: 0 });
         this._knock(b, B, r);
       }
@@ -257,19 +283,19 @@ export class Traffic {
   _collidePlayer(dt) {
     const player = this.hz.car;
     this.nearMissCd -= dt;
-    const P = carBody(player); // resolve() keeps it in step with the player
+    const P = carBody(player, this._bodyP || (this._bodyP = {})); // resolve() keeps it in step with the player
     for (const c of this.cars) {
       const dx = player.pos.x - c.pos.x, dz = player.pos.z - c.pos.z;
       // Gate on the bodies' reach, not a fixed 6 m: a bus (hl 5.5) touches a
       // long player car at ~8.3 m centre distance, long before 6 m.
       const reach = P.hl + c.crash.hl + 1;
       if (dx * dx + dz * dz > reach * reach) continue;
-      const T = this._body(c);
+      const T = this._body(c, this._bodyT || (this._bodyT = {}));
       const hit = contact(P, T);
       if (hit) {
         const r = resolve(P, T, hit);
         player.pos.x = P.x; player.pos.z = P.z;
-        if (!r) continue;
+        if (!r) { this._syncSeparated(c, T); continue; } // separating: T was still pushed out of overlap
         applyToCar(player, P, r.dvA, r.dwA);
         this._knock(c, T, r);
       } else if (this.nearMissCd <= 0 && player.speed > 18 && !c.knock && Math.hypot(dx, dz) < 4.2) {
@@ -280,16 +306,36 @@ export class Traffic {
   }
 
   /** A traffic car as a crash body: driving its lane, or sliding free after a hit. */
-  _body(c) {
+  _body(c, out) {
     const k = c.knock, S = c.crash;
-    return { x: c.pos.x, z: c.pos.z, h: c.heading, vx: k ? k.vx : Math.sin(c.heading) * c.speed, vz: k ? k.vz : Math.cos(c.heading) * c.speed, w: k ? k.w : 0, m: S.m, I: S.I, hl: S.hl, hw: S.hw };
+    const b = out || {};
+    b.x = c.pos.x; b.z = c.pos.z; b.h = c.heading;
+    b.vx = k ? k.vx : Math.sin(c.heading) * c.speed; b.vz = k ? k.vz : Math.cos(c.heading) * c.speed;
+    b.w = k ? k.w : 0; b.m = S.m; b.I = S.I; b.hl = S.hl; b.hw = S.hw;
+    return b;
+  }
+
+  /** Write a resolve() separation back to a traffic car. A driving car's pos
+   * is recomputed from s/lat every frame, so the push must move s/lat too or
+   * it is erased next frame and the overlap re-triggers forever. */
+  _syncSeparated(c, T) {
+    const dx = T.x - c.pos.x, dz = T.z - c.pos.z;
+    c.pos.x = T.x; c.pos.z = T.z;
+    if (c.knock || (!dx && !dz)) return;
+    const W = this.W, road = c.road;
+    const samp = W.samples[W.roadWrap(road, road.i0 + Math.round(c.s), true)];
+    c.s += (dx * samp.t.x + dz * samp.t.z) / W.spacing;
+    c.lat += dx * samp.n.x + dz * samp.n.z;
+    c.lat = Math.max(-samp.hw - 2, Math.min(samp.hw + 2, c.lat));
+    if (road.closed) c.s = ((c.s % road.n) + road.n) % road.n;
+    else c.s = Math.max(2, Math.min(road.n - 3, c.s));
   }
 
   _knock(c, T, r) {
-    c.pos.x = T.x; c.pos.z = T.z;
-    if (c.knock) { Object.assign(c.knock, { vx: T.vx, vz: T.vz, w: T.w, rest: 0 }); return; }
+    if (c.knock) { c.pos.x = T.x; c.pos.z = T.z; Object.assign(c.knock, { vx: T.vx, vz: T.vz, w: T.w, rest: 0 }); return; }
     // a nudge at parking speed: it just brakes; anything harder knocks it out of its lane
-    if (r.dvB < 1.2 && r.dwB < 0.3) { c.speed = Math.max(0, T.vx * Math.sin(c.heading) + T.vz * Math.cos(c.heading)); return; }
+    if (r.dvB < 1.2 && r.dwB < 0.3) { this._syncSeparated(c, T); c.speed = Math.max(0, T.vx * Math.sin(c.heading) + T.vz * Math.cos(c.heading)); return; }
+    c.pos.x = T.x; c.pos.z = T.z;
     c.knock = { vx: T.vx, vz: T.vz, w: T.w, rest: 0, idx: this.W.roadWrap(c.road, c.road.i0 + Math.round(c.s), true) };
     c.knockId = ++this.knocks;
     c.speed = 0; c.brake = true;

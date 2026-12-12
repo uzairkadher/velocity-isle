@@ -16,6 +16,7 @@ function mulberry32(a) {
 
 export function buildScenery(track, quality = 'high') {
   const g = new THREE.Group();
+  if (!track?.samples?.length || !track.bounds || !track.theme) return g;   // no samples: nothing safe to build (C27)
   const th = track.theme;
   const rand = mulberry32(track.def.id.length * 7919 + track.count);
   const highQ = quality !== 'low';
@@ -36,7 +37,7 @@ export function buildScenery(track, quality = 'high') {
   }
   terrainGeo.computeVertexNormals();
   const cycle = track.open ? 48 : loopCycle(track.length);
-  addBandAttributes(terrainGeo, (x, z) => { const n = track.nearestGlobal(x, z); return { s: n.idx * track.spacing, dist: n.dist, cycle }; }, cx, cz);
+  addBandAttributes(terrainGeo, (x, z) => { const n = track.nearestGlobal(x, z); return { s: (n.idx >= 0 ? n.idx : 0) * track.spacing, dist: n.dist, cycle }; }, cx, cz);
   const terrain = new THREE.Mesh(terrainGeo, bandMaterial(new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 }), { colors: bandColors(th.ground) }));
   terrain.position.set(cx, 0, cz);
   terrain.receiveShadow = true;
@@ -63,6 +64,8 @@ export function buildScenery(track, quality = 'high') {
 
   // Trees, bushes and boulders: scattered over the land, plus a band along the
   // roadside where they frame the view
+  const vegCells = new Set();   // 20 m grid of planted positions, for building overlap checks (C26)
+  const noteVeg = (list) => { for (const [x, z] of list) vegCells.add(`${Math.floor(x / 20)},${Math.floor(z / 20)}`); };
   if (th.biome) {
     const area = (extent + 500) * (extent + 500) / (1500 * 1500);
     const count = Math.round(Math.min(1600, Math.max(200, (highQ ? 420 : 160) * area)));
@@ -95,10 +98,15 @@ export function buildScenery(track, quality = 'high') {
         (tree ? roadside : under).push([x, z, (tree ? 0.85 : 0.8) + rand() * (tree ? 0.55 : 0.9), rand() * Math.PI * 2, hAt(x, z)]);
       }
     }
+    noteVeg(positions); noteVeg(roadside); noteVeg(under);
     addVegetation(g, th.biome, positions.concat(roadside), highQ, 'trees');
     addVegetation(g, th.biome, under, highQ, 'under');
   }
 
+  // Grandstand centre (built below) so buildings can avoid it (C26)
+  const s0pre = track.samples[0];
+  const standCx = s0pre.p.x + s0pre.n.x * -1 * (s0pre.wall + 12);
+  const standCz = s0pre.p.z + s0pre.n.z * -1 * (s0pre.wall + 12);
   // Buildings for city theme
   if (th.buildings) {
     const boxes = [];
@@ -110,7 +118,17 @@ export function buildScenery(track, quality = 'high') {
       const w = 14 + rand() * 22, d = 14 + rand() * 22;
       if (!farFromTrack(x, z, track.wallOffset + Math.max(w, d) * 0.75 + 4)) continue;
       if (boxes.some(o => Math.abs(o.x - x) < (o.w + w) / 2 + 3 && Math.abs(o.z - z) < (o.d + d) / 2 + 3)) continue;
-      boxes.push({ x, z, w, d, h: 18 + rand() * 90, hue: rand(), y: hAt(x, z) });
+      if (th.water != null && z + d / 2 > b.maxZ + 60) continue;   // no towers in the water band (C26)
+      if (Math.hypot(x - standCx, z - standCz) < Math.max(w, d) / 2 + 36) continue;   // clear of the grandstand
+      let vegHit = false;
+      for (let gx = Math.floor((x - w / 2) / 20); gx <= Math.floor((x + w / 2) / 20) && !vegHit; gx++)
+        for (let gz = Math.floor((z - d / 2) / 20); gz <= Math.floor((z + d / 2) / 20); gz++)
+          if (vegCells.has(`${gx},${gz}`)) { vegHit = true; break; }
+      if (vegHit) continue;   // no trees inside towers (C26)
+      // Ground on the lowest corner so no side floats on a slope (C26);
+      // the box is buried 4 m below y in addBuildings.
+      const yMin = Math.min(hAt(x, z), hAt(x - w / 2, z - d / 2), hAt(x + w / 2, z - d / 2), hAt(x - w / 2, z + d / 2), hAt(x + w / 2, z + d / 2));
+      boxes.push({ x, z, w, d, h: 18 + rand() * 90, hue: rand(), y: yMin });
     }
     addBuildings(g, boxes, rand);
     addStreetLights(g, track, highQ);
@@ -119,30 +137,53 @@ export function buildScenery(track, quality = 'high') {
   // Grandstand near start line
   const s0 = track.samples[0];
   const stand = buildGrandstand(th, rand);
-  const side = -1; // right side of the track
+  let side = -1; // right side of the track
+  if (th.water != null && s0.p.z + s0.n.z * side * (s0.wall + 12) > b.maxZ + 60) side = 1;   // keep it out of the water (C26)
   stand.position.set(s0.p.x + s0.n.x * side * (s0.wall + 12), s0.p.y - 0.3, s0.p.z + s0.n.z * side * (s0.wall + 12));
   stand.rotation.y = s0.heading + Math.PI / 2 * side;
   g.add(stand);
 
-  // Sponsor boards scattered along the outside
-  const boardMat = new THREE.MeshStandardMaterial({ map: makeBoardTexture(rand), roughness: 0.7 });
+  // Sponsor boards scattered along the outside. The 10 m width runs ALONG
+  // the road (yaw = heading + 90 deg) facing it; the old yaw put the width
+  // across the road with the inner metre inside the wall line (C15).
   const boardGeo = new THREE.BoxGeometry(10, 2.2, 0.3);
-  const boards = [], o = new THREE.Object3D();
+  const boardGroups = [[], [], []], postMats = [], o = new THREE.Object3D();
   // step is at least 1: floor(count/14) is 0 for a track under 14 samples, which would loop forever
   for (let i = 0; i < track.count; i += Math.max(1, Math.floor(track.count / 14))) {
     const s = track.samples[i];
     const sd = rand() > 0.5 ? 1 : -1;
-    o.position.set(s.p.x + s.n.x * sd * (s.wall + 4), s.p.y + 1.0, s.p.z + s.n.z * sd * (s.wall + 4));
-    o.rotation.y = s.heading;
+    const bx = s.p.x + s.n.x * sd * (s.wall + 4), bz = s.p.z + s.n.z * sd * (s.wall + 4);
+    if (th.water != null && bz > b.maxZ + 60) continue;
+    const near = track.nearestGlobal(bx, bz);
+    if (near.idx >= 0 && near.dist < (track.samples[near.idx]?.wall ?? track.wallOffset) + 2) continue;   // clear of other track parts
+    o.position.set(bx, s.p.y + 1.35, bz);
+    o.rotation.set(0, s.heading + Math.PI / 2, 0);
     o.updateMatrix();
-    boards.push(o.matrix.clone());
+    boardGroups[(boardGroups[0].length + boardGroups[1].length + boardGroups[2].length) % 3].push(o.matrix.clone());
+    for (const along of [-4, 4]) {
+      o.position.set(bx + s.t.x * along, s.p.y + 0.6, bz + s.t.z * along);
+      o.rotation.set(0, 0, 0);
+      o.updateMatrix();
+      postMats.push(o.matrix.clone());
+    }
   }
-  // every board is the same box and material: one instanced draw call for all of them
-  const bm = new THREE.InstancedMesh(boardGeo, boardMat, boards.length);
-  boards.forEach((m, i) => bm.setMatrixAt(i, m));
-  bm.computeBoundingSphere();
-  bm.castShadow = highQ;
-  g.add(bm);
+  // three sponsor textures, one instanced draw call each, plus instanced posts
+  boardGroups.forEach((boards) => {
+    if (!boards.length) return;
+    const bm = new THREE.InstancedMesh(boardGeo,
+      new THREE.MeshStandardMaterial({ map: makeBoardTexture(rand), roughness: 0.7 }), boards.length);
+    boards.forEach((m, i) => bm.setMatrixAt(i, m));
+    bm.computeBoundingSphere();
+    bm.castShadow = highQ;
+    g.add(bm);
+  });
+  if (postMats.length) {
+    const posts = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.09, 0.11, 1.6, 6),
+      new THREE.MeshStandardMaterial({ color: 0x8a8f99, roughness: 0.5, metalness: 0.4 }), postMats.length);
+    postMats.forEach((m, i) => posts.setMatrixAt(i, m));
+    posts.computeBoundingSphere();
+    g.add(posts);
+  }
 
   // Mint CC0 scenery (palms, lamps, cones, fence, ...): instanced GLB props.
   // No-op until the templates preload; the race still works without them.
@@ -178,6 +219,7 @@ function addBuildings(g, boxes, rand) {
     box.translate(bx.x, y0 + bx.h / 2 - 2, bx.z);
     const uv = box.attributes.uv;
     for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * ru, uv.getY(i) * rv);   // the window repeat, baked in
+    for (let i = 8; i < 12; i++) uv.setXY(i, 0.01, 0.01);   // +y roof face: plain dark texel, no window repeat (C25)
     const col = new Float32Array(uv.count * 3);
     for (let i = 0; i < uv.count; i++) col.set([c.r, c.g, c.b], i * 3);
     box.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -262,7 +304,9 @@ function addStreetLights(g, track, highQ) {
     const bx = s.p.x + s.n.x * sd * (s.wall + 1.2), bz = s.p.z + s.n.z * sd * (s.wall + 1.2), y = s.p.y;
     const reach = Math.min(5, s.wall * 0.4);   // arm reaches out over the road
     const hx = bx - s.n.x * sd * reach, hz = bz - s.n.z * sd * reach;
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.18, 8, 6), poleMat); pole.position.set(bx, y + 4, bz); holder.add(pole);
+    const baseY = Math.min(y, track.terrainHeight(bx, bz));   // pole reaches shoulder terrain, never floats (C25)
+    const poleH = (y + 8) - baseY;
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.18, poleH, 6), poleMat); pole.position.set(bx, baseY + poleH / 2, bz); holder.add(pole);
     const arm = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, reach), poleMat);
     arm.position.set((bx + hx) / 2, y + 7.9, (bz + hz) / 2); arm.lookAt(hx, y + 7.9, hz); holder.add(arm);
     const head = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.18, 0.45), headMat);
@@ -295,15 +339,20 @@ function addStreetLights(g, track, highQ) {
 
 function buildGrandstand(th, rand) {
   const g = new THREE.Group();
-  const base = new THREE.Mesh(new THREE.BoxGeometry(60, 1, 14), new THREE.MeshStandardMaterial({ color: 0x777c88 }));
-  base.position.y = 0.5; g.add(base);
+  // Base slab extends under the roof posts (z 12) and all rows (C25).
+  const base = new THREE.Mesh(new THREE.BoxGeometry(60, 1, 26), new THREE.MeshStandardMaterial({ color: 0x777c88 }));
+  base.position.set(0, 0.5, 5); g.add(base);
   const seatColors = [0xff6b1a, 0x2f7bff, 0xffd23f, 0x3ddc84];
+  const rowGeo = new THREE.BoxGeometry(60, 1.2, 2.2);
+  const rowMats = seatColors.map(c => new THREE.MeshStandardMaterial({ color: c }));
+  const crowdGeo = new THREE.SphereGeometry(0.35, 5, 5);
+  const crowdMat = new THREE.MeshStandardMaterial({ color: 0xffffff });
   for (let r = 0; r < 6; r++) {
-    const row = new THREE.Mesh(new THREE.BoxGeometry(60, 1.2, 2.2), new THREE.MeshStandardMaterial({ color: seatColors[r % seatColors.length] }));
+    const row = new THREE.Mesh(rowGeo, rowMats[r % seatColors.length]);
     row.position.set(0, 1.6 + r * 1.1, -2 + r * 2.1);
     g.add(row);
     // crowd dots
-    const crowd = new THREE.InstancedMesh(new THREE.SphereGeometry(0.35, 5, 5), new THREE.MeshStandardMaterial({ color: 0xffffff }), 40);
+    const crowd = new THREE.InstancedMesh(crowdGeo, crowdMat, 40);
     const m = new THREE.Matrix4(); const c = new THREE.Color();
     // crowd dots — AUD5-LOW-08: hues are palette-only (orange, yellow,
     // green, teal, blue, plus white). A full random hue put off-palette dots
@@ -320,8 +369,10 @@ function buildGrandstand(th, rand) {
   }
   const roof = new THREE.Mesh(new THREE.BoxGeometry(62, 0.6, 18), new THREE.MeshStandardMaterial({ color: 0xdddddd, side: THREE.DoubleSide }));
   roof.position.set(0, 10, 4); roof.rotation.x = 0.15; g.add(roof);
+  const postGeo = new THREE.CylinderGeometry(0.3, 0.3, 10, 6);
+  const postMat = new THREE.MeshStandardMaterial({ color: 0x8a8f99 });
   for (const x of [-28, 0, 28]) {
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.3, 10, 6), new THREE.MeshStandardMaterial({ color: 0x8a8f99 }));
+    const post = new THREE.Mesh(postGeo, postMat);
     post.position.set(x, 5, 12); g.add(post);
   }
   return g;

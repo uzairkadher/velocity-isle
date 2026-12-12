@@ -7,7 +7,7 @@
 // the item snaps to on its road (sturdier when a road's shape changes).
 
 export const WORLD_HALF = 3000;   // half-size of the square the island sits in
-export const SEA_Z = 2600;        // the south coast (the island's other coasts: see COAST)
+export const SEA_Z = 2600;        // south superellipse half-size; wobble pushes the actual south coast to z~2670 at x=0 (see COAST/coastDist)
 export const SEA_LEVEL = -7;
 
 /**
@@ -40,8 +40,9 @@ export const REGIONS = [
 
 /**
  * Mountain peaks: Gaussian bumps added to baseHeight in World.baseHeight.
- * Each is >= 300 m from every road (sigma 90-100 m, so the bump at the
- * nearest road sample is under ~2 m and no road grade changes materially).
+ * Measured nearest-road distances: Frostpeak Summit 35 m (observatory/
+ * hiking -- the bump is the summit the road climbs, by design), West Peak
+ * 292 m, North Ridge 353 m. Sigma 90-100 m.
  * Frostpeak Summit is the island's highest point and the observatory site.
  */
 export const PEAKS = [
@@ -69,13 +70,15 @@ export const ZONES = [
 
 /**
  * Drivable tunnels: a road stretch through a ridge, built as a tube over the
- * road's samples in horizon.js. k0/k1 are sample indices along the road.
+ * road's samples in horizon.js. at0/at1 are points on the road (the World
+ * snaps them to sample indices, so they follow the road if its shape
+ * changes); k0/k1 are the equivalent sample indices, kept as fallback.
  * Frostpeak Tunnel is the long one (pass road, ~336 m, rise up to 62 m);
  * Meridian Tunnel is the spine road's northern ridge stretch (~236 m).
  */
 export const TUNNELS = [
-  { name: 'Frostpeak Tunnel', road: 'pass', k0: 184, k1: 352 },
-  { name: 'Meridian Tunnel', road: 'spine', k0: 2337, k1: 2455 },
+  { name: 'Frostpeak Tunnel', road: 'pass', k0: 184, k1: 352, at0: [-634, -2053], at1: [-541, -2138] },
+  { name: 'Meridian Tunnel', road: 'spine', k0: 2337, k1: 2455, at0: [42, -2279], at1: [-38, -2501] },
 ];
 
 /**
@@ -89,7 +92,9 @@ export const TUNNELS = [
  */
 export const RIVER = {
   name: 'Isle River',
-  points: [[300, -2400], [500, -1800], [300, -1200], [0, -600], [-200, 0], [-400, 600], [-600, 1200], [-800, 1800], [-900, 2300]],
+  // extended past the coast road, west of the airport strip, into the sea:
+  // ending at (-900, 2300) left the ribbon stopping 408 m inland on dry land
+  points: [[300, -2400], [500, -1800], [300, -1200], [0, -600], [-200, 0], [-400, 600], [-600, 1200], [-800, 1800], [-900, 2300], [-1020, 2480], [-1080, 2680]],
   width: 18, depth: 3,
 };
 export const LAKES = [

@@ -38,6 +38,7 @@ function hash(x, z, k = 0) {
  */
 function part(geo, color, { top = null, jitter = 0, seed = 1, scale = null, at = null, rotY = 0, rotZ = 0, rotX = 0 } = {}) {
   let g = geo.index ? geo.toNonIndexed() : geo;
+  if (g !== geo) geo.dispose();   // source was never uploaded; free it explicitly (C27)
   if (scale) g.scale(scale[0], scale[1], scale[2]);
   if (jitter) {
     const p = g.attributes.position;
@@ -246,11 +247,16 @@ function pick(table, r) {
  * `biome` is a key of TREES/UNDER (or an old tree kind: pine, round, palm, cactus).
  * `layer` 'trees' or 'under' (bushes and boulders).
  */
+const finitePos = (p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) &&
+  Number.isFinite(p[2]) && p[2] > 0 && Number.isFinite(p[3] ?? 0) && Number.isFinite(p[4] ?? 0);
+
 export function addVegetation(g, biome, positions, highQ, layer = 'trees') {
   biome = Object.prototype.hasOwnProperty.call(KIND_BIOME, biome) ? KIND_BIOME[biome] : biome;
   const tables = layer === 'under' ? UNDER : TREES;
   const table = Object.prototype.hasOwnProperty.call(tables, biome) ? tables[biome] : null;
-  if (!table || !positions.length) return;
+  if (!table || !Array.isArray(positions) || !positions.length) return;
+  positions = positions.filter(finitePos);   // NaN tuples would NaN the instance matrices (C27)
+  if (!positions.length) return;
   const groups = new Map();
   for (const p of positions) {
     const name = pick(table, hash(p[0], p[1], layer === 'under' ? 5 : 1));
@@ -283,20 +289,7 @@ export function addVegetation(g, biome, positions, highQ, layer = 'trees') {
  * `parts` ([[biome, positions, layer], ...]) instead of one per species and layer. Used for
  * the open world's terrain chunks, where instancing per species meant a few hundred calls.
  */
-function vegetationMeshLayer(parts, highQ, wantLayer) {
-  const items = [];
-  for (const [biomeIn, positions, layer] of parts) {
-    const biome = Object.prototype.hasOwnProperty.call(KIND_BIOME, biomeIn) ? KIND_BIOME[biomeIn] : biomeIn;
-    const tables = layer === 'under' ? UNDER : TREES;
-    const table = Object.prototype.hasOwnProperty.call(tables, biome) ? tables[biome] : null;
-    if (!table) continue;
-    for (const p of positions) {
-      const geo = species(pick(table, hash(p[0], p[1], layer === 'under' ? 5 : 1)));
-      if (geo) items.push([geo, p, layer]);
-    }
-  }
-  const layerItems = items.filter(([, , layer]) => layer === wantLayer);
-  items.length = 0; items.push(...layerItems);
+function vegetationMeshLayer(items, highQ, wantLayer) {
   if (!items.length) return null;
   let n = 0;
   for (const [g] of items) n += g.attributes.position.count;
@@ -333,8 +326,24 @@ function vegetationMeshLayer(parts, highQ, wantLayer) {
 
 /** Baked vegetation, split by layer so shadow rules match addVegetation. Returns a Mesh or Group. */
 export function vegetationMesh(parts, highQ) {
-  const layers = [...new Set(parts.map(([, , layer]) => layer || 'trees'))];
-  const meshes = layers.map((layer) => vegetationMeshLayer(parts, highQ, layer)).filter(Boolean);
+  // Single scan bucketing by layer (C27): the old code rescanned every part
+  // once per layer, redoing the hash/pick work.
+  const byLayer = new Map();
+  for (const [biomeIn, positions, layerIn] of parts || []) {
+    const layer = layerIn || 'trees';
+    const biome = Object.prototype.hasOwnProperty.call(KIND_BIOME, biomeIn) ? KIND_BIOME[biomeIn] : biomeIn;
+    const tables = layer === 'under' ? UNDER : TREES;
+    const table = Object.prototype.hasOwnProperty.call(tables, biome) ? tables[biome] : null;
+    if (!table || !Array.isArray(positions)) continue;
+    if (!byLayer.has(layer)) byLayer.set(layer, []);
+    const items = byLayer.get(layer);
+    for (const p of positions) {
+      if (!finitePos(p)) continue;
+      const geo = species(pick(table, hash(p[0], p[1], layer === 'under' ? 5 : 1)));
+      if (geo) items.push([geo, p, layer]);
+    }
+  }
+  const meshes = [...byLayer.entries()].map(([layer, items]) => vegetationMeshLayer(items, highQ, layer)).filter(Boolean);
   if (!meshes.length) return null;
   if (meshes.length === 1) return meshes[0];
   const group = new THREE.Group();

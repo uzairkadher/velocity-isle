@@ -31,10 +31,16 @@ export class Batcher {
   static canBatch(o) {
     if (!o.isMesh || o.isInstancedMesh || o.isBatchedMesh || o.isSkinnedMesh || Array.isArray(o.material)) return false;
     if (o.visible === false || o.renderOrder !== 0 || (o.layers && o.layers.mask !== 1)) return false;
+    // Transparent pieces sort by the batch's origin, not their own depth (G19).
+    if (o.material.transparent) return false;
     const g = o.geometry;
     if (!g || !g.attributes.position || Object.keys(g.morphAttributes || {}).length) return false;
     // Groups / a partial drawRange would be drawn whole (or not at all) in a batch.
     if (g.groups && g.groups.length > 1) return false;
+    if (g.groups && g.groups.length === 1) {
+      const full = g.index ? g.index.count : g.attributes.position.count;
+      if (g.groups[0].start !== 0 || g.groups[0].count !== full) return false;   // one partial group (G4)
+    }
     const dr = g.drawRange;
     if (dr && (dr.start !== 0 || dr.count !== Infinity)) return false;
     return true;
@@ -46,6 +52,7 @@ export class Batcher {
    */
   add(geo, material, castShadow, receiveShadow) {
     if (this.disposed) return { dead: true };
+    if (!geo?.attributes?.position || !material) throw new TypeError('Batcher.add: geometry with position and a material are required');
     const indexed = !!geo.index;
     // Attribute layout, not just names: BatchedMesh throws when same-named
     // attributes differ in itemSize/normalized (e.g. vec3 vs vec4 colour).
@@ -54,6 +61,7 @@ export class Batcher {
     const key = [material.uuid, castShadow, receiveShadow, indexed, layout].join('|');
     const vc = geo.attributes.position.count, ic = indexed ? geo.index.count : 0;
     let b = this.batches.get(key);
+    const fresh = !b;
     if (!b) {
       const bm = new THREE.BatchedMesh(START_N, Math.max(MIN_V, bucket(vc) * 2), Math.max(MIN_I, bucket(ic) * 2), material);
       bm.frustumCulled = false;            // the batch's own bounds go stale as chunks stream; each piece is culled instead
@@ -62,33 +70,46 @@ export class Batcher {
       b = { bm, nextV: 0, nextI: 0, created: 0, freeInst: 0, pool: [] };
       this.batches.set(key, b);
     }
-    if (!geo.boundingSphere) geo.computeBoundingSphere();
-    // reuse the smallest free slot it fits in
-    let best = -1;
-    for (let i = 0; i < b.pool.length; i++) {
-      const s = b.pool[i];
-      if (s.rv >= vc && s.ri >= ic && (best < 0 || s.rv < b.pool[best].rv)) best = i;
-    }
-    let slot;
-    if (best >= 0) {
-      slot = b.pool[best];
-      b.pool[best] = b.pool[b.pool.length - 1]; b.pool.pop();
-      b.bm.setGeometryAt(slot.id, geo);
-    } else {
-      const rv = bucket(vc), ri = indexed ? bucket(ic) : -1;
-      const needV = b.nextV + rv, needI = b.nextI + Math.max(0, ri);
-      if (rv > b.bm.unusedVertexCount || (indexed && ri > b.bm.unusedIndexCount)) {
-        // grow by a quarter (setGeometrySize copies the data into bigger buffers: rare)
-        const capV = b.nextV + b.bm.unusedVertexCount, capI = b.nextI + b.bm.unusedIndexCount;
-        b.bm.setGeometrySize(Math.max(needV, Math.ceil(capV * 1.25)), Math.max(needI, Math.ceil(capI * 1.25)));
+    let slot = null;
+    try {
+      if (!geo.boundingSphere) geo.computeBoundingSphere();
+      // reuse the smallest free slot it fits in
+      let best = -1;
+      for (let i = 0; i < b.pool.length; i++) {
+        const s = b.pool[i];
+        if (s.rv >= vc && s.ri >= ic && (best < 0 || s.rv < b.pool[best].rv)) best = i;
       }
-      slot = { id: b.bm.addGeometry(geo, rv, ri), rv, ri: Math.max(0, ri) };
-      b.nextV = needV; b.nextI = needI;
+      if (best >= 0) {
+        slot = b.pool[best];
+        b.pool[best] = b.pool[b.pool.length - 1]; b.pool.pop();
+        b.bm.setGeometryAt(slot.id, geo);
+      } else {
+        const rv = bucket(vc), ri = indexed ? bucket(ic) : -1;
+        const needV = b.nextV + rv, needI = b.nextI + Math.max(0, ri);
+        if (rv > b.bm.unusedVertexCount || (indexed && ri > b.bm.unusedIndexCount)) {
+          // grow by a quarter (setGeometrySize copies the data into bigger buffers: rare)
+          const capV = b.nextV + b.bm.unusedVertexCount, capI = b.nextI + b.bm.unusedIndexCount;
+          b.bm.setGeometrySize(Math.max(needV, Math.ceil(capV * 1.25)), Math.max(needI, Math.ceil(capI * 1.25)));
+        }
+        slot = { id: b.bm.addGeometry(geo, rv, ri), rv, ri: Math.max(0, ri) };
+        b.nextV = needV; b.nextI = needI;
+      }
+      if (b.freeInst === 0 && b.created >= b.bm.maxInstanceCount) b.bm.setInstanceCount(b.bm.maxInstanceCount * 2);
+      const inst = b.bm.addInstance(slot.id);
+      if (b.freeInst > 0) b.freeInst--; else b.created++;
+      return { b, slot, inst };
+    } catch (e) {
+      // Roll back what this call consumed (G20): a slot with no instance goes
+      // back to the pool for reuse; a batch this call created and left empty
+      // is freed. (If addGeometry itself throws inside BatchedMesh, its
+      // internal reservation stays orphaned but unusedVertexCount accounts
+      // for it, so later capacity checks stay correct.)
+      if (slot) b.pool.push(slot);
+      if (fresh && b.created - b.freeInst === 0 && !b.pool.length) {
+        b.bm.removeFromParent(); b.bm.dispose(); this.batches.delete(key);
+      }
+      throw e;
     }
-    if (b.freeInst === 0 && b.created >= b.bm.maxInstanceCount) b.bm.setInstanceCount(b.bm.maxInstanceCount * 2);
-    const inst = b.bm.addInstance(slot.id);
-    if (b.freeInst > 0) b.freeInst--; else b.created++;
-    return { b, slot, inst };
   }
 
   /** Take a piece out of its batch; its slot is kept for the next piece that fits. */
@@ -125,7 +146,7 @@ export class Batcher {
    * `skip`, stay. Returns the handles.
    */
   absorb(group, materials, skip = null) {
-    if (this.disposed) return [];
+    if (this.disposed || group.visible === false) return [];   // an invisible root must not resurrect (G4)
     const handles = [], moved = [];
     group.updateMatrixWorld(true);
     group.traverse((o) => {
@@ -134,8 +155,17 @@ export class Batcher {
       // a chunk's own geometry is transformed in place (it is freed right after); a shared one is copied
       const shared = !!o.geometry.userData.shared;
       const geo = shared ? o.geometry.clone() : o.geometry;
-      if (!o.matrixWorld.equals(IDENTITY)) { geo.applyMatrix4(o.matrixWorld); geo.boundingSphere = null; }
-      handles.push(this.add(geo, o.material, o.castShadow, o.receiveShadow));
+      const movedMatrix = !o.matrixWorld.equals(IDENTITY);
+      if (movedMatrix) { geo.applyMatrix4(o.matrixWorld); geo.boundingSphere = null; }
+      try {
+        handles.push(this.add(geo, o.material, o.castShadow, o.receiveShadow));
+      } catch (e) {
+        // Leave this mesh unbatched and untransformed so a retry is safe (G20).
+        console.warn('[batcher] absorb skipped a mesh:', e);
+        if (shared) geo.dispose();
+        else if (movedMatrix) { geo.applyMatrix4(o.matrixWorld.clone().invert()); geo.boundingSphere = null; }
+        return;
+      }
       geo.dispose();
       moved.push(o);
     });

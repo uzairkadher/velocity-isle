@@ -33,7 +33,26 @@ export class UI {
       this._padCount = pads.length;
       if (this.rerender && !this.el.classList.contains('empty')) this.rerender();
     });
+    // Chips/swatches are plain divs (button-fit layout); make them keyboard
+    // operable centrally: show() gives them tabindex/role/aria-pressed, and
+    // Enter/Space here activates the focused one through its click handler.
+    this.el.addEventListener('keydown', (e) => {
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      const el = e.target.closest?.('.chip, .swatch');
+      if (!el || el.classList.contains('disabled')) return;
+      e.preventDefault();
+      if (e.repeat) return;
+      const sig = this._kbFocusSig = UI._chipSig(el);   // show() restores focus after a re-render
+      setTimeout(() => { if (this._kbFocusSig === sig) this._kbFocusSig = null; }, 5000);
+      el.click();
+    });
     this.initAbout();
+  }
+
+  static _chipSig(el) {
+    return [el.classList.contains('swatch') ? 'swatch' : 'chip',
+      ...Object.entries(el.dataset).sort().map(([k, v]) => `${k}=${v}`),
+      el.title || '', el.textContent.trim()].join('|');
   }
 
   /** Set the browser-tab title: '' restores the SEO title (main menu). */
@@ -142,6 +161,20 @@ export class UI {
     this.el.className = 'screen' + (transparent ? ' transparent' : '') + (cls ? ' ' + cls : '');
     this.el.innerHTML = html;
     this.el.querySelectorAll('button').forEach(b => b.addEventListener('click', () => this.app.audio.click()));
+    // Keyboard/screen-reader operation for chip/swatch divs (see constructor).
+    // No layout change: attributes only; the :focus-visible style already exists.
+    this.el.querySelectorAll('.chip, .swatch').forEach(el => {
+      if (el.classList.contains('disabled')) { el.setAttribute('aria-disabled', 'true'); return; }
+      el.tabIndex = 0;
+      el.setAttribute('role', 'button');
+      el.setAttribute('aria-pressed', el.classList.contains('active') ? 'true' : 'false');
+      if (!el.textContent.trim()) el.setAttribute('aria-label', el.title || 'Colour');
+    });
+    if (this._kbFocusSig) {
+      const sig = this._kbFocusSig; this._kbFocusSig = null;
+      const el = [...this.el.querySelectorAll('.chip, .swatch')].find(c => UI._chipSig(c) === sig);
+      if (el) el.focus({ preventScroll: true });
+    }
   }
 
   on(selector, event, fn) {
@@ -239,6 +272,7 @@ export class UI {
 
   // ------------------------------------------------------------ Main menu
   mainMenu() {
+    this.app._invalidateRaceStart?.();   // reaching the menu cancels a race start still waiting
     this.rerender = null;
     // Split screen needs a screen two players can share: not offered on a phone (each half would be
     // a ~375 px strip with the HUD over the car). Tablets and computers keep it.
@@ -446,13 +480,13 @@ export class UI {
     const selectedMissing = /^pad\d+$/.test(current || '') && !list.some(c => c.id === current);
     // SEC-001: control names can be gamepad device names, which are untrusted: escape them.
     const chips = list.map(c => `<div class="chip ${current === c.id ? 'active' : ''}" ${attr} data-id="${c.id}" title="${escapeHtml(c.keys)}">${escapeHtml(c.name)}${c.sub ? ` <span class="badge done">${escapeHtml(c.sub)}</span>` : ''}</div>`);
-    if (selectedMissing) chips.push(`<div class="chip active" ${attr} data-id="${current}" title="Reconnect the controller">${escapeHtml(getControl(current).name)} <span class="badge locked">disconnected</span></div>`);
+    if (selectedMissing) chips.push(`<div class="chip active" ${attr} data-id="${escapeHtml(current)}" title="Reconnect the controller">${escapeHtml(getControl(current).name)} <span class="badge locked">disconnected</span></div>`);
     const hint = pads.length === 0
       ? '<div class="meta ctl-hint" style="margin-top:6px">No gamepad detected. Plug one in and press any button on it; it will appear here.</div>'
       : `<div class="meta ctl-hint" style="margin-top:6px">${pads.length} gamepad${pads.length > 1 ? 's' : ''} detected.</div>`;
     // At <=380 px the chip row becomes a select (same options, same state):
     // six chips need four rows in a 220 px card, a select needs one.
-    const sel = `<select class="ctl-sel" ${attr} aria-label="Controls">${list.map(c => `<option value="${c.id}" ${current === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}${selectedMissing ? `<option value="${current}" selected>${escapeHtml(getControl(current).name)} (disconnected)</option>` : ''}</select>`;
+    const sel = `<select class="ctl-sel" ${attr} aria-label="Controls">${list.map(c => `<option value="${c.id}" ${current === c.id ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('')}${selectedMissing ? `<option value="${escapeHtml(current)}" selected>${escapeHtml(getControl(current).name)} (disconnected)</option>` : ''}</select>`;
     return `<div class="chips ctl-chips">${chips.join('')}</div>${sel}${hint}`;
   }
 
@@ -537,6 +571,7 @@ export class UI {
    * opts.onClose drives away.
    */
   garage(opts = {}) {
+    this._gxScrolledCar = null;   // fresh strip each visit: scroll the selected car into view once
     const app = this.app, p = app.profile, stage = opts.stage;
     // H8: market prices — when the systems module is live (it is whenever
     // the garage is open from free roam), the dealer shows and charges the
@@ -858,20 +893,18 @@ export class UI {
     this.on('[data-trange]', 'change', () => app.save());
   }
 
-  /** Touch-control settings over a paused race: from the pause menu, or the first time someone
-   * drives on a touch screen (firstRun) so they pick a layout before starting. */
-  touchSettings(opts = {}) {
-    const first = !!opts.firstRun;
+  /** Touch-control settings over a paused race, from the pause menu. (First
+   * drive uses the default layout; see App._touchGuard.) */
+  touchSettings() {
     this.show(`
       <div class="panel">
-        <div class="row between"><h2>${first ? 'Choose your controls' : 'Touch controls'}</h2>${first ? '' : '<button class="small ghost" data-back>← Back</button>'}</div>
-        ${first ? '<div class="meta touch-first-meta" style="margin:-4px 0 10px">You can change this any time from the pause menu.</div>' : ''}
+        <div class="row between"><h2>Touch controls</h2><button class="small ghost" data-back>← Back</button></div>
         ${this._touchFields()}
-        <div class="row end" style="margin-top:14px"><button class="primary" data-resume data-drive style="min-width:200px">${first ? 'Start driving' : 'Resume'}</button></div>
+        <div class="row end" style="margin-top:14px"><button class="primary" data-resume data-drive style="min-width:200px">Resume</button></div>
       </div>`, { title: 'Touch controls' });
     this.on('[data-back]', 'click', () => this.pause());
     this.on('[data-resume]', 'click', () => { if (this.app.paused) this.app.togglePause(); else this.hide(); });
-    this._bindTouchFields(() => this.touchSettings(opts));
+    this._bindTouchFields(() => this.touchSettings());
   }
 
   /** Live gamepad readout on the settings screen; stops itself when the panel goes away. */
@@ -1008,10 +1041,19 @@ export class UI {
     this.rerender = null;
     this.show('', { transparent: true, title: 'Map' });
     this.el.classList.add('fullbleed');
-    this.worldMap = new WorldMap(this.el, {
-      hz, app, fromPause,
-      onClose: () => { this.worldMap = null; if (fromPause) { this.mapOpen = false; this.el.classList.remove('fullbleed'); this.pause(); } else app.closeMap(); },
-    });
+    try {
+      this.worldMap = new WorldMap(this.el, {
+        hz, app, fromPause,
+        onClose: () => { this.worldMap = null; if (fromPause) { this.mapOpen = false; this.el.classList.remove('fullbleed'); this.pause(); } else app.closeMap(); },
+      });
+    } catch (e) {
+      // A constructor throw (e.g. terrain OOM) must not strand a touch player
+      // on a blank paused screen with no close button.
+      console.warn('[map] could not build', e);
+      this.worldMap = null; this.mapOpen = false; this.el.classList.remove('fullbleed');
+      this.toast('The map could not load. Please try again.');
+      if (fromPause) this.pause(); else app.closeMap();
+    }
   }
 
   // ------------------------------------------------------------ Results

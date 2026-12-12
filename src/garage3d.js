@@ -5,6 +5,7 @@
 // tuning shop a workshop with tyre stacks and a lift.
 import * as THREE from 'three';
 import { buildCarMesh, disposeCarMesh } from './carmodels.js';
+import { glbReady, isGlbShape } from './glbcars.js';
 import { releaseShadowTextures } from './scenekit.js';
 
 const THEMES = {
@@ -36,7 +37,7 @@ export class GarageStage {
    */
   constructor(renderer, type = 'hq') {
     this.renderer = renderer;
-    this.type = THEMES[type] ? type : 'hq';
+    this.type = Object.prototype.hasOwnProperty.call(THEMES, type) ? type : 'hq';
     const T = this.theme = THEMES[this.type];
     this.owned = [];   // geometries / materials / textures this stage made (car meshes are not: they share templates)
     const scene = this.scene = new THREE.Scene();
@@ -44,7 +45,9 @@ export class GarageStage {
     scene.fog = new THREE.Fog(T.bg, T.fog[0], T.fog[1]);
     scene.add(new THREE.HemisphereLight(...T.hemi));
     const key = new THREE.DirectionalLight(0xffffff, T.key);
-    key.position.set(4, 11, 7); key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
+    key.position.set(4, 11, 7); key.castShadow = true;
+    const shadowSize = Math.min(2048, renderer.capabilities?.maxTextureSize || 2048);
+    key.shadow.mapSize.set(shadowSize, shadowSize);
     Object.assign(key.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 1, far: 40 });
     key.shadow.camera.updateProjectionMatrix();
     key.shadow.bias = -0.0004;
@@ -96,7 +99,8 @@ export class GarageStage {
     this.vel = 0;              // its spin speed after you let go (rad/s)
     this.idle = 0;             // seconds since you last touched it: it starts turning by itself again
     this.inset = { left: 0, bottom: 0 };
-    this.meshes = new Map();   // `${shape}:${color}` -> car mesh, reused when you flick back
+    this.fit = 1;              // until the first successful resize()
+    this.meshes = new Map();   // `${shape}:${color}:${glb}` -> car mesh, reused when you flick back
     this.current = null; this.pop = 1;
     this._bind();
     this.resize();
@@ -209,13 +213,21 @@ export class GarageStage {
 
   /** Put this car (shape id, 0xRRGGBB paint) on the turntable. */
   show(shape, color) {
-    const key = `${shape}:${color}`;
+    // Readiness is part of the key: a procedural stand-in cached before the
+    // GLB landed must not shadow the real model once it loads.
+    const key = `${shape}:${color}:${isGlbShape(shape) && glbReady(shape) ? 1 : 0}`;
     if (this.current && this.current.userData.key === key) return;
     let m = this.meshes.get(key);
     if (!m) {
       m = buildCarMesh(shape, color, 'high');
       m.userData.key = key;
-      m.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+      m.traverse(o => {
+        if (!o.isMesh) return;
+        const role = !Array.isArray(o.material) ? o.material?.userData?.role : null;
+        // Glow halos and transparent decals must not cast a solid rectangle.
+        o.castShadow = !(o.material?.transparent || role === 'glow' || role === 'plate' || role === 'num');
+        o.receiveShadow = true;
+      });
       this.meshes.set(key, m);
     } else {
       // Cache hit: most recently used — move it to the end so eviction below
@@ -240,7 +252,7 @@ export class GarageStage {
   }
 
   /** Screen space the menus cover, in CSS px: the car is framed in the rest. */
-  setInset(left = 0, bottom = 0) { this.inset = { left, bottom }; this.resize(); }
+  setInset(left = 0, bottom = 0) { this.inset = { left: Number.isFinite(left) ? Math.max(0, left) : 0, bottom: Number.isFinite(bottom) ? Math.max(0, bottom) : 0 }; this.resize(); }
 
   resize() {
     const el = this.renderer.domElement;
@@ -255,6 +267,7 @@ export class GarageStage {
   }
 
   update(dt) {
+    dt = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0;
     if (!this.drag) {
       this.idle += dt;
       // a flick keeps it turning and slows down; after a few quiet seconds it turns slowly by itself
@@ -310,10 +323,11 @@ export class GarageStage {
     };
     const up = (e) => {
       if (!pts.delete(e.pointerId)) return;
+      const heldMs = performance.now() - lastT;   // measure before resyncing lastT below
       pinch = 0; lastT = performance.now();   // remaining pointer resyncs from its stored position, no jump/flick
       if (!pts.size) {
         this.drag = false; pinch = 0; this.idle = 0;
-        if (performance.now() - lastT > 80) this.vel = 0;   // held still before letting go: no flick
+        if (heldMs > 80) this.vel = 0;   // held still before letting go: no flick
         this.vel = Math.max(-6, Math.min(6, this.vel));
       }
     };

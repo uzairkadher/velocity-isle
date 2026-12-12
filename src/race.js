@@ -103,7 +103,10 @@ export class Race {
     // samples / ~9 KB, so the local ghost store stays far inside its budget.
     if (this.recording) {
       const need = Math.floor(t / this.recording.step);
-      while (this.recording.samples.length <= need) this.recording.samples.push([+p.pos.x.toFixed(1), +p.pos.z.toFixed(1), +p.heading.toFixed(2)]);
+      // Cap: a lap that never completes (idle/wrong-way) grew ~18k samples/hr
+      // and any time jump backfilled every missed slot in one frame.
+      if (t > 600 || need > 3000) this.recording = null;
+      else while (this.recording.samples.length <= need) this.recording.samples.push([+p.pos.x.toFixed(1), +p.pos.z.toFixed(1), +p.heading.toFixed(2)]);
     }
     const g = this.ghostData;
     if (!g || !g.samples.length) { this.ghost.visible = false; return; }
@@ -206,8 +209,20 @@ export class Race {
   /** Move a player car back onto the track facing the right way. */
   resetCar(car) {
     const s = this.track.samples[car.trackIdx];
+    const prevProgress = car.progress;
     car.place(s.p.x, s.p.z, s.heading, s.p.y);
     car.wrongWay = false;
+    // trackIdx is a nearest-index window: on self-approaching layouts it can
+    // sit on a later part of the circuit. A reset must not ratify that jump:
+    // clamp the armed sector to the sector actually occupied (never ahead),
+    // and never let progress move forward from the reset itself.
+    if (!this.track.open) {
+      const sector = this.track.sectorOf(car.trackIdx);
+      car.nextSector = Math.min(car.nextSector, Math.min(this.track.sectorCount, sector + 1));
+      car.progress = Math.min(prevProgress, (car.lap - 1) * this.track.count + this.track.progressAt(car.pos, car.trackIdx));
+    } else {
+      car.progress = Math.min(prevProgress, this.track.progressAt(car.pos, car.trackIdx));
+    }
   }
 
   update(dt) {
@@ -264,8 +279,10 @@ export class Race {
       this._collideCars();
     }
 
-    // Laps / progress / ranking
-    for (const car of this.cars) this._lapLogic(car);
+    // Laps / progress / ranking. Not during countdown: a car nudged/rolling
+    // across the line before GO must not arm lap++/finished (lapStart resets
+    // at GO, the lap count would not).
+    if (live) for (const car of this.cars) this._lapLogic(car);
     this._rank();
     this._updateDynamic(dt);
 
@@ -301,7 +318,11 @@ export class Race {
       oi++;
     });
     others.length = oi;
-    if (!this.attract) this.audio.updateCrowd(others, { x: cam0.position.x, z: cam0.position.z, rx: e[0] / rl, rz: e[2] / rl }, this.players.length > 1 ? 0.7 : 1);
+    if (!this.attract) {
+      const L = this._listener || (this._listener = {});
+      L.x = cam0.position.x; L.z = cam0.position.z; L.rx = e[0] / rl; L.rz = e[2] / rl;
+      this.audio.updateCrowd(others, L, this.players.length > 1 ? 0.7 : 1);
+    }
 
     // Shadow camera follows the players, snapped to shadow-map texels so edges don't shimmer
     const focus = this.tmp.copy(this.players[0].pos); if (this.players.length > 1) focus.add(this.players[1].pos).multiplyScalar(0.5);
@@ -479,7 +500,7 @@ export class Race {
       name: c.name, isPlayer: c.isPlayer, playerIndex: c.playerIndex, color: c.color, rank: c.rank,
       finished: c.finished, time: c.finished ? c.finishTime : null, bestLap: isFinite(c.bestLap) ? c.bestLap : null,
       laps: c.finished ? this.config.laps : Math.max(0, c.lap - 1),
-      stagePct: this.track.open ? Math.round(100 * Math.max(0, Math.min(1, (c.trackIdx - this.track.startIdx) / (this.track.finishIdx - this.track.startIdx)))) : null,
+      stagePct: this.track.open ? (this.track.finishIdx > this.track.startIdx ? Math.round(100 * Math.max(0, Math.min(1, (c.trackIdx - this.track.startIdx) / (this.track.finishIdx - this.track.startIdx)))) : 0) : null,
     }));
   }
 

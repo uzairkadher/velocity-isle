@@ -19,6 +19,14 @@ export const TREASURE_SPOTS = [
 ];
 
 let rng = mulberry32(20261210);
+const builtGroups = new WeakMap();   // scene -> its missing-places group, replaced on rebuild (G17)
+
+function disposeGroup(group) {
+  group.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    for (const m of [].concat(o.material || [])) { if (m.map) m.map.dispose(); m.dispose(); }
+  });
+}
 
 function makeHelpers(THREE) {
   const mats = new Map();
@@ -329,6 +337,9 @@ export function buildMissing(scene, W, THREE) {
     fp(t.id, t.x, t.z, 3);
   }
 
+  const prev = builtGroups.get(scene);
+  if (prev && prev !== group) { scene.remove(prev); disposeGroup(prev); }   // rebuild replaces, never duplicates (G17)
+  builtGroups.set(scene, group);
   scene.add(group);
   return group;
 }

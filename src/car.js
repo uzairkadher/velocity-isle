@@ -99,8 +99,9 @@ export class Car {
   }
 
   place(x, z, heading, y = 0) {
-    this.pos.set(x, y + 0.12, z);
-    this.heading = heading;
+    // A non-finite placement (corrupt save) must not NaN the car forever.
+    this.pos.set(Number.isFinite(x) ? x : 0, (Number.isFinite(y) ? y : 0) + 0.12, Number.isFinite(z) ? z : 0);
+    this.heading = Number.isFinite(heading) ? heading : 0;
     this.pitch = 0;
     this.vf = this.vr = 0;
     this.yawRate = 0; this.latAccel = 0; this.longAccel = 0;
@@ -109,6 +110,7 @@ export class Car {
     // No stale input/impact state after a reset. The nitro meter is a
     // resource, not stale state: refilling it here would make reset a refill.
     this.steer = 0; this.offroad = false; this.parked = false;
+    this.reverseTimer = 0; this.stuckTimer = 0; this.wrongWay = false; this.autopilot = false; this.lastSteer = 0;
     this.wallHit = 0; this.wallHitPeak = 0; this.carHit = 0; this.nitroBoosting = false;
     this.input = { throttle: 0, brake: 0, steer: 0, handbrake: false, nitro: false };
     this.vel.set(0, 0, 0);
@@ -123,7 +125,7 @@ export class Car {
     const { track } = env;
     const s = this.stats;
     const inp = this.input;
-    if (!env.live) { inp.throttle = 0; inp.brake = 0; inp.steer = 0; inp.handbrake = false; }
+    if (!env.live) { inp.throttle = 0; inp.brake = 0; inp.steer = 0; inp.handbrake = true; inp.nitro = false; } // countdown: holding brake, no boost held over GO
 
     // Smooth steering: quick to apply, quicker to release, and gentler at speed
     const target = clamp(inp.steer, -1, 1);
@@ -367,7 +369,7 @@ export class Car {
     } else {
       this.pos.y = groundY;
       this.pitch += (-Math.atan(grade) - this.pitch) * Math.min(1, dt * 12);
-      this.vf -= 9.81 * grade * 0.6 * dt;
+      if (env.live) this.vf -= 9.81 * grade * 0.6 * dt; // held on the grid: slope gravity must not roll cars before GO
     }
 
     // Wrong way detection
@@ -414,7 +416,9 @@ export function makeGhost(shape, color, quality) {
   m.traverse((o) => {
     if (o.isMesh) {
       const ms = Array.isArray(o.material) ? o.material : [o.material];
-      o.material = ms.map((mm) => { const c = mm.clone(); c.transparent = true; c.opacity = 0.35; c.depthWrite = false; return c; });
+      // Ghost clones are per-ghost, not shared: clear the flag clone() copies
+      // from shared/folded originals or disposeScene skips (leaks) them.
+      o.material = ms.map((mm) => { const c = mm.clone(); delete c.userData.shared; c.transparent = true; c.opacity = 0.35; c.depthWrite = false; return c; });
       if (o.material.length === 1) o.material = o.material[0];
       o.castShadow = false; o.receiveShadow = false;
     }

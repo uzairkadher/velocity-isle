@@ -16,7 +16,7 @@ export function driveAI(car, ctx, dt) {
   // Un-stick routine: reverse briefly while steering the other way.
   if (car.reverseTimer > 0) {
     car.reverseTimer -= dt;
-    inp.throttle = 0; inp.brake = 1; inp.steer = -(car.lastSteer || (track.lateral(car.pos, car.trackIdx) >= 0 ? 0.5 : -0.5)); inp.handbrake = false;
+    inp.throttle = 0; inp.brake = 1; inp.steer = Math.abs(car.lastSteer) > 0.2 ? -car.lastSteer : (track.lateral(car.pos, car.trackIdx) >= 0 ? -0.5 : 0.5); inp.handbrake = false;
     return;
   }
   if (car.stuckTimer > 1.6) { car.reverseTimer = 1.1; car.stuckTimer = 0; inp.throttle = 0; inp.brake = 0; inp.steer = 0; inp.handbrake = false; return; }
@@ -55,7 +55,7 @@ export function driveAI(car, ctx, dt) {
   const diff = wrapAngle(desired - car.heading);
   let steer = clamp(-diff * 2.6, -1, 1);
   // tiny human-like wobble
-  car.aiPhase = (car.aiPhase || Math.random() * 100) + dt;
+  car.aiPhase = ((car.aiPhase || Math.random() * 100) + dt) % (Math.PI * 2 / 1.7); // wrap: sin(aiPhase*1.7) is periodic, float precision is not
   steer += Math.sin(car.aiPhase * 1.7) * 0.03;
   inp.steer = clamp(steer, -1, 1);
   car.lastSteer = inp.steer;

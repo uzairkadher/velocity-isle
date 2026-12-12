@@ -124,7 +124,8 @@ const RIDGE_FRAG = /* glsl */`
  */
 function makeClouds(cover, seed) {
   const rand = mulberry32(seed);
-  const n = Math.min(MAX_CLOUDS, Math.round(cover * 46));
+  const cov = isFinite(cover) ? Math.min(1, Math.max(0, cover)) : 0;
+  const n = Math.min(MAX_CLOUDS, Math.round(cov * 46));
   const c = [], p = [];
   for (let i = 0; i < MAX_CLOUDS; i++) c.push(new THREE.Vector4());
   for (let i = 0; i < MAX_CLOUDS * PUFFS; i++) p.push(new THREE.Vector4());
@@ -170,6 +171,9 @@ export function buildSky(scene, th, seed = 99) {
   dome.renderOrder = -1000;
   dome.name = 'sky';
   scene.add(dome);
+  // The dome replaces any background; free a replaced texture unless it is
+  // shared with another scene (userData.shared, the disposeScene convention).
+  if (scene.background?.isTexture && !scene.background.userData.shared) scene.background.dispose();
   scene.background = null;
   return dome;
 }

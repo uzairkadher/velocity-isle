@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Input, getControl, connectedPads, TOUCH_DEFAULTS } from './input.js';
+import { Input, getControl, TOUCH_DEFAULTS } from './input.js';
 import { AudioSystem } from './audio.js';
 import { UI } from './ui.js';
 import { disposeCarMesh } from './carmodels.js';
@@ -158,7 +158,8 @@ class App {
     // The portal's mute button wins over the in-game volume; an ad freezes the
     // simulation and silences the game while it is on screen.
     this._siteMuted = false;
-    this._adPaused = false;
+    this._adActive = 0;        // ads currently on screen (count: late + next ad can overlap)
+    this._adCausedPause = false; // the ad (not the player) paused the game, so the ad ending resumes it
     platform.onMute((muted) => { this._siteMuted = muted; this.audio.setSiteMuted(muted); });
     platform.onAdStart(() => this._pauseForAd());
     platform.onAdEnd(() => this._resumeFromAd());
@@ -236,20 +237,29 @@ class App {
 
   /** An ad is on screen: freeze the simulation and silence the game. */
   _pauseForAd() {
+    this._adActive = (this._adActive || 0) + 1;
     const live = this.race || this.horizon;
-    this._adPaused = !!(live && !this.paused);
-    if (live && !this.paused) { this.paused = true; live.setPaused(true); }
+    // A finished race is already frozen behind the results screen (engines
+    // stopped): mute only, never claim the pause, or the ad ending would
+    // unpause it and restart the engines behind the results.
+    const finished = this.race && this.race.state === 'finished';
+    if (live && !this.paused && !finished) { this.paused = true; live.setPaused(true); this._adCausedPause = true; }
     this.audio.setSiteMuted(true);
   }
 
   /** The ad ended: only resume if the ad paused us, and keep the site mute as it was. */
   _resumeFromAd() {
+    this._adActive = Math.max(0, (this._adActive || 0) - 1);
+    if (this._adActive > 0) return;   // another ad is still up: stay frozen and muted
     this.audio.setSiteMuted(!!this._siteMuted);
-    if (!this._adPaused) return;
-    this._adPaused = false;
+    if (!this._adCausedPause) return;  // the player had paused before the ad: stay paused
+    this._adCausedPause = false;
     const live = this.race || this.horizon;
     if (live) { this.paused = false; live.setPaused(false); }
   }
+
+  /** Police are actively wanted: teleporting away would farm the escape reward. */
+  _wantedActive() { return !!(this.horizon && this.horizon.systems && this.horizon.systems.wanted > 0); }
 
   // A showroom with the player's current car, shown behind the menus.
   _buildIdleScene() {
@@ -379,8 +389,8 @@ class App {
     if (this.race || this.horizon) {
       this._touchGuard();
       let pauseKey = this.input.justPressed('Escape') || this.input.touch.pause;
-      for (const pd of connectedPads()) if (this.input.read('none', pd.index, -1).pause) pauseKey = true;
-      if (pauseKey && !this._adPaused && !this.input.editing && !(this.race && this.race.state === 'finished')) {
+      if (this.input.padStartPressed()) pauseKey = true;
+      if (pauseKey && !this._adActive && !this.input.editing && !(this.race && this.race.state === 'finished')) {
         if (this.ui.mapOpen) { if (this.ui.worldMap) this.ui.worldMap.close(); else this.closeMap(); }
         else if (this.ui.worldPanelClose) this.ui.worldPanelClose();   // garage / championship screen over the world
         else this.togglePause();
@@ -532,6 +542,7 @@ class App {
     platform.gameplayStop();
     let closed = false;
     const close = () => {
+      if (this._adActive) return;   // an ad is up: closing must not unpause behind it
       if (closed) return;   // double-tap / stale handler: run once only
       closed = true;
       if (this.ui.worldPanelClose === close) this.ui.worldPanelClose = null;
@@ -562,14 +573,14 @@ class App {
       document.body.classList.add('in-garage');   // hides the driving HUD
       this.ui.skeletonScreen('Garage');
       setTimeout(() => {
-        if (this._garageGen !== gen || !this.ui.worldPanelClose) return;   // stale call, or the panel was closed already
+        if (this._garageGen !== gen || this.ui.worldPanelClose !== close) return;   // stale call, or this panel was closed/replaced already
         _garageMod().then(({ GarageStage }) => {
-          if (this._garageGen !== gen || !this.ui.worldPanelClose) return;
+          if (this._garageGen !== gen || this.ui.worldPanelClose !== close) return;
           this.garage3d = new GarageStage(this.renderer, marker.type);
           this.ui.garage({ inWorld: true, mode: marker.type, name: marker.name, stage: this.garage3d, onClose: close });
         }).catch((e) => {
           console.warn('[garage] could not load', e);
-          if (this._garageGen === gen && this.ui.worldPanelClose) { this.ui.toast('The garage could not load. Please try again.'); close(); }
+          if (this._garageGen === gen && this.ui.worldPanelClose === close) { this.ui.toast('The garage could not load. Please try again.'); close(); }
         });
       }, 60);
     }, () => {
@@ -580,13 +591,14 @@ class App {
   }
 
   openSeries(marker) {
-    this._worldPanel((close) => this.ui.seriesPanel(marker.series, { onClose: close, onRace: () => { this.ui.worldPanelClose = null; this.paused = false; this.horizon.setPaused(false); platform.gameplayStart(); this.startWorldSeriesRace(marker); } }));
+    this._worldPanel((close) => this.ui.seriesPanel(marker.series, { onClose: close, onRace: () => { if (this._adActive) return; this.ui.worldPanelClose = null; this.paused = false; this.horizon.setPaused(false); platform.gameplayStart(); this.startWorldSeriesRace(marker); } }));
   }
 
   /** Pause menu → "Go to garage": fast travel to Festival HQ and open it. */
   goToGarage() {
     const hz = this.horizon;
-    if (!hz) return;
+    if (!hz || this._adActive) return;
+    if (this._wantedActive()) { this.ui.toast('Lose the police first'); return; }
     this.paused = false;
     hz.setPaused(false);
     this.ui.hide();
@@ -689,7 +701,7 @@ class App {
     // AUD5-LOW-05: starting is async (preloads first); a second call while a
     // build is in flight would build the world twice and dispose the first
     // mid-flight. Drop re-entrant starts; the player can retry once it lands.
-    if (this._startingHorizon) return;
+    if (this._startingHorizon || this._adActive) return;
     this._startingHorizon = true;
     this._showPlayLoading('Loading scenery…');
     // let the overlay paint before the waits below (the menu hides behind it)
@@ -721,6 +733,12 @@ class App {
         onLevel: () => this._refreshIdleCars(),
       });
       await hz.init((phase) => this._setPlayPhase(phase));
+      // Paint the map/radar terrain layer now, under the loading overlay:
+      // its first use was the first radar draw, freezing the first driving
+      // frame. Best-effort: on failure the radar/map builds it as before.
+      this._setPlayPhase('Painting the map…');
+      await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+      try { const { terrainLayer } = await import('./worldmap.js'); terrainLayer(hz.world); } catch (e) { /* radar/map retries */ }
       this.horizon = hz;
       this.paused = false;
       platform.gameplayStart();
@@ -766,6 +784,7 @@ class App {
   }
 
   quitHorizon() {
+    this._invalidateRaceStart();
     if (this.horizon) this.horizon.saveState();
     this.disposeHorizon();
     this.paused = false;
@@ -781,6 +800,7 @@ class App {
   }
 
   disposeHorizon() {
+    this._demoWarmed = false;   // next menu visit re-arms the demo's 8 s idle wait
     this._closeGarageStage();
     if (this.horizon) { this.horizon.dispose(); this.horizon = null; }
     this.renderer.setScissorTest(false);
@@ -810,7 +830,8 @@ class App {
   setWaypoint(marker) { if (this.horizon) this.horizon.setWaypoint(marker); }
 
   fastTravel(marker) {
-    if (!this.horizon) return;
+    if (!this.horizon || this._adActive) return;
+    if (this._wantedActive()) { this.ui.toast('Lose the police first'); return; }
     this.horizon.teleportTo(marker);
     this.closeMap();
   }
@@ -819,8 +840,9 @@ class App {
     // AUD5-LOW-05: same guard as startHorizon — starting is async, so a
     // second call while a build is in flight would build the race twice and
     // dispose the first mid-flight. Drop re-entrant starts.
-    if (this._startingRace) return false;
+    if (this._startingRace || this._adActive) return false;
     this._startingRace = true;
+    const gen = this._raceStartGen || 0;   // navigating away during the wait cancels this start
     this._showPlayLoading('Building race…');
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
     try {
@@ -828,6 +850,7 @@ class App {
       // PERF: same as startHorizon — no _deferredSoon wait; only the Mint
       // scenery is waited for (capped), the other cars/traffic swap in async.
       await this._mintReadySoon();
+      if ((this._raceStartGen || 0) !== gen) return false;   // player left during the wait: do not yank them back
       this.disposeRace();
       // Store copies: Race/restart mutations must not rewrite the restart config.
       this.lastRaceConfig = {
@@ -838,6 +861,7 @@ class App {
       this.ui.hide();
       this.audio.init();
       const { Race } = await _raceMod();
+      if ((this._raceStartGen || 0) !== gen) return false;
       this.race = new Race({ renderer: this.renderer, config, input: this.input, audio: this.audio, onFinish: (results) => this.onRaceFinished(results) });
       this.paused = false;
       platform.gameplayStart();
@@ -934,6 +958,7 @@ class App {
   }
 
   quitRace() {
+    this._invalidateRaceStart();
     if (this.horizon) return this.returnToHorizon();
     this.disposeRace();
     this.paused = false;
@@ -943,6 +968,7 @@ class App {
 
   /** Leave a finished race and show a menu screen ('menu' | 'career'). */
   leaveRace(where = 'menu') {
+    this._invalidateRaceStart();
     // championships are raced from the world, so they go back to it
     if (where === 'horizon' || (where === 'career' && this.horizon)) return this.returnToHorizon();
     this.disposeRace();
@@ -952,13 +978,17 @@ class App {
   }
 
   disposeRace() {
+    this._demoWarmed = false;   // next menu visit re-arms the demo's 8 s idle wait
     if (this.race) { this.race.dispose(); this.race = null; }
     this.renderer.setScissorTest(false);
     this.renderer.setViewport(0, 0, window.innerWidth, window.innerHeight);
   }
 
+  /** Cancel a race start still waiting on scenery (player navigated away). */
+  _invalidateRaceStart() { this._raceStartGen = (this._raceStartGen || 0) + 1; }
+
   togglePause() {
-    if (this._adPaused) return;   // only the ad ending resumes the game
+    if (this._adActive) return;   // only the ad ending resumes the game
     const live = this.race || this.horizon;
     if (!live) return;
     this.paused = !this.paused;
@@ -1127,7 +1157,7 @@ try {
       get screen() { return document.querySelector('.screen')?.className ?? ''; },
       get platform() { return platform.name; },
       get paused() { return !!window.app?.paused; },
-      get adActive() { return !!window.app?._adPaused; },
+      get adActive() { return !!(window.app?._adActive > 0); },
       pause() { const a = window.app, live = a?.race || a?.horizon; if (live && !a.paused) { a.paused = true; live.setPaused(true); } },
       resume() { const a = window.app, live = a?.race || a?.horizon; if (live && a.paused) { a.paused = false; live.setPaused(false); } },
     };

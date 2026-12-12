@@ -50,7 +50,7 @@ const MU = 0.35;            // body panel on body panel
 
 export function specOf(shape, extraMass = 0) {
   const s = Object.hasOwn(SPEC, shape) ? SPEC[shape] : DEFAULT; // '__proto__' is not a shape
-  const m = s.m + (Number.isFinite(extraMass) ? extraMass : 0);
+  const m = Math.max(100, s.m + (Number.isFinite(extraMass) ? extraMass : 0)); // m/I <= 0 would NaN every velocity resolve touches
   return { m, I: (m * (s.hl * s.hl + s.hw * s.hw)) / 3, hl: s.hl, hw: s.hw };
 }
 
@@ -60,17 +60,15 @@ export function crashShake(dv) { return Math.min(0.8, 0.05 + dv * 0.045); }
 /** Restitution for a closing speed (m/s). */
 export function restitution(vn) { return 0.08 + 0.37 * Math.exp(-Math.abs(vn) / 8); }
 
-function frame(b) {
-  const fx = Math.sin(b.h), fz = Math.cos(b.h);
-  return { fx, fz, rx: -fz, rz: fx };
-}
-
-function corners(b, f) {
-  const out = [];
+// Scratch corner buffers: contact() runs per near pair per substep, so it
+// must not allocate arrays/objects per call (only the result object).
+const _pts = new Float64Array(8), _ref = new Float64Array(8);
+function cornersInto(b, fx, fz, rx, rz, out) {
+  let i = 0;
   for (const a of [1, -1]) for (const c of [1, -1]) {
-    out.push({ x: b.x + f.fx * b.hl * a + f.rx * b.hw * c, z: b.z + f.fz * b.hl * a + f.rz * b.hw * c });
+    out[i++] = b.x + fx * b.hl * a + rx * b.hw * c;
+    out[i++] = b.z + fz * b.hl * a + rz * b.hw * c;
   }
-  return out;
 }
 
 /**
@@ -79,44 +77,55 @@ function corners(b, f) {
  */
 export function contact(A, B) {
   const dx = B.x - A.x, dz = B.z - A.z;
-  if (!Number.isFinite(dx + dz + A.h + B.h + A.hl + A.hw + B.hl + B.hw)) return null; // NaN must not spread
+  if (!Number.isFinite(dx + dz + A.h + B.h + A.hl + A.hw + B.hl + B.hw) || A.hl <= 0 || A.hw <= 0 || B.hl <= 0 || B.hw <= 0) return null; // NaN must not spread
   const reach = Math.hypot(A.hl, A.hw) + Math.hypot(B.hl, B.hw);
   if (dx * dx + dz * dz > reach * reach) return null;
-  const fa = frame(A), fb = frame(B);
-  const axes = [[fa.fx, fa.fz, 0], [fa.rx, fa.rz, 0], [fb.fx, fb.fz, 1], [fb.rx, fb.rz, 1]];
-  let best = null;
-  for (const [ux, uz, owner] of axes) {
-    const rA = A.hl * Math.abs(fa.fx * ux + fa.fz * uz) + A.hw * Math.abs(fa.rx * ux + fa.rz * uz);
-    const rB = B.hl * Math.abs(fb.fx * ux + fb.fz * uz) + B.hw * Math.abs(fb.rx * ux + fb.rz * uz);
+  const afx = Math.sin(A.h), afz = Math.cos(A.h), arx = -afz, arz = afx;
+  const bfx = Math.sin(B.h), bfz = Math.cos(B.h), brx = -bfz, brz = bfx;
+  let bestPen = Infinity, nx = 0, nz = 0, owner = 0;
+  for (let axis = 0; axis < 4; axis++) {
+    const ux = axis === 0 ? afx : axis === 1 ? arx : axis === 2 ? bfx : brx;
+    const uz = axis === 0 ? afz : axis === 1 ? arz : axis === 2 ? bfz : brz;
+    const rA = A.hl * Math.abs(afx * ux + afz * uz) + A.hw * Math.abs(arx * ux + arz * uz);
+    const rB = B.hl * Math.abs(bfx * ux + bfz * uz) + B.hw * Math.abs(brx * ux + brz * uz);
     const d = dx * ux + dz * uz;
     const o = rA + rB - Math.abs(d);
     if (o <= 0) return null;                       // a separating axis: no contact
-    if (!best || o < best.pen) { const sg = d < 0 ? -1 : 1; best = { nx: ux * sg, nz: uz * sg, pen: o, owner }; }
+    if (o < bestPen) { const sg = d < 0 ? -1 : 1; bestPen = o; nx = ux * sg; nz = uz * sg; owner = axis < 2 ? 0 : 1; }
   }
   // the deepest corner: one of B's inside A's face, or one of A's inside B's face
-  const { nx, nz, owner } = best;
-  const pts = owner === 0 ? corners(B, fb) : corners(A, fa);
+  if (owner === 0) cornersInto(B, bfx, bfz, brx, brz, _pts); else cornersInto(A, afx, afz, arx, arz, _pts);
   const sgn = owner === 0 ? 1 : -1;               // B's corners: least along n; A's: most along n
   let lo = Infinity;
-  for (const p of pts) lo = Math.min(lo, sgn * (p.x * nx + p.z * nz));
-  const level = pts.filter(p => sgn * (p.x * nx + p.z * nz) < lo + 0.12);
-  let px = level.reduce((a, p) => a + p.x, 0) / level.length, pz = level.reduce((a, p) => a + p.z, 0) / level.length;
-  if (level.length === 2) {
+  for (let i = 0; i < 8; i += 2) lo = Math.min(lo, sgn * (_pts[i] * nx + _pts[i + 1] * nz));
+  let px = 0, pz = 0, levelN = 0, ia = Infinity, ib = -Infinity;
+  const tx = -nz, tz = nx;
+  for (let i = 0; i < 8; i += 2) {
+    if (sgn * (_pts[i] * nx + _pts[i + 1] * nz) < lo + 0.12) {
+      px += _pts[i]; pz += _pts[i + 1]; levelN++;
+      const v = _pts[i] * tx + _pts[i + 1] * tz; if (v < ia) ia = v; if (v > ib) ib = v;
+    }
+  }
+  px /= levelN; pz /= levelN;
+  if (levelN === 2) {
     // face on face (a rear-end, nose to nose, side by side): the contact is the middle of
     // the stretch where the two faces overlap, so an offset hit still has its lever arm
-    const tx = -nz, tz = nx;
-    const ref = owner === 0 ? corners(A, fa) : corners(B, fb);
+    if (owner === 0) cornersInto(A, afx, afz, arx, arz, _ref); else cornersInto(B, bfx, bfz, brx, brz, _ref);
     let hiN = -Infinity;
-    for (const p of ref) hiN = Math.max(hiN, -sgn * (p.x * nx + p.z * nz));
-    const face = ref.filter(p => -sgn * (p.x * nx + p.z * nz) > hiN - 0.12);
-    const span = (q) => { const v = q.map(p => p.x * tx + p.z * tz); return [Math.min(...v), Math.max(...v)]; };
-    const [ia, ib] = span(level), [ra, rb] = face.length === 2 ? span(face) : [ia, ib];
+    for (let i = 0; i < 8; i += 2) hiN = Math.max(hiN, -sgn * (_ref[i] * nx + _ref[i + 1] * nz));
+    let ra = Infinity, rb = -Infinity, faceN = 0;
+    for (let i = 0; i < 8; i += 2) {
+      if (-sgn * (_ref[i] * nx + _ref[i + 1] * nz) > hiN - 0.12) {
+        faceN++; const v = _ref[i] * tx + _ref[i + 1] * tz; if (v < ra) ra = v; if (v > rb) rb = v;
+      }
+    }
+    if (faceN !== 2) { ra = ia; rb = ib; }
     const lo2 = Math.max(ia, ra), hi2 = Math.min(ib, rb);
     const mid = lo2 <= hi2 ? (lo2 + hi2) / 2 : (ia + ib) / 2;
     const cur = px * tx + pz * tz;
     px += tx * (mid - cur); pz += tz * (mid - cur);
   }
-  return { nx, nz, pen: best.pen, px, pz };
+  return { nx, nz, pen: bestPen, px, pz };
 }
 
 /**
@@ -125,7 +134,8 @@ export function contact(A, B) {
  * when the cars are already separating.
  */
 export function resolve(A, B, c) {
-  if (!Number.isFinite(c.pen + c.nx + c.nz + c.px + c.pz)) return null;
+  if (!c || !Number.isFinite(c.pen + c.nx + c.nz + c.px + c.pz)) return null;
+  if (!(A.m > 0) || !(B.m > 0) || !(A.I > 0) || !(B.I > 0) || !Number.isFinite(A.m + B.m + A.I + B.I + A.vx + A.vz + A.w + B.vx + B.vz + B.w)) return null;
   const iA = 1 / A.m, iB = 1 / B.m, iIA = 1 / A.I, iIB = 1 / B.I;
   // Separate the overlap, the lighter car moving more. Cap one step's
   // separation: at top speed a discrete step can land deep inside the other
@@ -175,10 +185,13 @@ export function resolve(A, B, c) {
 
 // ------------------------------------------------------------ Car (physics) bodies
 /** A crash body for a physics Car (see car.js). */
-export function carBody(car) {
+export function carBody(car, out) {
   if (!car._crash) car._crash = specOf(car.shape);
   const s = car._crash;
-  return { x: car.pos.x, z: car.pos.z, h: car.heading, vx: car.vel.x, vz: car.vel.z, w: car.yawRate, m: s.m, I: s.I, hl: s.hl, hw: s.hw };
+  const b = out || {};
+  b.x = car.pos.x; b.z = car.pos.z; b.h = car.heading; b.vx = car.vel.x; b.vz = car.vel.z;
+  b.w = car.yawRate; b.m = s.m; b.I = s.I; b.hl = s.hl; b.hw = s.hw;
+  return b;
 }
 
 /**
@@ -202,8 +215,9 @@ export function applyToCar(car, b, dv, dw) {
 }
 
 /** Collide two physics Cars; returns the crash numbers or null. */
+const _bodyA = {}, _bodyB = {}; // scratch: collideCars is not re-entrant
 export function collideCars(a, b) {
-  const A = carBody(a), B = carBody(b);
+  const A = carBody(a, _bodyA), B = carBody(b, _bodyB);
   const c = contact(A, B);
   if (!c) return null;
   const r = resolve(A, B, c);

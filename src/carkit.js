@@ -71,7 +71,15 @@ function resample(pts, n) {
  */
 export class Loft {
   constructor(stations, o = {}) {
+    // Degenerate model data must fail loudly here, not as NaN vertices that
+    // poison bounding spheres and shadow rendering downstream.
+    if (!Array.isArray(stations) || stations.length < 2) throw new Error('Loft: need at least 2 stations');
     const S = stations.map(s => [s[0], s[1], s[2], s[3], s[4], s[5] ?? 4, s[6] ?? 0, s[7] ?? 0.06]);
+    for (let i = 0; i < S.length; i++) {
+      const s = S[i];
+      if (!s.every(Number.isFinite) || s[1] <= 0 || s[5] <= 0) throw new Error(`Loft: station ${i} needs finite values, w > 0 and n > 0`);
+      if (i && s[0] <= S[i - 1][0]) throw new Error('Loft: station z must strictly increase');
+    }
     this.z0 = S[0][0]; this.z1 = S[S.length - 1][0];
     const zs = S.map(s => s[0]);
     this.f = [1, 2, 3, 4, 5, 6, 7].map(k => monotone(zs, S.map(s => s[k])));
@@ -241,8 +249,10 @@ export function patchGeometry(loft, kind, fn, o = {}) {
   // resolution follows the panel's size so chords never cut under a tightly curved surface
   const span = (a0, b0, a1, b1) => { const p = fn(a0, b0), q = fn(a1, b1); return Math.hypot(p[0] - q[0], p[1] - q[1]); };
   const lu = Math.max(span(0, 0, 1, 0), span(0, 1, 1, 1), span(0, 0.5, 1, 0.5)), lv = Math.max(span(0, 0, 0, 1), span(1, 0, 1, 1), span(0.5, 0, 0.5, 1));
-  const nu = o.nu ?? clamp(Math.ceil(lu * detail.f / 0.08), 2, 40), nv = o.nv ?? clamp(Math.ceil(lv * detail.f / 0.035), 2, 40);
-  const off = o.off ?? 0.004, mirror = o.mirror ?? (kind === 'side');
+  if (!Number.isFinite(lu) || !Number.isFinite(lv)) throw new Error('patchGeometry: panel function returned non-finite coordinates');
+  const nu = o.nu == null ? clamp(Math.ceil(lu * detail.f / 0.08), 2, 40) : clamp(Math.floor(o.nu) || 1, 1, 40);
+  const nv = o.nv == null ? clamp(Math.ceil(lv * detail.f / 0.035), 2, 40) : clamp(Math.floor(o.nv) || 1, 1, 40);
+  const off = Number.isFinite(o.off) ? o.off : 0.004, mirror = o.mirror ?? (kind === 'side');
   const P = kind === 'side' ? (z, v) => [loft.sideX(z, v), v, z] : (z, v) => [v, loft.topY(z, v), z];
   const pos = [], uv = [];
   for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) {
@@ -327,7 +337,9 @@ const toShape = (pts, holes = []) => {
 
 /** Side profile [[z, y], ...] extruded across the car's width, centred on x = 0. */
 export function profileGeometry(profile, width, bevel = 0.01) {
-  bevel = Math.min(bevel, width * 0.45);
+  if (!Array.isArray(profile) || profile.length < 3 || !profile.every(p => Number.isFinite(p?.[0]) && Number.isFinite(p?.[1]))) throw new Error('profileGeometry: need at least 3 finite profile points');
+  if (!Number.isFinite(width) || width <= 0) throw new Error('profileGeometry: width must be > 0');
+  bevel = clamp(Number.isFinite(bevel) ? bevel : 0, 0, width * 0.45);
   const g = new THREE.ExtrudeGeometry(toShape(profile), {
     depth: Math.max(0.002, width - bevel * 2), bevelEnabled: bevel > 0, bevelThickness: bevel, bevelSize: bevel, bevelSegments: 2, curveSegments: 4,
   });
@@ -338,6 +350,7 @@ export function profileGeometry(profile, width, bevel = 0.01) {
 
 /** Aerofoil section (leading edge forward) extruded across `span`. `angle` > 0 lifts the trailing edge. */
 export function foilGeometry(chord, thick, span, angle = 0) {
+  if (!Number.isFinite(chord) || chord <= 0 || !Number.isFinite(span) || span <= 0 || !Number.isFinite(thick) || thick < 0 || !Number.isFinite(angle)) throw new Error('foilGeometry: chord/span must be > 0, thick >= 0');
   const up = [], lo = [];
   const N = 12;
   for (let i = 0; i <= N; i++) {
@@ -364,21 +377,52 @@ export function mergeByMaterial(parent, { fold = false } = {}) {
   const inv = parent.matrixWorld.clone().invert();
   const groups = new Map();
   const doomed = [];
+  const keptGeometries = new Set();
   parent.traverse(o => {
-    if (!o.isMesh || o.userData.keep) return;
-    // Material arrays, instancing/skinning, invisible meshes and grouped or
-    // partial-draw geometry cannot be merged faithfully: leave them in place.
-    if (Array.isArray(o.material) || o.isInstancedMesh || o.isSkinnedMesh || o.isBatchedMesh || o.visible === false) return;
-    for (let a = o.parent; a && a !== parent; a = a.parent) if (a.visible === false) return;
-    if (!o.geometry?.attributes?.position) return;
-    if (o.geometry.groups?.length > 1) return;
-    const dr = o.geometry.drawRange;
-    if (dr && (dr.start !== 0 || dr.count !== Infinity)) return;
+    if (!o.isMesh) return;
+    // Anything that cannot be merged faithfully stays in place: kept meshes,
+    // material arrays, instancing/skinning, invisible meshes, meshes with
+    // children (removing the parent would orphan the subtree), morph
+    // targets (merging would drop them), grouped or partial-draw geometry
+    // (including a single group covering only part of the range), and
+    // geometries carrying attributes the merge does not copy.
+    const g = o.geometry;
+    const drawCount = g?.index ? g.index.count : g?.attributes?.position?.count;
+    const fullGroup = !g?.groups?.length || (g.groups.length === 1 && g.groups[0].start === 0 && g.groups[0].count === drawCount);
+    const extraAttrs = g ? Object.keys(g.attributes).some(name => !['position', 'normal', 'uv', 'color'].includes(name)) : true;
+    const badLayout = !g?.attributes?.position || g.attributes.position.itemSize !== 3
+      || (g.attributes.normal && g.attributes.normal.itemSize !== 3)
+      || (g.attributes.uv && g.attributes.uv.itemSize !== 2)
+      || (g.attributes.color && ![3, 4].includes(g.attributes.color.itemSize));
+    if (o.userData.keep || Array.isArray(o.material) || o.isInstancedMesh || o.isSkinnedMesh || o.isBatchedMesh
+        || o.visible === false || o.children.length || badLayout || extraAttrs || !fullGroup
+        || (g.morphAttributes && Object.keys(g.morphAttributes).length) || o.morphTargetInfluences) {
+      if (g) keptGeometries.add(g);
+      return;
+    }
+    for (let a = o.parent; a && a !== parent; a = a.parent) if (a.visible === false) { keptGeometries.add(g); return; }
+    const dr = g.drawRange;
+    if (dr && (dr.start !== 0 || dr.count !== Infinity)) { keptGeometries.add(g); return; }
     const m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
     const fk = fold ? foldKey(o.material) : null;
-    const key = fk ? 'fold:' + fk : o.material;
+    // Group by everything the merged mesh must preserve: material/fold group,
+    // shadow flags, renderOrder, layers, and attribute layout (so one part
+    // without UVs/colours cannot strip them from parts that have them).
+    // UV/colour layout only splits a group when the material actually reads
+    // that attribute (a map, or vertex colours): folded surface materials
+    // sample no map and carry colour per-vertex, and plain paint has no map,
+    // so draw calls are unchanged there. Normals are computed when missing,
+    // so they never split either.
+    const mat = o.material;
+    const usesUv = !fk && ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'alphaMap', 'bumpMap', 'displacementMap', 'lightMap'].some(k => mat[k]);
+    const layout = [['uv', usesUv], ['color', !fk && mat.vertexColors]].map(([name, used]) => {
+      const at = g.attributes[name];
+      return used ? (at ? `${name}:${at.itemSize}:${at.normalized ? 1 : 0}` : `${name}:0`) : '';
+    }).join('|');
+    const key = [fk ? 'fold:' + fk : 'mat:' + o.material.id, o.castShadow ? 1 : 0, o.receiveShadow ? 1 : 0,
+      o.renderOrder, o.layers.mask, layout].join('|');
     if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push({ g: o.geometry, m, shadow: o.castShadow, mat: o.material, fk });
+    groups.get(key).push({ g, m, cast: o.castShadow, receive: o.receiveShadow, renderOrder: o.renderOrder, layers: o.layers.mask, mat: o.material, fk });
     doomed.push(o);
   });
   for (const o of doomed) o.removeFromParent();
@@ -394,9 +438,8 @@ export function mergeByMaterial(parent, { fold = false } = {}) {
     const colItem = hasCol ? list[0].g.attributes.color.itemSize : 0;
     const colA = hasCol && list.every(({ g }) => g.attributes.color.itemSize === colItem) ? new Float32Array(nv * colItem) : null;
     const surf = fk ? surfaceArrays(nv, physical) : null;
-    let vo = 0, io = 0, shadow = false;
-    for (const { g, m, shadow: s, mat: partMat } of list) {
-      shadow = shadow || s;
+    let vo = 0, io = 0;
+    for (const { g, m, mat: partMat } of list) {
       if (!g.attributes.normal) g.computeVertexNormals();
       nm.getNormalMatrix(m);
       const flip = m.determinant() < 0;
@@ -425,8 +468,18 @@ export function mergeByMaterial(parent, { fold = false } = {}) {
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     geo.computeBoundingSphere();
     const mesh = new THREE.Mesh(geo, mat);
-    mesh.castShadow = shadow; mesh.receiveShadow = true;
+    mesh.castShadow = list[0].cast; mesh.receiveShadow = list[0].receive;
+    mesh.renderOrder = list[0].renderOrder; mesh.layers.mask = list[0].layers;
     parent.add(mesh);
+  }
+  // Free the removed parts' geometries (a GPU leak when a rendered parent is
+  // merged), unless shared or still referenced by a mesh that stayed.
+  const disposed = new Set();
+  for (const o of doomed) {
+    const g = o.geometry;
+    if (!g || disposed.has(g) || keptGeometries.has(g) || g.userData.shared) continue;
+    disposed.add(g);
+    g.dispose();
   }
 }
 

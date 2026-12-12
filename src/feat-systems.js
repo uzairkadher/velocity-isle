@@ -63,7 +63,7 @@ export const SYSTEMS_TUNING = {
   fuelDrainPer20Min: 100, fuelNitroMult: 2, fuelRefuelSecs: 3, fuelEmptyRefuel: 25,
   damagePerCrashCap: 25, damageTopSpeedPerPoint: 0.003, damageGripPerPoint: 0.002,
   cameraSpeedLimit: 33, cameraFine: 50, checkpointFine: 100, bustedFine: 200,
-  bustedDist: 8, bustedSecs: 3, wantedDecaySecs: 20, losSecs: 10, losDist: 150,
+  bustedDist: 8, bustedSecs: 3,
   // Phase B advanced pursuit (see qa-vi/police-chase/PHASEB.md)
   policeUnitsByHeat: [2, 2, 3, 4, 5, 6], // active chase units per heat 0..5 (0 = patrol pair)
   policeSpeedBonus: [0, 0, 0, 3, 5, 7],  // added to 32+4*heat chase cap from heat 3
@@ -186,16 +186,27 @@ export class Systems {
   // profile.horizon.systems, which horizon's saveState already persists.
   _persistStore() {
     const p = this.g.profile;
-    if (!p || !p.horizon || typeof p.horizon !== 'object') return null;
-    if (!p.horizon.systems || typeof p.horizon.systems !== 'object') p.horizon.systems = {};
+    const plain = (o) => !!o && typeof o === 'object' && !Array.isArray(o);
+    if (!p || !plain(p.horizon)) return null;
+    if (!plain(p.horizon.systems)) p.horizon.systems = {};
     return p.horizon.systems;
   }
   _restorePersisted() {
     const s = this._persistStore();
     if (!s) return;
-    if (s.businesses) for (const b of this.businesses) {
+    if (s.businesses && typeof s.businesses === 'object' && !Array.isArray(s.businesses)) for (const b of this.businesses) {
       const saved = s.businesses[b.id];
-      if (saved) { b.owned = !!saved.owned; b.upgraded = !!saved.upgraded; b.earnedToday = Math.max(0, +saved.earnedToday || 0); }
+      if (saved && typeof saved === 'object') {
+        b.owned = !!saved.owned; b.upgraded = !!saved.upgraded;
+        const cap = SYSTEMS_TUNING.businessDailyCap * (b.upgraded ? 2 : 1);
+        b.earnedToday = Number.isFinite(+saved.earnedToday) ? clamp(+saved.earnedToday, 0, cap) : 0;
+      }
+    }
+    if (Number.isFinite(s.bizAcc)) this._bizAcc = clamp(s.bizAcc, 0, 9.999);
+    // escape-reward cooldown survives recreate (A11): wall-clock stamp -> session t
+    if (Number.isFinite(s.lastEscapeRewardAt)) {
+      const ago = (Date.now() - s.lastEscapeRewardAt) / 1000;
+      if (ago >= 0 && ago < SYSTEMS_TUNING.escapeRewardCooldownSecs) this._lastRewardT = this.t - ago;
     }
     if (Number.isFinite(s.fuel)) { this.fuel = clamp(s.fuel, 0, 100); this._fuelEmpty = this.fuel <= 0; }
     if (Number.isFinite(s.damage)) this.damage = clamp(s.damage, 0, 100);
@@ -213,9 +224,32 @@ export class Systems {
     s.damage = Math.round(this.damage * 10) / 10;
     s.wanted = this.wanted; s.reputation = Math.round(this.reputation);
     s.season = this.season;
+    s.bizAcc = Math.round((this._bizAcc || 0) * 1000) / 1000;
+    if (this._lastRewardWall) s.lastEscapeRewardAt = this._lastRewardWall;
   }
-  /** Teleport/respawn guard (H4): the vf drop to 0 must not read as a crash. */
-  onTeleport() { this._prevVf = 0; this._lastImpact = 0; }
+  /** Teleport/respawn guard (H4/A1): vf drop is not a crash, and pursuit
+   *  tracking does not survive a jump across the map. Wanted/peak are kept;
+   *  heli tracking, roadblock, spotted/evading and busted progress reset so
+   *  evading can start at the destination. Units keep chasing from afar. */
+  onTeleport(far = true) {
+    this._prevVf = 0; this._lastImpact = 0; this._pendingImpact = 0;
+    if (!far) return; // local reset/car-swap: pursuit tracking stands
+    this._spotted = false; this._evadeT = 0; this._bustedT = 0; this._inCover = false;
+    if (this.wanted > 0) this._pursuitState = 'evading';
+    if (this._roadblock) this._despawnRoadblock();
+    const h = this._policeHeli;
+    if (h) {
+      h.tracking = false; h.coverT = 0;
+      if (this.car && this.car.pos) { h.lastKnown.x = this.car.pos.x; h.lastKnown.z = this.car.pos.z; }
+      // reposition near the destination if the jump left it far behind,
+      // so it can reacquire (260 m) instead of orbiting the old spot (A7)
+      if (this.car && dist2(h.x, h.z, this.car.pos.x, this.car.pos.z) > 400) {
+        h.x = this.car.pos.x + 160; h.z = this.car.pos.z + 160;
+        h.y = this._groundY(h.x, h.z) + SYSTEMS_TUNING.heliAltitude;
+        h.group.position.set(h.x, h.y, h.z);
+      }
+    }
+  }
   /** Dispose a removed mesh/group's GPU resources (M8/H6), respecting shared. */
   _disposeObject(obj) {
     if (!obj) return;
@@ -279,7 +313,7 @@ export class Systems {
     if (this.fuel <= 0) {
       // coast to a stop: horizon gates throttle before Car.update (H5);
       // this zero + drag is the belt-and-braces for other callers.
-      if (car.input) car.input.throttle = 0;
+      if (car.input) { car.input.throttle = 0; if (car.vf <= 0.3) car.input.brake = 0; } // no reverse-driving on empty (A3); brake still slows a forward roll
       car.vf *= Math.max(0, 1 - 0.9 * dt);
       if (Math.abs(car.vf) < 0.2) car.vf = 0;
     }
@@ -308,7 +342,7 @@ export class Systems {
   // ------------------------------------------------------------ 2. DAMAGE
   _initDamage() {
     this.damage = 0;
-    this._prevVf = 0; this._crashCd = 0; this._lastImpact = 0;
+    this._prevVf = 0; this._crashCd = 0; this._lastImpact = 0; this._pendingImpact = 0;
   }
   getDamage() { return Math.round(this.damage * 10) / 10; }
   getLastImpact() { return this._lastImpact; }
@@ -319,10 +353,12 @@ export class Systems {
     // still visible if systems.update runs before horizon zeroes it), (b) a
     // sudden vf drop > 8 m/s in one frame (wall / world hit), (c) wallHit.
     const drop = this._prevVf - car.vf;
+    const wall = Math.max(car.wallHit || 0, car.wallHitPeak || 0); // peak spans both substeps (A13)
     let impact = 0;
-    if (car.carHit > 0.5) impact = car.carHit;
+    if (this._pendingImpact > 0) { impact = this._pendingImpact; this._pendingImpact = 0; } // roadblock hit (A8)
+    else if (car.carHit > 0.5) impact = car.carHit;
     else if (drop > 8) impact = drop;
-    else if (car.wallHit > 6) impact = car.wallHit;
+    else if (wall > 6) impact = wall;
     this._prevVf = car.vf;
     if (impact > 0 && this._crashCd <= 0) {
       this._crashCd = 0.5;
@@ -353,7 +389,7 @@ export class Systems {
   _initPolice() {
     this.wanted = 0;
     this.reputation = 0;
-    this._cleanT = 0; this._losT = 0; this._bustedT = 0;
+    this._bustedT = 0; this._witnessT = -Infinity; this._missionHoldT = 0;
     this._camCd = new Map(); this._cpCd = new Map();
     this._police = [];
     for (let i = 0; i < 2; i++) {
@@ -392,16 +428,27 @@ export class Systems {
     return g;
   }
   _raiseWanted(n, why) {
-    if (this.wanted >= 5) return;
-    this.wanted = Math.min(5, this.wanted + n);
-    this.reputation = Math.min(100, this.reputation + 3 * n);
-    this._cleanT = 0; this._losT = 0;
-    // a fresh offence is seen: pursuit (re)starts, evading resets
+    const atMax = this.wanted >= 5;
+    if (!atMax) {
+      this.wanted = Math.min(5, this.wanted + n);
+      this.reputation = Math.min(100, this.reputation + 3 * n);
+    }
+    // a fresh offence is seen even at heat 5 (A4): pursuit (re)starts,
+    // evading resets; only the increment/fine are skipped at max.
     if (this._pursuitStartT === null) this._pursuitStartT = this.t;
     this._peakHeat = Math.max(this._peakHeat, this.wanted);
     this._evadeT = 0; this._spotted = true; this._pursuitState = 'pursuit';
+    this._witnessT = this.t; // witnessed: LOS tick must not undo it same frame (A5)
     this._recordMemory(why);
-    if (this.wanted >= 1) this.toast(`WANTED ${'★'.repeat(this.wanted)}${'☆'.repeat(5 - this.wanted)}`);
+    // re-offence at heli heat with a heli lost far away: bring it back (A7)
+    const h = this._policeHeli;
+    if (h && this.wanted >= SYSTEMS_TUNING.heliMinHeat && dist2(h.x, h.z, this.car.pos.x, this.car.pos.z) > 400) {
+      h.x = this.car.pos.x + 160; h.z = this.car.pos.z + 160;
+      h.y = this._groundY(h.x, h.z) + SYSTEMS_TUNING.heliAltitude;
+      h.group.position.set(h.x, h.y, h.z);
+      h.lastKnown.x = this.car.pos.x; h.lastKnown.z = this.car.pos.z;
+    }
+    if (!atMax && this.wanted >= 1) this.toast(`WANTED ${'★'.repeat(this.wanted)}`); // match HUD filled-only (A31)
   }
   _fine(amount, label) {
     const charged = -this.addCoins(-amount);
@@ -410,8 +457,25 @@ export class Systems {
   }
   _nearestPoliceDist() {
     let best = Infinity;
-    for (const p of this._police) if (p.active) best = Math.min(best, dist2(p.x, p.z, this.car.pos.x, this.car.pos.z));
+    for (const p of this._police) {
+      if (!p.active) continue;
+      const py = p.y !== undefined ? p.y : (p.mesh ? p.mesh.position.y : this.car.pos.y);
+      if (Math.abs(py - this.car.pos.y) >= 6) continue; // different level (A9/A16)
+      best = Math.min(best, dist2(p.x, p.z, this.car.pos.x, this.car.pos.z));
+    }
     return best;
+  }
+  /** Police mesh Y: road sample height when on/near a road (deck level),
+   *  else terrain. Terrain alone sinks units under flyovers (A9). */
+  _policeY(p) {
+    try {
+      const near = this.W.nearestGlobal ? this.W.nearestGlobal(p.x, p.z, 2) : { idx: -1 };
+      if (near.idx >= 0) {
+        const s = this.W.samples[near.idx];
+        if (s && near.dist < s.hw + 3) return s.p.y;
+      }
+    } catch (e) { /* fall through */ }
+    return this._groundY(p.x, p.z);
   }
   _activePoliceCount() { let n = 0; for (const p of this._police) if (p.active) n++; return n; }
   /** Road spawn point 250-400 m from the player, out of the view centre,
@@ -428,7 +492,7 @@ export class Systems {
       if (this.W.tunnelSamples && this.W.tunnelSamples.has(idx)) return false;
       if (this.W.spanSamples && this.W.spanSamples.has(idx)) return false;
       if (inWater(s.p.x, s.p.z)) return false;
-      if (this.W.buildings) for (const b of this.W.buildings) if (Math.abs(b.x - s.p.x) < 30 && Math.abs(b.z - s.p.z) < 30 && dist2(b.x, b.z, s.p.x, s.p.z) < (b.r || 10) + 6) return false;
+      if (this.W.buildings) for (const b of this.W.buildings) { const br = (b.r || 10) + 6; if (Math.abs(b.x - s.p.x) < br && Math.abs(b.z - s.p.z) < br && dist2(b.x, b.z, s.p.x, s.p.z) < br) return false; }
       return true;
     };
     for (let tries = 0; tries < 90; tries++) {
@@ -439,10 +503,23 @@ export class Systems {
       const s = S[Math.floor(this.rng() * S.length)];
       if (ok(s, false)) return s;
     }
-    // fallback: nearest road sample to a ring point behind the player
-    const bx = car.pos.x - fx * 320, bz = car.pos.z - fz * 320;
-    const near = this.W.nearestGlobal ? this.W.nearestGlobal(bx, bz, 6) : { idx: -1 };
-    return near.idx >= 0 ? S[near.idx] : S[car.trackIdx || 0];
+    // fallback (A9): ring points around the player, each validated by ok();
+    // never the unchecked nearest sample (could be on/under the player).
+    let best = null, bestD = -1;
+    for (let k = 0; k < 16; k++) {
+      const a = Math.atan2(-fx, -fz) + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * (Math.PI / 8);
+      const bx = car.pos.x + Math.sin(a) * 320, bz = car.pos.z + Math.cos(a) * 320;
+      const near = this.W.nearestGlobal ? this.W.nearestGlobal(bx, bz, 6) : { idx: -1 };
+      if (near.idx < 0) continue;
+      const s = S[near.idx];
+      if (ok(s, false)) return s;
+      const d = dist2(s.p.x, s.p.z, car.pos.x, car.pos.z);
+      const idx = s.road !== undefined ? this.W.roads[s.road].i0 + s.li : -1;
+      const bad = (this.W.tunnelSamples && this.W.tunnelSamples.has(idx))
+        || (this.W.spanSamples && this.W.spanSamples.has(idx)) || inWater(s.p.x, s.p.z);
+      if (!bad && d >= 150 && d > bestD) { best = s; bestD = d; }
+    }
+    return best || S[car.trackIdx || 0];
   }
   /** Escalation: grow/shrink the active unit pool to the heat tier.
    *  Pool is capped at 6 meshes total (phone perf); extras despawn
@@ -460,7 +537,7 @@ export class Systems {
         this._police.push(p);
       }
       const s = this._policeSpawnSpot();
-      p.x = s.p.x; p.z = s.p.z; p.heading = s.heading; p.target = null; p.active = true;
+      p.x = s.p.x; p.z = s.p.z; p.y = s.p.y; p.heading = s.heading; p.target = null; p.active = true;
       p.mesh.visible = true;
       p.mesh.position.set(p.x, s.p.y + 0.12, p.z);
       p.mesh.rotation.set(0, p.heading, 0);
@@ -493,12 +570,17 @@ export class Systems {
    *  cover, no building blocking the segment), or the heli tracking.
    *  Recomputed on a 0.2 s cadence, never per frame. */
   _computeSpotted() {
-    if (this._policeHeli && this._policeHeli.tracking) return true;
-    if (this._inCover) return false;
+    if (this.t - this._witnessT < 3) return true; // fresh offence witnessed (A5)
+    if (this._policeHeli && this._policeHeli.tracking
+      && dist2(this._policeHeli.x, this._policeHeli.z, this.car.pos.x, this.car.pos.z) < 400) return true;
     const car = this.car, buildings = this.W.buildings || [];
     for (const p of this._police) {
       if (!p.active) continue;
+      const py = p.y !== undefined ? p.y : car.pos.y;
+      if (Math.abs(py - car.pos.y) >= 6) continue; // different level (A16)
       const d = dist2(p.x, p.z, car.pos.x, car.pos.z);
+      if (d < 25) return true; // point-blank: cover does not hide you (A6)
+      if (this._inCover) continue; // cover blocks far ground LOS + heli
       if (d >= SYSTEMS_TUNING.spotDist) continue;
       let blocked = false;
       if (d > 25) {
@@ -518,6 +600,8 @@ export class Systems {
   _clearPursuit() {
     this._peakHeat = 0; this._pursuitStartT = null; this._evadeT = 0;
     this._spotted = false; this._pursuitState = 'none';
+    this._hitRunT = 0; this._hitRunPos = null; this._inCover = false;
+    this._rbHitCd = 0; this._bustedT = 0; this._witnessT = -Infinity;
     this._rbTimer = SYSTEMS_TUNING.roadblockFirstSecs;
     if (this._roadblock) this._despawnRoadblock();
     if (this._policeHeli) this._despawnPoliceHeli();
@@ -529,11 +613,12 @@ export class Systems {
     const secs = this._pursuitStartT === null ? 0 : Math.max(0, this.t - this._pursuitStartT);
     let paid = 0;
     if (peak >= SYSTEMS_TUNING.escapeMinPeak && secs >= SYSTEMS_TUNING.escapeMinSecs) {
+      // duration component capped at 120 s: lingering spotted does not farm (A11)
       paid = Math.min(SYSTEMS_TUNING.escapeCoinCap,
-        SYSTEMS_TUNING.escapeCoinPerHeat * peak + SYSTEMS_TUNING.escapeCoinPerSec * Math.floor(secs));
+        SYSTEMS_TUNING.escapeCoinPerHeat * peak + SYSTEMS_TUNING.escapeCoinPerSec * Math.floor(Math.min(secs, 120)));
       if (this.t - this._lastRewardT < SYSTEMS_TUNING.escapeRewardCooldownSecs) paid = Math.round(paid * 0.25);
       paid = this.addCoins(paid);
-      this._lastRewardT = this.t;
+      this._lastRewardT = this.t; this._lastRewardWall = Date.now();
     }
     this.toast(paid > 0 ? `Escaped! +${paid} coins` : 'Escaped!');
     this._clearPursuit();
@@ -568,7 +653,11 @@ export class Systems {
       if (inWater(s.p.x, s.p.z)) continue;
       let junctionNear = false;
       const js = (W.roadJunctions && W.roadJunctions[s.road]) || [];
-      for (const j of js) if (Math.abs(j.li - s.li) * W.spacing < 40) { junctionNear = true; break; }
+      for (const j of js) {
+        let dl = Math.abs(j.li - s.li);
+        if (road.closed) dl = Math.min(dl, road.n - dl); // seam-aware (A18)
+        if (dl * W.spacing < 40) { junctionNear = true; break; }
+      }
       if (junctionNear) continue;
       if (mTarget && dist2(mTarget.x, mTarget.z, s.p.x, s.p.z) < 80) continue;
       if (dist2(car.pos.x, car.pos.z, s.p.x, s.p.z) < 180) continue; // curve folded back
@@ -627,7 +716,7 @@ export class Systems {
     this._group.add(group);
     this._roadblock = {
       group, x: s.p.x, z: s.p.z, y: s.p.y, dir, tx: s.t.x, tz: s.t.z,
-      gapSide, gapLat: gapSide * (hw - gapW / 2), colliders, flashers, flash: 0,
+      gapSide, gapLat: gapSide * (hw - gapW / 2), colliders, flashers, flash: 0, age: 0,
     };
     this.toast('Roadblock ahead!');
   }
@@ -641,6 +730,7 @@ export class Systems {
     }
     if (this._roadblock) {
       const rb = this._roadblock;
+      rb.age = (rb.age || 0) + dt;
       rb.flash += dt;
       const on = Math.floor(rb.flash * 4) % 2 === 0;
       for (let i = 0; i < rb.flashers.length; i++) {
@@ -649,21 +739,31 @@ export class Systems {
       }
       // physical-ish collision: push the player out, scrub speed once per
       // hit (the vf drop feeds the existing damage path, like a wall hit)
-      if (this._rbHitCd <= 0) {
-        for (const c of rb.colliders) {
-          const dx = car.pos.x - c.x, dz = car.pos.z - c.z;
-          const d = Math.hypot(dx, dz), minD = c.r + 1.1;
-          if (d < minD && d > 0.01) {
-            car.pos.x = c.x + (dx / d) * minD;
-            car.pos.z = c.z + (dz / d) * minD;
-            if (Math.abs(car.vf) > 4) { car.wallHit = Math.max(car.wallHit || 0, Math.abs(car.vf) * 0.5); car.vf *= 0.45; }
+      // push-out stays active during the hit cooldown (no ghosting, A8);
+      // only the speed scrub / damage trigger is once per hit. Damage goes
+      // through _pendingImpact: wallHit set here would be wiped by the next
+      // car substep before _updateDamage reads it.
+      if (Math.abs(car.pos.y - rb.y) < 6) for (const c of rb.colliders) {
+        const dx = car.pos.x - c.x, dz = car.pos.z - c.z;
+        const d = Math.hypot(dx, dz), minD = c.r + 1.1;
+        if (d < minD && d > 0.01) {
+          car.pos.x = c.x + (dx / d) * minD;
+          car.pos.z = c.z + (dz / d) * minD;
+          if (this._rbHitCd <= 0 && Math.abs(car.vf) > 4) {
+            this._pendingImpact = Math.max(this._pendingImpact, Math.abs(car.vf) * 0.5);
+            car.wallHit = Math.max(car.wallHit || 0, Math.abs(car.vf) * 0.5);
+            car.wallHitPeak = Math.max(car.wallHitPeak || 0, car.wallHit);
+            car.vf *= 0.45;
             this._rbHitCd = 0.8;
-            break;
           }
+          break;
         }
       }
       const beyond = (car.pos.x - rb.x) * rb.tx * rb.dir + (car.pos.z - rb.z) * rb.tz * rb.dir;
-      if (beyond > 120 || dist2(car.pos.x, car.pos.z, rb.x, rb.z) > 520) {
+      const mission = this.activeMission;
+      const mT = mission ? (mission.type === 'taxi' && !mission.pickedUp ? mission.start : mission.end) : null;
+      if (beyond > 120 || dist2(car.pos.x, car.pos.z, rb.x, rb.z) > 520 || rb.age > 90
+        || (mT && dist2(mT.x, mT.z, rb.x, rb.z) < 80)) { // stale/mission recheck (A18)
         this._despawnRoadblock();
         this._rbTimer = SYSTEMS_TUNING.roadblockEveryMin
           + this.rng() * (SYSTEMS_TUNING.roadblockEveryMax - SYSTEMS_TUNING.roadblockEveryMin);
@@ -723,7 +823,7 @@ export class Systems {
     const h = this._policeHeli, car = this.car;
     // tracking: cover for > heliCoverSecs loses the player
     if (this._inCover) {
-      if (h.tracking && h.coverT === 0) h.lastKnown = { x: car.pos.x, z: car.pos.z };
+      if (h.tracking && h.coverT === 0) { h.lastKnown.x = car.pos.x; h.lastKnown.z = car.pos.z; } // frozen at entry (A7)
       h.coverT += dt;
       if (h.coverT > SYSTEMS_TUNING.heliCoverSecs && h.tracking) {
         h.tracking = false;
@@ -733,7 +833,7 @@ export class Systems {
       h.coverT = 0;
       if (!h.tracking && dist2(h.x, h.z, car.pos.x, car.pos.z) < 260) h.tracking = true;
     }
-    if (h.tracking) h.lastKnown = { x: car.pos.x, z: car.pos.z };
+    if (h.tracking && !this._inCover) { h.lastKnown.x = car.pos.x; h.lastKnown.z = car.pos.z; }
     // flight: offset orbit around the player (tracking) or last known point
     h.angle += dt * 0.25;
     const cx = h.tracking ? car.pos.x : h.lastKnown.x;
@@ -774,9 +874,14 @@ export class Systems {
     const carSample = this.W.samples[car.trackIdx];
     const onRoadHere = carSample && Math.abs(this.W.lateral ? this.W.lateral(car.pos, car.trackIdx) : 0) < carSample.hw + 3;
     for (const tr of traps) {
+      let dIdx = Math.abs(car.trackIdx - tr.idx);
+      const trapRoad = carSample && this.W.roads[carSample.road];
+      if (trapRoad && trapRoad.closed && this.W.samples[tr.idx] && this.W.samples[tr.idx].road === carSample.road) {
+        dIdx = Math.min(dIdx, trapRoad.n - dIdx); // seam-aware (A19)
+      }
       const sameStretch = carSample && this.W.samples[tr.idx] && this.W.samples[tr.idx].road === carSample.road
-        && Math.abs(car.trackIdx - tr.idx) <= 8; // 8 samples = 16 m along the trap road
-      if (onRoadHere && sameStretch && dist2(car.pos.x, car.pos.z, tr.x, tr.z) < 15 && speed > speedLimit) {
+        && dIdx <= 8; // 8 samples = 16 m along the trap road
+      if (onRoadHere && sameStretch && dist2(car.pos.x, car.pos.z, tr.x, tr.z) < 15 && car.vf > speedLimit) { // forward only (A19)
         const last = this._camCd.get(tr.idx) || -99;
         if (this.t - last > 5) {
           this._camCd.set(tr.idx, this.t);
@@ -789,7 +894,7 @@ export class Systems {
     // police checkpoints: running through at > 10 m/s without slowing
     for (const cp of SYSTEMS_FOOTPRINTS.policeCheckpoints) {
       const sampleNearCp = carSample && dist2(carSample.p.x, carSample.p.z, cp.x, cp.z) < 20;
-      if (onRoadHere && sampleNearCp && dist2(car.pos.x, car.pos.z, cp.x, cp.z) < 12 && speed > 10) {
+      if (onRoadHere && sampleNearCp && dist2(car.pos.x, car.pos.z, cp.x, cp.z) < 12 && car.vf > 10) {
         const last = this._cpCd.get(cp.id) || -99;
         if (this.t - last > 8) {
           this._cpCd.set(cp.id, this.t);
@@ -844,7 +949,11 @@ export class Systems {
           this.reputation = Math.max(0, this.reputation - 1);
           this._syncPoliceUnits();
           if (this.wanted <= 0) this._onEscaped();
-          else { this.toast(`Heat down to ${this.wanted} — stay hidden`); this._syncPersisted(); }
+          else {
+            if (this.wanted < SYSTEMS_TUNING.heliMinHeat && this._policeHeli) this._despawnPoliceHeli(); // same frame (A31)
+            if (this.wanted < SYSTEMS_TUNING.roadblockMinHeat && this._roadblock) this._despawnRoadblock();
+            this.toast(`Heat down to ${this.wanted} — stay hidden`); this._syncPersisted();
+          }
         }
       }
     } else if (this._pursuitState !== 'none') this._clearPursuit();
@@ -860,9 +969,9 @@ export class Systems {
       const on = Math.floor(p.flash * 4) % 2 === 0;
       if (p.lightA) p.lightA.material.emissiveIntensity = this.wanted > 0 && on ? 3 : 0.4;
       if (p.lightB) p.lightB.material.emissiveIntensity = this.wanted > 0 && !on ? 3 : 0.4;
-      if (this._hitRunT > 0 && i === 1 && this._hitRunPos && this.wanted < 1) {
-        // hit-and-run investigation: car 1 converges on the scene (single step, M1;
-        // at wanted>=1 every unit chases instead, below)
+      if (this._hitRunT > 0 && i === 1 && this._hitRunPos && this.wanted <= 1) {
+        // hit-and-run investigation: car 1 converges on the scene while the
+        // other unit chases (A10); cleared on escape/busted, never stale
         this._steerToward(p, this._hitRunPos.x, this._hitRunPos.z, 26, dt);
       } else if (this.wanted >= 1) {
         const pd = dist2(p.x, p.z, car.pos.x, car.pos.z);
@@ -900,7 +1009,8 @@ export class Systems {
         }
         this._steerToward(p, p.target.x, p.target.z, 20, dt);
       }
-      p.mesh.position.set(p.x, this._groundY(p.x, p.z) + 0.12, p.z);
+      p.y = this._policeY(p);
+      p.mesh.position.set(p.x, p.y + 0.12, p.z);
       p.mesh.rotation.set(0, p.heading, 0);
     }
     // BUSTED: wanted 5 AND a police car within 8 m for 3 s
@@ -914,7 +1024,8 @@ export class Systems {
   _busted() {
     this._bustedT = 0;
     this.wanted = 0;
-    this._cleanT = 0; this._losT = 0; this._hitRunT = 0; this._hitRunPos = null;
+    this._hitRunT = 0; this._hitRunPos = null;
+    if (this.activeMission) this._missionHoldT = 30; // mission timer held after busted (A20)
     const charged = -this.addCoins(-SYSTEMS_TUNING.bustedFine);
     const pr = SYSTEMS_FOOTPRINTS.prison;
     // place ON the nearest road sample (not the prison centre) and re-point
@@ -963,8 +1074,8 @@ export class Systems {
     const timeLimit = Math.max(60, Math.round(d / 14) + 30); // ~14 m/s average + slack
     return { id, type, start, end, dist: Math.round(d), reward, timeLimit, state: 'offered' };
   }
-  getMissions() { return this.missions.map(m => ({ ...m })); }
-  getActiveMission() { return this.activeMission ? { ...this.activeMission } : null; }
+  getMissions() { return this.missions.map(m => ({ ...m, start: { ...m.start }, end: { ...m.end } })); }
+  getActiveMission() { const m = this.activeMission; return m ? { ...m, start: { ...m.start }, end: { ...m.end } } : null; }
   acceptMission(id) {
     const m = this.missions.find(x => x.id === id);
     if (!m || this.activeMission) return false;
@@ -1004,7 +1115,8 @@ export class Systems {
   _updateMissions(dt) {
     const m = this.activeMission;
     if (!m) return;
-    m.timeLeft -= dt;
+    if (this._missionHoldT > 0) this._missionHoldT -= dt; // busted hold (A20)
+    else m.timeLeft -= dt;
     const target = m.type === 'taxi' && !m.pickedUp ? m.start : m.end;
     const d = dist2(this.car.pos.x, this.car.pos.z, target.x, target.z);
     m.distToTarget = Math.round(d);
@@ -1141,7 +1253,6 @@ export class Systems {
   _initNPCs() {
     this.pedestrians = [];
     this.npcs = []; // static interactable NPCs
-    this._npcLines = {};
     this._npcCd = 0;
   }
   _makePerson(color, scale = 1) {
@@ -1283,7 +1394,7 @@ export class Systems {
     }
     this._train = { pts, cum, total: cum[cum.length - 1], s: 0, dir: 1, speed: 15, cars };
   }
-  _railPointAt(s) {
+  _railPointAt(s, out) {
     const tr = this._train;
     const pts = tr.pts, cum = tr.cum;
     let i = 0;
@@ -1293,6 +1404,7 @@ export class Systems {
     const x = pts[i][0] + (pts[i + 1][0] - pts[i][0]) * u;
     const z = pts[i][1] + (pts[i + 1][1] - pts[i][1]) * u;
     const heading = Math.atan2(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+    if (out) { out.x = x; out.z = z; out.heading = heading; return out; }
     return { x, z, heading };
   }
   /** Max lateral deviation of the train from the railway polyline (should be ~0). */
@@ -1320,8 +1432,11 @@ export class Systems {
     if (tr.s >= tr.total) { tr.s = tr.total; tr.dir = -1; }
     if (tr.s <= 0) { tr.s = 0; tr.dir = 1; }
     for (let i = 0; i < 3; i++) {
-      const si = Math.max(0, tr.s - i * 12 * tr.dir);
-      const p = this._railPointAt(si);
+      // trailing cars behind the head in travel direction, clamped to the
+      // line: at a terminus they compress instead of stacking past the end
+      // or wrapping to the far end (A22)
+      const si = clamp(tr.s - i * 12 * tr.dir, 0, tr.total);
+      const p = this._railPointAt(si, tr._pt || (tr._pt = {}));
       const car = tr.cars[i];
       // ride the built rail profile (bridge deck blend included, M19);
       // terrain + water hack only if transport has not built yet
@@ -1434,6 +1549,7 @@ export class Systems {
       this.toast(`Drive to the Bus Terminal (${term.x}, ${term.z}) to switch vehicle`);
       return false;
     }
+    if (Math.abs(this.car.vf) >= 2) { this.toast('Stop to switch vehicle'); return false; }
     const order = ['car', 'bus', 'truck'];
     const next = order[(order.indexOf(this.vehicleMode) + 1) % order.length];
     this._setVehicleMode(next);
@@ -1596,6 +1712,13 @@ export class Systems {
         if (d.grazeT <= 0) { d.grazeT = 3 + this.rng() * 4; d.heading = this.rng() * Math.PI * 2; }
         d.x += Math.sin(d.heading) * 0.5 * dt;
         d.z += Math.cos(d.heading) * 0.5 * dt;
+      }
+      // keep deer on land near their home range (A29): turn back from water
+      // or beyond 1200 m from spawn instead of wandering into sea/city
+      if (d.hx === undefined) { d.hx = d.x; d.hz = d.z; }
+      if (inWater(d.x, d.z) || dist2(d.x, d.z, d.hx, d.hz) > 1200) {
+        d.heading = Math.atan2(d.hx - d.x, d.hz - d.z);
+        d.x += Math.sin(d.heading) * 2; d.z += Math.cos(d.heading) * 2;
       }
       d.mesh.position.set(d.x, this._groundY(d.x, d.z), d.z);
       d.mesh.rotation.y = d.heading;
@@ -1800,7 +1923,7 @@ export class Systems {
     this.toast(`${kind === 'fire' ? 'Fire truck' : 'Ambulance'} dispatched to the crash`);
   }
   _updateEmergency(dt) {
-    this._emergCd -= dt;
+    this._emergCd = Math.max(-1, this._emergCd - dt);
     const e = this._emerg;
     if (!e) return;
     e.t += dt;
@@ -1859,9 +1982,10 @@ export class Systems {
     this._dayT += dt;
     if (this._dayT >= 86400) { this._dayT = 0; for (const b of this.businesses) b.earnedToday = 0; }
     for (const b of this.businesses) {
-      if (!b.owned || b.earnedToday >= SYSTEMS_TUNING.businessDailyCap) continue;
+      const cap = SYSTEMS_TUNING.businessDailyCap * (b.upgraded ? 2 : 1); // upgraded: double rate AND cap (A21)
+      if (!b.owned || b.earnedToday >= cap) continue;
       const rate = SYSTEMS_TUNING.businessEarnPerMin * (b.upgraded ? 2 : 1) / 60;
-      const earn = Math.min(rate * dt, SYSTEMS_TUNING.businessDailyCap - b.earnedToday);
+      const earn = Math.min(rate * dt, cap - b.earnedToday);
       b.earnedToday += earn;
       this._bizAcc = (this._bizAcc || 0) + earn;
       if (this._bizAcc >= 10) { const n = Math.floor(this._bizAcc); this._bizAcc -= n; this.addCoins(n); }
@@ -1878,11 +2002,13 @@ export class Systems {
     this._eventCd -= dt;
     const car = this.car;
     if (this._event) {
-      // despawn on distance alone or after 120 s (M11): requiring "behind"
-      // left the event active forever if the player drove/teleported away forward
+      // Spawn is 100-200 m ahead, so a 100 m despawn killed it next frame
+      // (A2). Despawn only when passed-and-behind, far away, or old.
       this._event.age = (this._event.age || 0) + dt;
-      if (dist2(this._event.x, this._event.z, car.pos.x, car.pos.z) > 100 || this._event.age > 120) {
-        this._disposeObject(this._event.mesh); this._event = null;
+      const ev = this._event;
+      const along = (car.pos.x - ev.x) * ev.tx * ev.dir + (car.pos.z - ev.z) * ev.tz * ev.dir;
+      if (along > 60 || dist2(ev.x, ev.z, car.pos.x, car.pos.z) > 400 || ev.age > 120) {
+        this._disposeObject(ev.mesh); this._event = null;
       }
       return;
     }
@@ -1894,9 +2020,13 @@ export class Systems {
     const kinds = ['breakdown', 'tree', 'barrier'];
     const kind = kinds[Math.floor(this.rng() * kinds.length)];
     const ahead = 100 + this.rng() * 100;
+    // spawn in the player's travel direction (A2), like roadblocks
+    const s0 = this.W.samples[car.trackIdx];
+    const dot = s0 ? Math.sin(car.heading) * s0.t.x + Math.cos(car.heading) * s0.t.z : 1;
+    const dir = (dot >= 0 ? 1 : -1) * (car.vf < -1 ? -1 : 1);
     // stay on the player's road (M11): past an open road's end, retry later
     // instead of landing on whatever road follows in the sample array
-    const spawnIdx = this.W.roadWrap ? this.W.roadWrap(road, car.trackIdx + Math.round(ahead / this.W.spacing)) : -1;
+    const spawnIdx = this.W.roadWrap ? this.W.roadWrap(road, car.trackIdx + dir * Math.round(ahead / this.W.spacing)) : -1;
     if (spawnIdx < 0) { this._eventCd = 5; return; }
     const s = this.W.samples[spawnIdx];
     if (!s) return;
@@ -1917,7 +2047,7 @@ export class Systems {
     g.position.set(s.p.x + s.n.x * lat, s.p.y + 0.05, s.p.z + s.n.z * lat);
     g.rotation.y = s.heading;
     this._group.add(g);
-    this._event = { mesh: g, kind, x: g.position.x, z: g.position.z, roadId: road.id };
+    this._event = { mesh: g, kind, x: g.position.x, z: g.position.z, roadId: road.id, tx: s.t.x, tz: s.t.z, dir, age: 0 };
     this._eventCd = 60;
     this.toast(kind === 'breakdown' ? 'Broken-down car ahead — pass carefully' : kind === 'tree' ? 'Fallen tree blocking one lane ahead' : 'Roadwork barrier ahead');
   }
@@ -1970,8 +2100,9 @@ export class Systems {
   }
 
   // ------------------------------------------------------------ frame
-  update(dt, t) {
-    if (!dt || dt <= 0) dt = 0.016;
+  update(dt) {
+    if (this._disposed) return;
+    if (!Number.isFinite(dt) || dt <= 0) return; // non-positive dt is a no-op (A29)
     dt = Math.min(dt, 0.1);
     this.t += dt;
     const car = this.car;
@@ -1999,11 +2130,15 @@ export class Systems {
   }
 
   dispose() {
+    if (this._disposed) return; // idempotent (A23)
+    this._disposed = true;
     this._syncPersisted();
     // traverse-dispose BEFORE horizon's disposeScene (H6): removing the group
     // first put every systems geometry/material out of disposeScene's reach.
     this._disposeObject(this._group);
     for (const m of [this._spoiler, this._busShell, this._truckShell]) this._disposeObject(m);
     this._spoiler = this._busShell = this._truckShell = null;
+    this._roadblock = null; this._policeHeli = null; this._police = [];
+    this._event = null; this._missionBeam = null; this.vehicleMode = 'car'; this.spoilerOn = false;
   }
 }

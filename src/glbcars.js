@@ -128,7 +128,33 @@ let preloadPromise = null;
 // In-flight single-car loads, so a car started by preloadGlbCar() is never
 // fetched twice when preloadGlbCars() starts while it is still loading.
 const IN_FLIGHT = new Map();
-const FAILED = new Set();   // a failed shape is never fetched twice (see preloadGlbCar contract)
+const FAILED = new Set();   // per-build calls never refetch a failed shape; an explicit preloadGlbCars() may retry once (see there)
+
+/** Reject templates that would render wrong or crash paint later: no meshes,
+ * material arrays, skinned or morph-target meshes. Throwing here makes the
+ * preload fail and the car stays procedural, instead of an invisible car or
+ * a throw during race/garage setup. */
+function validateGlbMeshes(allMeshes) {
+  if (!allMeshes.length) throw new Error('GLB has no meshes');
+  for (const node of allMeshes) {
+    if (!node.material || Array.isArray(node.material)) throw new Error(`GLB mesh ${node.name || ''} has no single material`);
+    if (node.isSkinnedMesh) throw new Error(`GLB mesh ${node.name || ''} is skinned`);
+    if (node.geometry?.morphAttributes && Object.keys(node.geometry.morphAttributes).length) throw new Error(`GLB mesh ${node.name || ''} has morph targets`);
+    if (!node.geometry?.attributes?.position) throw new Error(`GLB mesh ${node.name || ''} has no positions`);
+  }
+}
+
+/** Single-mesh Mint and Kenney placement keeps only world position, so a
+ * rotated/scaled node would silently lose its orientation. Reject it at
+ * preload (procedural fallback) rather than ship a misplaced part. The
+ * multi-mesh Mint branch preserves the full world transform instead. */
+function assertNoRotationScale(node) {
+  const q = new THREE.Quaternion(), sc = new THREE.Vector3();
+  node.matrixWorld.decompose(new THREE.Vector3(), q, sc);
+  if (Math.abs(q.w) < 0.9999 || [sc.x, sc.y, sc.z].some(v => Math.abs(v - 1) > 1e-3)) {
+    throw new Error(`GLB mesh ${node.name || ''} has a rotated/scaled node transform`);
+  }
+}
 
 /** Build one template group from a loaded GLTF scene. See the header for the hierarchy. */
 function buildTemplate(scene, cfg, isStatic = false) {
@@ -146,6 +172,7 @@ function buildTemplate(scene, cfg, isStatic = false) {
   scene.updateMatrixWorld(true);
   const allMeshes = [];
   scene.traverse((o) => { if (o.isMesh) allMeshes.push(o); });
+  validateGlbMeshes(allMeshes);
   const worldPos = new Map(allMeshes.map((o) => [o, new THREE.Vector3().setFromMatrixPosition(o.matrixWorld)]));
   if (isStatic) {
     // Mint cars: one mesh, centred on the origin, wheels baked in. The whole
@@ -155,12 +182,13 @@ function buildTemplate(scene, cfg, isStatic = false) {
     // degrees, like a rigid toy car) instead of just the shell.
     if (allMeshes.length <= 1) {
       for (const node of allMeshes) {
+        assertNoRotationScale(node);
         node.castShadow = true;
         node.receiveShadow = true;
         node.position.set(0, cfg.target.H / 2, 0);
         node.rotation.set(0, 0, 0);
         node.scale.set(sx, sy, sz);
-        classifyGlbParts(node.geometry, node.material, 'mint');
+        if (!classifyGlbParts(node.geometry, node.material, 'mint')) throw new Error('GLB part classification failed (unreadable texture or missing UVs)');
         shell.add(node);
       }
     } else {
@@ -168,13 +196,33 @@ function buildTemplate(scene, cfg, isStatic = false) {
       // kept), centred on x/z with the union bounds' bottom on the ground.
       const holder = new THREE.Group();
       const bb = new THREE.Box3().setFromObject(scene);
+      // Classify against the UNION of all parts (bounds, body hue, wheel
+      // axles measured once over the whole car), not part by part: a lone
+      // wheel/trim part measured alone gets nonsense rules. Vertex coords
+      // are transformed into union space for classification. The fragment
+      // rim-disc override reads geometry-local positions, so its axle data
+      // is only stored on a shared material when every part transform is
+      // identity (local == union space) and only once per material — never
+      // overwritten by a later part; otherwise the vertex classification
+      // is the fallback, as designed.
+      const measure = measureUnionMint(allMeshes);
+      const identityAll = allMeshes.every((node) => {
+        const e = node.matrixWorld.elements;
+        return Math.abs(e[12]) < 1e-6 && Math.abs(e[13]) < 1e-6 && Math.abs(e[14]) < 1e-6
+          && Math.abs(e[0] - 1) < 1e-6 && Math.abs(e[5] - 1) < 1e-6 && Math.abs(e[10] - 1) < 1e-6
+          && [1, 2, 4, 6, 8, 9].every(i => Math.abs(e[i]) < 1e-6);
+      });
+      const axleMats = new Set();
       for (const node of allMeshes) {
         node.castShadow = true;
         node.receiveShadow = true;
         const wp = new THREE.Vector3(), wq = new THREE.Quaternion(), ws = new THREE.Vector3();
         node.matrixWorld.decompose(wp, wq, ws);
+        const matrix = node.matrixWorld.clone();
         node.position.copy(wp); node.quaternion.copy(wq); node.scale.copy(ws);
-        classifyGlbParts(node.geometry, node.material, 'mint');
+        const storeAxles = identityAll && !axleMats.has(node.material);
+        axleMats.add(node.material);
+        if (!classifyGlbParts(node.geometry, node.material, 'mint', { measure, matrix, storeAxles })) throw new Error('GLB part classification failed (unreadable texture or missing UVs)');
         holder.add(node);
       }
       holder.scale.set(sx, sy, sz);
@@ -187,12 +235,13 @@ function buildTemplate(scene, cfg, isStatic = false) {
   // The GLB nodes are the meshes themselves (body, spoiler, wheel-*), each
   // carrying its translation. Reparent them into the Velocity Isle hierarchy.
   for (const node of allMeshes) {
+    assertNoRotationScale(node);
     node.castShadow = true;
     node.receiveShadow = true;
     node.position.copy(worldPos.get(node));   // nested nodes: world, not parent-local, placement
     const name = (node.name || '').toLowerCase();
     // Part-separate once, on the shared template geometry (see above).
-    classifyGlbParts(node.geometry, node.material, name.startsWith('wheel-') ? 'wheel' : 'body');
+    if (!classifyGlbParts(node.geometry, node.material, name.startsWith('wheel-') ? 'wheel' : 'body')) throw new Error('GLB part classification failed (unreadable texture or missing UVs)');
     if (name.startsWith('wheel-')) {
       const front = name.includes('front');
       const sign = name.includes('left') ? 1 : -1; // left wheels sit at +x in these files
@@ -236,13 +285,19 @@ export function preloadGlbCar(shape) {
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
   const p = (async () => {
+    const texelMats = new Set();
     try {
       const gltf = await loader.loadAsync(`./assets/models/${cfg.file}`);
+      gltf.scene.traverse((o) => { if (o.isMesh && o.material && !Array.isArray(o.material)) texelMats.add(o.material); });
       TEMPLATES.set(shape, buildTemplate(gltf.scene, cfg, Object.prototype.hasOwnProperty.call(MINT_CARS, shape)));
     } catch (e) {
       FAILED.add(shape);
       console.warn(`[glbcars] ${cfg.file} failed to load, ${shape} stays procedural:`, e);
     } finally {
+      // Classification is done: release the cached texel pixels (~33 MB
+      // across the roster) instead of pinning them via the template
+      // materials for the whole session.
+      for (const mat of texelMats) TEXEL_CACHE.delete(mat);
       IN_FLIGHT.delete(shape);
     }
     return TEMPLATES;
@@ -256,10 +311,17 @@ export function preloadGlbCar(shape) {
  * first call does the work, later calls return the same promise. A failed file
  * logs a warning and leaves that car procedural instead of breaking the game.
  */
+let preloadSettled = false;
 export function preloadGlbCars() {
-  if (preloadPromise) return preloadPromise;
   const all = [...Object.keys(GLB_CARS), ...Object.keys(MINT_CARS)];
-  preloadPromise = Promise.all(all.map((shape) => preloadGlbCar(shape))).then(() => TEMPLATES);
+  if (preloadPromise && (!preloadSettled || all.every((shape) => TEMPLATES.has(shape)))) return preloadPromise;
+  // A settled preload with failures may be retried by this explicit call
+  // (e.g. entering gameplay after a transient network failure at boot):
+  // clear the failure marks for the missing shapes only. Per-build calls
+  // (preloadGlbCar / buildCarMesh) still never refetch on their own.
+  for (const shape of all) if (!TEMPLATES.has(shape)) FAILED.delete(shape);
+  preloadSettled = false;
+  preloadPromise = Promise.all(all.map((shape) => preloadGlbCar(shape))).then(() => { preloadSettled = true; return TEMPLATES; });
   return preloadPromise;
 }
 
@@ -307,28 +369,33 @@ function hueDiff(a, b) {
 const TEXEL_CACHE = new WeakMap();
 function getTexelData(mat) {
   if (!mat || !mat.map || !mat.map.image) return null;
-  if (TEXEL_CACHE.has(mat)) return TEXEL_CACHE.get(mat);
+  if (TEXEL_CACHE.has(mat)) return TEXEL_CACHE.get(mat);   // null = negative cache: warn/retry once, not per mesh
   const img = mat.map.image;
   const w = img.width || img.videoWidth, h = img.height || img.videoHeight;
-  if (!w || !h) return null;
+  if (!w || !h) { TEXEL_CACHE.set(mat, null); return null; }
   try {
     const cv = document.createElement('canvas');
     cv.width = w; cv.height = h;
     const cx = cv.getContext('2d', { willReadFrequently: true });
     cx.drawImage(img, 0, 0);
     const data = cx.getImageData(0, 0, w, h).data;
-    const out = { data, w, h };
+    const out = { data, w, h, wrapS: mat.map.wrapS, wrapT: mat.map.wrapT };
     TEXEL_CACHE.set(mat, out);
     return out;
   } catch (e) {
     console.warn('[glbcars] could not read texture pixels for part classification:', e);
+    TEXEL_CACHE.set(mat, null);
     return null;
   }
 }
 function texelAt(td, u, v) {
   // glTF UVs have v=0 at the top of the image (GLTFLoader keeps flipY=false).
-  const x = Math.min(td.w - 1, Math.max(0, Math.floor(u * td.w)));
-  const y = Math.min(td.h - 1, Math.max(0, Math.floor(v * td.h)));
+  // Honour the texture's wrap mode instead of always clamping to edge texels.
+  const wrap = (t, mode) => mode === THREE.RepeatWrapping ? t - Math.floor(t)
+    : mode === THREE.MirroredRepeatWrapping ? 1 - Math.abs(1 - ((t % 2) + 2) % 2)
+    : Math.min(1, Math.max(0, t));
+  const x = Math.min(td.w - 1, Math.floor(wrap(u, td.wrapS) * td.w));
+  const y = Math.min(td.h - 1, Math.floor(wrap(v, td.wrapT) * td.h));
   const i = (y * td.w + x) * 4;
   return [td.data[i], td.data[i + 1], td.data[i + 2]];
 }
@@ -454,6 +521,35 @@ function measureMesh(geometry, td, isMint) {
   return { hx, hy, hz, bodyHue, bodyIsDark: bodyHue === null, axles };
 }
 
+/** Union measurement for a multi-mesh Mint car: one proxy geometry holding
+ * every part's vertices in union (world) space, measured as a single mesh.
+ * Body hue samples the first part's texels; per-vertex classification still
+ * uses each part's own material/UVs. */
+function measureUnionMint(allMeshes) {
+  const pos = [], uv = [], idx = [];
+  const v = new THREE.Vector3();
+  for (const node of allMeshes) {
+    const P = node.geometry.attributes.position;
+    const U = node.geometry.attributes.TEXCOORD_0 || node.geometry.attributes.uv;
+    const base = pos.length / 3;
+    for (let i = 0; i < P.count; i++) {
+      v.fromBufferAttribute(P, i).applyMatrix4(node.matrixWorld);
+      pos.push(v.x, v.y, v.z);
+      uv.push(U ? U.getX(i) : 0, U ? U.getY(i) : 0);
+    }
+    const I = node.geometry.index;
+    if (I) for (let t = 0; t < I.count; t++) idx.push(base + I.getX(t));
+    else for (let t = 0; t < P.count; t++) idx.push(base + t);
+  }
+  const proxy = new THREE.BufferGeometry();
+  proxy.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  proxy.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  proxy.setIndex(idx);
+  const m = measureMesh(proxy, getTexelData(allMeshes[0].material), true);
+  m.isMint = true;
+  return m;
+}
+
 /** Classify one vertex of a body mesh (Kenney body/spoiler, or a Mint single mesh). */
 function classifyBodyVertex(r, g, b, x, y, z, nx, ny, nz, m) {
   const lum = srgbLum(r, g, b);
@@ -554,17 +650,18 @@ function classifyWheelVertex(r, g, b) {
 /**
  * Write the `aPart` attribute on one template-mesh geometry. `kind` is
  * 'wheel' (Kenney wheel mesh), 'body' (Kenney body/spoiler) or 'mint'
- * (Mint single mesh). A missing map/UVs leaves the geometry unclassified
- * (the shader then treats every vertex as paint, the old behaviour).
+ * (Mint single mesh). Returns false when classification is impossible
+ * (missing/unreadable map or UVs): the caller fails the load so the car
+ * stays procedural instead of shipping all-paint (tyres/windows repainted).
  */
-function classifyGlbParts(geometry, mat, kind) {
+function classifyGlbParts(geometry, mat, kind, opts = {}) {
   const td = getTexelData(mat);
   const pos = geometry.attributes.position;
   const nor = geometry.attributes.normal;
   const uv = geometry.attributes.TEXCOORD_0 || geometry.attributes.uv;
-  if (!td || !pos || !uv) return;
+  if (!td || !pos || !uv) return false;
   const isMint = kind === 'mint';
-  const m = measureMesh(geometry, td, isMint);
+  const m = opts.measure || measureMesh(geometry, td, isMint);
   m.isMint = isMint;
   // Cycle 6 (AUD8-LOW-01/02): the rim-disc boundary is decided per fragment
   // from the exact local position (see paintMaterial), so the classifier
@@ -572,27 +669,33 @@ function classifyGlbParts(geometry, mat, kind) {
   // centre (ay, az), tyre radius R, recessed rim plane rimX, outer face
   // faceX, open-wheel flag, and the mesh half-width hx. Plain numbers only:
   // Material.clone() deep-copies userData, so the painted per-car clone
-  // keeps them.
+  // keeps them. Also recorded per geometry; multi-mesh parts sharing one
+  // material must not overwrite each other's material copy (opts.storeAxles).
   if (isMint && m.axles.length) {
-    mat.userData.wheelAxles = {
+    const wax = {
       hx: m.hx,
       axles: m.axles.map((a) => ({ ay: a.ay, az: a.az, R: a.R, rimX: a.rimX || 0, faceX: a.faceX || 0, openWheel: !!a.openWheel })),
     };
+    geometry.userData.wheelAxles = wax;
+    if (opts.storeAxles !== false) mat.userData.wheelAxles = wax;
   }
   const parts = new Float32Array(pos.count);
+  const v = new THREE.Vector3(), nv = new THREE.Vector3();
+  const nm = opts.matrix ? new THREE.Matrix3().getNormalMatrix(opts.matrix) : null;
   for (let i = 0; i < pos.count; i++) {
     const [r, g, b] = texelAt(td, uv.getX(i), uv.getY(i));
     if (kind === 'wheel') {
       parts[i] = classifyWheelVertex(r, g, b);
     } else {
-      parts[i] = classifyBodyVertex(r, g, b,
-        pos.getX(i), pos.getY(i), pos.getZ(i),
-        nor ? nor.getX(i) : 0, nor ? nor.getY(i) : 0, nor ? nor.getZ(i) : 0, m);
+      v.set(pos.getX(i), pos.getY(i), pos.getZ(i));
+      nv.set(nor ? nor.getX(i) : 0, nor ? nor.getY(i) : 0, nor ? nor.getZ(i) : 0);
+      if (opts.matrix) { v.applyMatrix4(opts.matrix); nv.applyMatrix3(nm).normalize(); }
+      parts[i] = classifyBodyVertex(r, g, b, v.x, v.y, v.z, nv.x, nv.y, nv.z, m);
     }
   }
   geometry.setAttribute('aPart', new THREE.BufferAttribute(parts, 1));
+  return true;
 }
-
 /**
  * Re-tint one GLB material to a paint colour, in the shader — but only the
  * body panels (part 0). The per-vertex `aPart` attribute (see
@@ -606,6 +709,7 @@ function classifyGlbParts(geometry, mat, kind) {
  * touches them.
  */
 function paintMaterial(mat, color) {
+  if (!mat || typeof mat.clone !== 'function') return mat;
   const m = mat.clone();
   m.userData.role = 'glb-paint';
   // AUD8-INFO-01: the template material is flagged shared by markShared, and
@@ -740,7 +844,7 @@ function applyGlbPaint(root, color) {
   root.traverse((o) => {
     if (!o.isMesh) return;
     const src = o.material;
-    if (!src) return;
+    if (!src || Array.isArray(src)) return;
     if (!painted.has(src)) painted.set(src, paintMaterial(src, color));
     o.material = painted.get(src);
   });
@@ -798,9 +902,11 @@ function exhaustAssets() {
 
 /**
  * Bolt exhaust pipes onto a built car group, measured from the car's own
- * bounds so they sit right on every model: Kenney cars have separate wheels,
- * Mint cars are one mesh, so the rear plane comes from the whole group (which
- * includes a rear wing), the width and height from the body mesh. The pipes
+ * bounds so they sit right on every model. The rear plane is measured at
+ * pipe height near the pipe positions, so a rear wing/endplates behind the
+ * bumper do not leave the pipes floating; the shadow proxy and glow halos
+ * are excluded from every bound, so placement does not depend on whether
+ * the car was built with a shadow proxy. The pipes
  * are cylinders along Z with a wider tip, their rear ends just past the
  * rearmost point, and the tip positions are stored on userData.exhaustTips
  * for the flame fx. Call after the group's userData is set: it extends it,
@@ -812,34 +918,55 @@ export function attachExhausts(group, shape) {
   const { pipe, tip, mat, tipMat } = exhaustAssets();
   const body = group.userData.body || null;
   group.updateMatrixWorld(true);
-  const toLocal = (box) => {
-    if (box.isEmpty() || !isFinite(box.min.x)) return box;
-    const inv = group.matrixWorld.clone().invert();
+  const skip = (o) => o.userData.shadowProxy || o.userData.exhaust || o.material?.userData?.role === 'glow';
+  const invGroup = group.matrixWorld.clone().invert();
+  const meshBox = (root) => {
     const out = new THREE.Box3();
-    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z])
-      out.expandByPoint(new THREE.Vector3(x, y, z).applyMatrix4(inv));
+    root.traverse((o) => {
+      if (!o.isMesh || skip(o) || !o.geometry?.attributes?.position) return;
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      out.union(o.geometry.boundingBox.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(invGroup, o.matrixWorld)));
+    });
     return out;
   };
-  const bodyBox = toLocal(new THREE.Box3().setFromObject(body || group));
-  const groupBox = body ? toLocal(new THREE.Box3().setFromObject(group)) : bodyBox;
+  const bodyBox = meshBox(body || group);
+  const groupBox = body ? meshBox(group) : bodyBox;
   if (bodyBox.isEmpty() || !isFinite(bodyBox.min.x) || !isFinite(groupBox.min.z)) { group.userData.exhaustTips = []; return []; }
-  const minZ = groupBox.min.z;                              // rearmost point (bumper or wing)
   const halfW = (bodyBox.max.x - bodyBox.min.x) / 2, cx = (bodyBox.max.x + bodyBox.min.x) / 2;
   const y = Math.max(0.22, Math.min(0.45, bodyBox.min.y + 0.12));   // just under the rear bumper
   // lateral positions as fractions of half-width: 1 pipe centre, 2 at ±0.45,
   // 4 at ±0.25 and ±0.55
   const fracs = count === 1 ? [0] : count === 2 ? [-0.45, 0.45] : [-0.55, -0.25, 0.25, 0.55];
+  const xs = fracs.map((f) => cx + f * halfW);
+  // Rear plane at pipe height, near a pipe: the rearmost low vertex there is
+  // the bumper/diffuser, not the wing above it or the endplates outboard.
+  let rearZ = Infinity;
+  const v = new THREE.Vector3();
+  group.traverse((o) => {
+    if (!o.isMesh || skip(o)) return;
+    const P = o.geometry?.attributes?.position;
+    if (!P) return;
+    const mtx = new THREE.Matrix4().multiplyMatrices(invGroup, o.matrixWorld);
+    for (let i = 0; i < P.count; i++) {
+      v.fromBufferAttribute(P, i).applyMatrix4(mtx);
+      if (v.y < 0.02 || v.y > 0.55) continue;
+      if (!xs.some((x) => Math.abs(v.x - x) < 0.32)) continue;
+      if (v.z < rearZ) rearZ = v.z;
+    }
+  });
+  const minZ = isFinite(rearZ) ? rearZ : groupBox.min.z;   // bumper plane (fallback: rearmost point)
   const tips = [];
-  for (const f of fracs) {
-    const x = cx + f * halfW;
+  for (const x of xs) {
     const p = new THREE.Mesh(pipe, mat);
     p.rotation.x = Math.PI / 2;                 // cylinder axis along Z
-    p.position.set(x, y, minZ + 0.10);          // rear end pokes 0.075 m past the rearmost point
+    p.position.set(x, y, minZ + 0.10);          // rear end pokes 0.075 m past the bumper plane
     p.castShadow = false;
+    p.userData.exhaust = true;
     const t = new THREE.Mesh(tip, tipMat);
     t.rotation.x = Math.PI / 2;
     t.position.set(x, y, minZ - 0.02);          // wider tip, rear end at minZ - 0.08
     t.castShadow = false;
+    t.userData.exhaust = true;
     group.add(p, t);
     tips.push(new THREE.Vector3(x, y, minZ - 0.08));
   }
@@ -1017,8 +1144,14 @@ function buildTrafficTemplate(scene, cfg) {
  * pattern as preloadGlbCars. A failed file logs a warning and leaves that
  * shape out of the traffic pool instead of breaking the game.
  */
+let trafficPreloadSettled = false;
 export function preloadTrafficCars() {
-  if (trafficPreloadPromise) return trafficPreloadPromise;
+  const shapes = Object.keys(TRAFFIC_CARS);
+  if (trafficPreloadPromise && (!trafficPreloadSettled || shapes.every((shape) => TRAFFIC_TEMPLATES.has(shape)))) return trafficPreloadPromise;
+  // Settled with failures: this explicit call retries the missing shapes
+  // only (loaded templates are skipped below), so one transient failure at
+  // boot does not remove a traffic shape for the whole session.
+  trafficPreloadSettled = false;
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
   trafficPreloadPromise = (async () => {
@@ -1033,6 +1166,7 @@ export function preloadTrafficCars() {
         console.warn(`[glbcars] ${cfg.file} failed to load, ${shape} stays out of traffic:`, e);
       }
     }));
+    trafficPreloadSettled = true;
     return TRAFFIC_TEMPLATES;
   })();
   return trafficPreloadPromise;

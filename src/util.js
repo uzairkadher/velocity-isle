@@ -9,9 +9,10 @@ export function fmtTime(t) {
 
 /** Escape user-controlled text before it is interpolated into HTML (SEC-001):
  *  player names, gamepad device names and waypoint names must render as plain
- *  text, never as markup. */
+ *  text, never as markup. For HTML text and quoted-attribute contexts only:
+ *  it does not make a value safe as a URL or in an unquoted attribute. */
 export function escapeHtml(s) {
-  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;').replace(/`/g, '&#96;');
 }
 
 /** Speckle grain on a 2D canvas WITHOUT getImageData: the first getImageData
@@ -22,11 +23,12 @@ export function escapeHtml(s) {
  *  (roads ~3, tracks ~2.5, dirt ~20). */
 export function speckleGrain(ctx, w, h, amount) {
   if (!isFinite(w) || !isFinite(h) || w <= 0 || h <= 0) return;
-  const dots = Math.round((w * h) / 8);
+  const dots = Math.min(250000, Math.round((w * h) / 8));   // bounded cost on a huge canvas (G21)
   const maxA = Math.min(0.6, Math.max(0, (isFinite(amount) ? amount : 0) / 255) * 4);
+  const styles = [];   // precomputed alpha steps instead of a string per dot
+  for (const v of [0, 255]) for (let k = 0; k < 16; k++) styles.push(`rgba(${v},${v},${v},${(maxA * k / 15).toFixed(3)})`);
   for (let i = 0; i < dots; i++) {
-    const v = Math.random() < 0.5 ? 255 : 0;
-    ctx.fillStyle = `rgba(${v},${v},${v},${(Math.random() * maxA).toFixed(3)})`;
+    ctx.fillStyle = styles[(Math.random() * 32) | 0];
     ctx.fillRect((Math.random() * w) | 0, (Math.random() * h) | 0, 1, 1);
   }
 }

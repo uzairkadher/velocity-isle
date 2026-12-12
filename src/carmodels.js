@@ -1000,15 +1000,21 @@ MODELS.formula = (k) => {
 /* ================================================================ instances */
 
 const TEMPLATES = new Map();
+const WARNED_SHAPES = new Set();
 function template(shape, quality) {
+  // Normalise before keying: unknown shapes share the classic template and
+  // any quality other than 'low' is 'high', so bad data cannot mint (and
+  // retain) a duplicate template per distinct bad string.
+  const known = Object.prototype.hasOwnProperty.call(MODELS, shape);
+  if (!known && !WARNED_SHAPES.has(shape)) { if (WARNED_SHAPES.size < 32) WARNED_SHAPES.add(shape); console.warn(`[carmodels] unknown shape ${shape}, using classic`); }
+  shape = known ? shape : 'classic';
+  quality = quality === 'low' ? 'low' : 'high';
   const key = shape + ':' + quality;
   if (!TEMPLATES.has(key)) {
     detail.f = quality === 'low' ? 0.6 : 1;
     try {
       const k = new Kit();
-      const build = Object.prototype.hasOwnProperty.call(MODELS, shape) ? MODELS[shape] : null;
-      if (!build) console.warn(`[carmodels] unknown shape ${shape}, using classic`);
-      (build || MODELS.classic)(k);
+      MODELS[shape](k);
       // AUD7-INFO-01: the template's geometry/textures are shared by every
       // clone; flag them so disposeScene never frees them on teardown.
       TEMPLATES.set(key, markShared(k.finish()));
@@ -1043,33 +1049,44 @@ function numberTexture(n, plate) {
   return t;
 }
 
-function instanceMaterials(color, style) {
+function instanceMaterials(color, style, roles = null) {
+  const want = (r) => !roles || roles.has(r);
   const S = sharedMaterials();
   const c = new THREE.Color(color);
   const hsl = {}; c.getHSL(hsl, THREE.SRGBColorSpace);   // judge lightness as the eye sees it, not in linear space
   const light = hsl.l > 0.62 || (hsl.h > 0.1 && hsl.h < 0.2 && hsl.l > 0.45);
   const arcade = style === 'arcade';
-  const paint = S.paint.clone(); paint.color.copy(c);
-  // arcade: candy-gloss paint that keeps its colour (low metalness), lamps that glow
-  if (arcade) { paint.metalness = 0.1; paint.roughness = 0.42; paint.clearcoat = 0.6; paint.clearcoatRoughness = 0.12; paint.envMapIntensity = 0.55; }
-  else { paint.metalness = 0.45; paint.roughness = 0.3; paint.clearcoatRoughness = 0.06; }
-  const accent = S.accent.clone(); accent.color.set(light ? 0x15171c : 0xf3f3f1); accent.metalness = arcade ? 0.05 : 0.2;
-  const accent2 = S.accent2.clone(); accent2.color.copy(c).offsetHSL(0, 0, light ? -0.3 : -0.18); accent2.metalness = arcade ? 0.1 : 0.4;
-  const tail = S.tail.clone();
-  tail.userData.idle = 0.8; tail.userData.brake = 3.5;
-  // arcade lamps skip tone mapping so they stay a deep, saturated red instead of washing out to orange
-  if (arcade) { tail.color.set(0x5a0000); tail.emissive.set(0xff1808); tail.toneMapped = false; tail.userData.idle = 0.85; tail.userData.brake = 1.6; tail.emissiveIntensity = 0.85; }
-  const glow = S.glow.clone();
-  glow.userData.idle = 0.55; glow.userData.brake = 1.0; glow.opacity = 0.55;
+  // Only clone (and, for plate/num, paint a canvas for) roles this template
+  // actually uses; several shapes use neither plate nor num.
+  const paint = want('paint') ? S.paint.clone() : null;
+  if (paint) {
+    paint.color.copy(c);
+    // arcade: candy-gloss paint that keeps its colour (low metalness), lamps that glow
+    if (arcade) { paint.metalness = 0.1; paint.roughness = 0.42; paint.clearcoat = 0.6; paint.clearcoatRoughness = 0.12; paint.envMapIntensity = 0.55; }
+    else { paint.metalness = 0.45; paint.roughness = 0.3; paint.clearcoatRoughness = 0.06; }
+  }
+  const accent = want('accent') ? S.accent.clone() : null;
+  if (accent) { accent.color.set(light ? 0x15171c : 0xf3f3f1); accent.metalness = arcade ? 0.05 : 0.2; }
+  const accent2 = want('accent2') ? S.accent2.clone() : null;
+  if (accent2) { accent2.color.copy(c).offsetHSL(0, 0, light ? -0.3 : -0.18); accent2.metalness = arcade ? 0.1 : 0.4; }
+  const tail = want('tail') ? S.tail.clone() : null;
+  if (tail) {
+    tail.userData.idle = 0.8; tail.userData.brake = 3.5;
+    // arcade lamps skip tone mapping so they stay a deep, saturated red instead of washing out to orange
+    if (arcade) { tail.color.set(0x5a0000); tail.emissive.set(0xff1808); tail.toneMapped = false; tail.userData.idle = 0.85; tail.userData.brake = 1.6; tail.emissiveIntensity = 0.85; }
+  }
+  const glow = want('glow') ? S.glow.clone() : null;
+  if (glow) { glow.userData.idle = 0.55; glow.userData.brake = 1.0; glow.opacity = 0.55; }
   const n = (Math.imul(c.getHex() >>> 0, 2654435761) >>> 0) % 98 + 2;   // parsed colour: string colours get distinct numbers too
-  const plate = S.plate.clone(); plate.map = numberTexture(n, true);
-  const num = S.num.clone(); num.map = numberTexture(n, false);
+  const plate = want('plate') ? S.plate.clone() : null; if (plate) plate.map = numberTexture(n, true);
+  const num = want('num') ? S.num.clone() : null; if (num) num.map = numberTexture(n, false);
   // AUD8-INFO-01: these are per-car clones of the shared template materials,
   // and Material.clone() copies userData — but they are scene-owned, so they
   // must NOT inherit the template's shared flag (disposeScene skips shared
   // materials, and race.js never calls disposeCarMesh for race cars).
-  for (const mm of [paint, accent, accent2, tail, glow, plate, num]) mm.userData.shared = false;
-  return { paint, accent, accent2, tail, glow, plate, num };
+  const out = {};
+  for (const [r, mm] of Object.entries({ paint, accent, accent2, tail, glow, plate, num })) if (mm) { mm.userData.shared = false; out[r] = mm; }
+  return out;
 }
 
 /* ------------------------------------------------------------------ distant cars */
@@ -1081,6 +1098,7 @@ const LITE = new Map();
  * colour, and a role (1 paint, 2 accent, 3 darker paint) so the paint stays per car.
  */
 function liteGeometry(shape) {
+  if (!Object.prototype.hasOwnProperty.call(MODELS, shape)) shape = 'classic';   // template() warns
   if (LITE.has(shape)) return LITE.get(shape);
   const root = template(shape, 'low');
   root.updateMatrixWorld(true);
@@ -1143,6 +1161,8 @@ function liteGeometry(shape) {
 /**
  * A car as one draw call, for traffic further away (a full car is one call per material,
  * dozens per car). Same paint and livery colours as buildCarMesh; no moving wheels or brake lights.
+ * Always the procedural silhouette, even for GLB shapes: it is the far/shadow
+ * stand-in, never the near model (buildCarLOD avoids it once a GLB is ready).
  */
 export function buildCarLite(shape, color) {
   const c = new THREE.Color(color);
@@ -1201,7 +1221,7 @@ export function setBrakeLights(list, on) {
 let SHADOW_ONLY = null;
 /** Draws nothing on screen: the material of a car's shadow stand-in (see buildCarMesh). */
 function shadowOnlyMaterial() {
-  if (!SHADOW_ONLY) SHADOW_ONLY = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });
+  if (!SHADOW_ONLY) { SHADOW_ONLY = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false }); SHADOW_ONLY.userData.shared = true; }
   return SHADOW_ONLY;
 }
 
@@ -1222,8 +1242,10 @@ export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = fal
     if (glb) return glb;
   }
   const g = template(shape, quality).clone(true);
-  const mats = instanceMaterials(color, g.userData.style);
-  const allRoleMats = Object.values(mats);   // roles absent from the template still own clones/textures (disposeCarMesh)
+  const roles = new Set();
+  g.traverse((o) => { if (o.isMesh && o.material?.userData?.role) roles.add(o.material.userData.role); });
+  const mats = instanceMaterials(color, g.userData.style, roles);
+  const allRoleMats = Object.values(mats);
   const wheels = [], frontWheels = [], brakeLights = [];
   let body = null;
   g.traverse((o) => {
@@ -1244,6 +1266,7 @@ export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = fal
       const proxy = new THREE.Mesh(liteGeometry(shape), shadowOnlyMaterial());
       proxy.position.y = -body.position.y;   // the one-piece geometry is in the car's root space
       proxy.castShadow = true;
+      proxy.userData.shadowProxy = true;   // exhaust bounds must not measure the stand-in
       body.add(proxy);
     }
   }
@@ -1259,19 +1282,24 @@ export const CAR_LITE_FROM = 45;
  * A car that switches (THREE.LOD, chosen per camera each frame) between full detail up close,
  * with a one-draw shadow stand-in, and the one-draw buildCarLite beyond CAR_LITE_FROM metres.
  * `liteShadow`: whether the far version casts a shadow too. userData is the full car's.
+ * GLB/traffic cars have no far version, so they always cast (exhausts aside);
+ * `liteShadow` must not mean "no shadow at any distance" for them.
+ * Freeze contract: the model is whatever was ready at build time. An LOD built
+ * before its GLB lands stays procedural for its whole life (no mid-race model
+ * pop); callers that need the GLB must build after preload resolves.
  */
 export function buildCarLOD(shape, color, quality = 'high', { liteShadow = false } = {}) {
   // A GLB car is only 5 meshes, so no LOD switching: the procedural lite
   // version would visibly pop in at 45 m. Return the GLB mesh directly.
   if (isGlbShape(shape) && glbReady(shape)) {
     const glb = buildGlbCarMesh(shape, color);
-    if (glb) { glb.traverse((o) => { if (o.isMesh) o.castShadow = liteShadow; }); return glb; }
+    if (glb) { glb.traverse((o) => { if (o.isMesh && !o.userData.exhaust) o.castShadow = true; }); return glb; }
   }
   // Traffic vehicles are the same: real GLB models, no LOD switching.
   // Their baked livery is kept (buildTrafficCarMesh ignores `color`).
   if (isTrafficShape(shape) && trafficReady(shape)) {
     const t = buildTrafficCarMesh(shape);
-    if (t) { t.traverse((o) => { if (o.isMesh) o.castShadow = liteShadow; }); return t; }
+    if (t) { t.traverse((o) => { if (o.isMesh && !o.userData.exhaust) o.castShadow = true; }); return t; }
   }
   const full = buildCarMesh(shape, color, quality, { shadowProxy: true });
   const lite = buildCarLite(shape, color);

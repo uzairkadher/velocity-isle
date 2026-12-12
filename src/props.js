@@ -49,6 +49,7 @@ export class PropKit {
       hay: g(new THREE.CylinderGeometry(0.75, 0.75, 1.5, 12).rotateZ(Math.PI / 2).translate(0, 0.75, 0)),
     };
     this.adTextures = new Map();
+    this.signTextures = new Map();   // direction-sign faces, cached like adverts (G18)
   }
 
   /**
@@ -327,8 +328,7 @@ export class PropKit {
   sign(p) {
     const o = new THREE.Group(), M = this.m;
     for (const x of [-2.1, 2.1]) this._box(o, M.post, 0.18, 4.4, 0.18, x, 0, -0.1);
-    const tex = signTexture(p.text, p.left, p.right);
-    const face = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5 });
+    const face = this._signMat(p.text, p.left, p.right);
     const board = new THREE.Mesh(this.g.box, [M.signGreen, M.signGreen, M.signGreen, M.signGreen, face, M.panelBack]);
     board.scale.set(5.4, 1.7, 0.14); board.position.y = 3.7;
     o.add(board);
@@ -341,6 +341,19 @@ export class PropKit {
     for (const g of Object.values(this.g)) g.dispose();
     for (const m of this.adTextures.values()) { m.map.dispose(); m.dispose(); }
     this.adTextures.clear();
+    for (const m of this.signTextures.values()) { m.map.dispose(); m.dispose(); }
+    this.signTextures.clear();
+  }
+
+  _signMat(text, left, right) {
+    const key = `${text}|${left ? 1 : 0}|${right ? 1 : 0}`;
+    if (!this.signTextures.has(key)) {
+      const t = signTexture(text, left, right);
+      const m = new THREE.MeshStandardMaterial({ map: t, roughness: 0.5 });
+      t.userData.shared = true; m.userData.shared = true;   // kit-owned, freed in dispose()
+      this.signTextures.set(key, m);
+    }
+    return this.signTextures.get(key);
   }
 
   _adMat(text, bg, fg) {
@@ -380,19 +393,35 @@ export function mergeByMaterial(group, holder, castShadow = false) {
     if (!m.geometry?.attributes?.position) return;
     const mats = Array.isArray(m.material) ? m.material : [m.material];
     const indexCount = m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count;
-    const groups = Array.isArray(m.material) && m.geometry.groups?.length ? m.geometry.groups : [{ start: 0, count: indexCount, materialIndex: 0 }];
+    // Same contract as the carkit copy, adapted to this signature (holder is
+    // thrown away, parts are split by group): only the range three.js would
+    // actually draw is merged. A material array with no groups draws nothing
+    // (never the whole mesh in material 0); a partial drawRange intersects
+    // each group range; empty/out-of-range groups contribute nothing.
+    // castShadow (the parameter) and receiveShadow stay uniform by design;
+    // renderOrder/layers are keyed and copied so they cannot collapse.
+    const groups = Array.isArray(m.material)
+      ? (m.geometry.groups?.length ? m.geometry.groups : [])
+      : [{ start: 0, count: indexCount, materialIndex: 0 }];
+    const dr = m.geometry.drawRange;
+    const drStart = dr && Number.isFinite(dr.start) ? Math.max(0, dr.start) : 0;
+    const drEnd = dr && Number.isFinite(dr.count) ? drStart + Math.max(0, dr.count) : Infinity;
     for (const g of groups) {
       const mat = mats[g.materialIndex];
-      if (!mat) continue;
+      if (!mat || !Number.isFinite(g.start)) continue;
+      const start = Math.max(g.start, drStart, 0);
+      const end = Math.min(g.start + (Number.isFinite(g.count) ? g.count : indexCount), drEnd, indexCount);
+      if (end <= start) continue;
       const fk = foldKey(mat);
-      const key = fk ? 'fold:' + fk : mat;
-      if (!batches.has(key)) batches.set(key, { fk, like: mat, parts: [] });
-      batches.get(key).parts.push({ geo: m.geometry, matrix: m.matrixWorld, start: g.start, count: g.count, mat });
+      const key = [fk ? 'fold:' + fk : 'mat:' + mat.id, m.renderOrder, m.layers.mask].join('|');
+      if (!batches.has(key)) batches.set(key, { fk, like: mat, renderOrder: m.renderOrder, layers: m.layers.mask, parts: [] });
+      batches.get(key).parts.push({ geo: m.geometry, matrix: m.matrixWorld, start, count: end - start, mat });
     }
   });
-  for (const { fk, like, parts } of batches.values()) {
+  for (const { fk, like, renderOrder, layers, parts } of batches.values()) {
     const mesh = new THREE.Mesh(mergeParts(parts, fk ? like.type === 'MeshPhysicalMaterial' : null), fk ? surfaceMaterial(fk, like) : like);
     mesh.receiveShadow = true; mesh.castShadow = castShadow;
+    mesh.renderOrder = renderOrder; mesh.layers.mask = layers;
     group.add(mesh);
   }
 }
