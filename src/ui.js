@@ -43,8 +43,12 @@ export class UI {
       e.preventDefault();
       if (e.repeat) return;
       const sig = this._kbFocusSig = UI._chipSig(el);   // show() restores focus after a re-render
-      setTimeout(() => { if (this._kbFocusSig === sig) this._kbFocusSig = null; }, 5000);
       el.click();
+      // No synchronous re-render consumed the signature (no-op handler, or the
+      // async tilt-permission path, which re-arms it itself on grant): clear it
+      // so a later, unrelated screen cannot have its focus stolen by a chip
+      // that happens to share the signature.
+      if (this._kbFocusSig === sig) this._kbFocusSig = null;
     });
     this.initAbout();
   }
@@ -226,7 +230,9 @@ export class UI {
   /** Plain-language legal pages, reachable from the main menu and About. */
   legal(kind, fromAbout = false) {
     const tos = kind === 'tos';
-    const back = () => { this.app.audio.click(); if (fromAbout) this.openAbout(); else this.mainMenu(); };
+    // No explicit click sound here: show() already adds one to every button
+    // on this screen (the About overlay's own Back bar is outside show()).
+    const back = () => { if (fromAbout) this.openAbout(); else this.mainMenu(); };
     // PROMO-001: on CrazyGames, no contact line may point at the external
     // playable build (the GitHub repo README links to it).
     const contactLine = this.app.isCrazyGames ? 'contact us through the CrazyGames game page.' : 'see the project page at github.com/uzairkadher/velocity-isle.';
@@ -863,6 +869,10 @@ export class UI {
       const token = this._screenGen;
       if (k === 'steer' && v === 'tilt' && !(await requestTiltPermission())) { this.toast('Motion sensors are not available, so tilt steering is off'); return; }
       if (this._screenGen !== token) return;   // navigated away during the prompt
+      // Async re-render (tilt prompt): re-arm keyboard focus restore only if
+      // the chip still has focus; the keydown handler cleared its signature
+      // when no synchronous show() consumed it (see constructor).
+      if (document.activeElement === el && el.classList.contains('chip')) this._kbFocusSig = UI._chipSig(el);
       if (k === 'fullscreen' && v === true) app.enterFullscreen();
       set(k, v); rerender();
     });

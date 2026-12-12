@@ -104,13 +104,14 @@ export function upgradeCost(car, upgradeId, currentLevel) {
 /** Apply upgrade levels to a car's base stats. */
 export function effectiveStats(car, levels = {}) {
   const e = clampLevel(levels?.engine), t = clampLevel(levels?.tires), b = clampLevel(levels?.brakes), a = clampLevel(levels?.aero);
-  const s = car.stats;
+  const s = car?.stats || {};   // a missing/stat-less car degrades to zero stats, like upgradeCost's price guard
+  const num = (v) => Number.isFinite(v) ? v : 0;
   return {
-    maxSpeed: s.maxSpeed * (1 + 0.045 * e),
-    accel: s.accel * (1 + 0.07 * e),
-    grip: s.grip * (1 + 0.06 * t + 0.02 * a),
-    turn: s.turn * (1 + 0.035 * a),
-    brake: s.brake * (1 + 0.08 * b),
+    maxSpeed: num(s.maxSpeed) * (1 + 0.045 * e),
+    accel: num(s.accel) * (1 + 0.07 * e),
+    grip: num(s.grip) * (1 + 0.06 * t + 0.02 * a),
+    turn: num(s.turn) * (1 + 0.035 * a),
+    brake: num(s.brake) * (1 + 0.08 * b),
     offroad: s.offroad,
   };
 }

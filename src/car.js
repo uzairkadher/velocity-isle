@@ -123,8 +123,20 @@ export class Car {
   /** Advance physics by dt seconds. `env` = { track, live } */
   update(dt, env) {
     const { track } = env;
-    const s = this.stats;
     const inp = this.input;
+    // Input/stats hygiene (pass-3 W5 note): callers clamp dt and stats come
+    // from effectiveStats, but one NaN throttle or a zero maxSpeed/offroad
+    // factor would poison vf/vr permanently. Sanitise into locals; the
+    // shipped values pass through unchanged.
+    dt = Number.isFinite(dt) ? clamp(dt, 0, 0.1) : 0;
+    const pos = (v, dflt) => (Number.isFinite(v) && v > 0 ? v : dflt);
+    const stMaxSpeed = pos(this.stats?.maxSpeed, 1), stAccel = pos(this.stats?.accel, 1);
+    const stGrip = pos(this.stats?.grip, 1), stBrake = pos(this.stats?.brake, 1);
+    const stTurn = Number.isFinite(this.stats?.turn) ? Math.max(0, this.stats.turn) : 1;
+    const stOffroad = Number.isFinite(this.stats?.offroad) ? clamp(this.stats.offroad, 0.1, 1) : 0.6;
+    inp.throttle = Number.isFinite(inp.throttle) ? clamp(inp.throttle, 0, 1) : 0;
+    inp.brake = Number.isFinite(inp.brake) ? clamp(inp.brake, 0, 1) : 0;
+    inp.steer = Number.isFinite(inp.steer) ? clamp(inp.steer, -1, 1) : 0;
     if (!env.live) { inp.throttle = 0; inp.brake = 0; inp.steer = 0; inp.handbrake = true; inp.nitro = false; } // countdown: holding brake, no boost held over GO
 
     // Smooth steering: quick to apply, quicker to release, and gentler at speed
@@ -140,8 +152,8 @@ export class Car {
     const prevVf = this.vf;
 
     // ---- Longitudinal ----------------------------------------------------
-    const offroadK = s.offroad ?? 0.6;
-    const maxS = s.maxSpeed * (this.offroad ? offroadK : 1);
+    const offroadK = stOffroad;
+    const maxS = stMaxSpeed * (this.offroad ? offroadK : 1);
     // nitro boost: held with the throttle down and the meter above zero; running
     // dry locks it until a quarter has refilled, so the player cannot feather it
     let nitro = false;
@@ -160,11 +172,11 @@ export class Car {
       const room = Math.max(0, 1 - this.vf / effMaxS);
       // strong low-end, tapering toward top speed
       // sliding or locked rear wheels put less power down
-      this.vf += s.accel * inp.throttle * (0.3 + 0.9 * Math.pow(room, 0.8)) * (1 - 0.35 * this.slide) * (nitro ? NITRO_ACCEL : 1) * dt;
+      this.vf += stAccel * inp.throttle * (0.3 + 0.9 * Math.pow(room, 0.8)) * (1 - 0.35 * this.slide) * (nitro ? NITRO_ACCEL : 1) * dt;
     }
     if (inp.brake > 0) {
-      if (this.vf > 0.3) this.vf = Math.max(0, this.vf - s.brake * inp.brake * dt);
-      else this.vf = Math.max(-14, this.vf - s.accel * 0.5 * inp.brake * dt);
+      if (this.vf > 0.3) this.vf = Math.max(0, this.vf - stBrake * inp.brake * dt);
+      else this.vf = Math.max(-14, this.vf - stAccel * 0.5 * inp.brake * dt);
     }
     // passive drag & rolling resistance
     const drag = this.offroad ? 0.9 * (0.6 / offroadK) : 0.035;
@@ -192,8 +204,8 @@ export class Car {
     // throttle, counter-steering catches it, and it hooks up again as the slip decays.
     // `slide` in [0,1] blends the two and is the drift state exposed to fx/audio.
     const v = Math.abs(this.vf);
-    const grip = s.grip * (this.offroad ? 0.45 * (offroadK / 0.6) : 1);
-    const maxLat = s.grip * 2.6 * (this.offroad ? 0.5 : 1);    // m/s^2 the tyres can hold on grip
+    const grip = stGrip * (this.offroad ? 0.45 * (offroadK / 0.6) : 1);
+    const maxLat = stGrip * 2.6 * (this.offroad ? 0.5 : 1);    // m/s^2 the tyres can hold on grip
     const handbrake = inp.handbrake && v > 2;
     const slipV = Math.abs(this.vr);
     const hookSlip = (maxLat / grip) * 1.3 + 0.8;               // lateral speed the tyres can carry without letting go
@@ -212,8 +224,8 @@ export class Car {
     this.drifting = sl > 0.5 && v > 5 && slipV > 2.5 && this.spinTime <= 0;   // being spun round is not a drift
 
     // Steering lock shrinks with speed on grip; sliding frees up more lock for counter-steer.
-    const lockGrip = (0.62 * s.turn) / (1 + v / 22);
-    const lockSlide = (0.62 * s.turn) / (1 + v / 70);
+    const lockGrip = (0.62 * stTurn) / (1 + v / 22);
+    const lockSlide = (0.62 * stTurn) / (1 + v / 70);
     const maxSteer = lockGrip + (lockSlide - lockGrip) * sl;
     const delta = this.steer * maxSteer;
 
@@ -410,16 +422,37 @@ export class Car {
 
 export { buildCarMesh };
 
-/** Make a translucent copy of a car mesh for ghost replays. */
+/**
+ * Make a translucent copy of a car mesh for ghost replays. Disposal: either
+ * disposeScene or disposeCarMesh — ghost clones are tagged role 'ghost' so
+ * disposeCarMesh frees them too (the original per-car role materials stay
+ * tracked in userData.roleMaterials and are freed from there, plate/num
+ * canvas maps included, so the ghost tag also stops a double map dispose).
+ */
 export function makeGhost(shape, color, quality) {
   const m = buildCarMesh(shape, color, quality);
-  m.traverse((o) => {
-    if (o.isMesh) {
-      const ms = Array.isArray(o.material) ? o.material : [o.material];
+  const clones = new Map();   // one clone per source material, not per mesh
+  const ghostMat = (mm) => {
+    if (!clones.has(mm)) {
+      const c = mm.clone();
+      // Material.clone() does not copy the shader hooks: without this a GLB
+      // ghost loses paintMaterial's onBeforeCompile and renders in baked
+      // colours instead of the ghost tint (tyres/rims/glass included). The
+      // closure uniforms are per source material and are what we want.
+      c.onBeforeCompile = mm.onBeforeCompile;
+      c.customProgramCacheKey = mm.customProgramCacheKey;
       // Ghost clones are per-ghost, not shared: clear the flag clone() copies
       // from shared/folded originals or disposeScene skips (leaks) them.
-      o.material = ms.map((mm) => { const c = mm.clone(); delete c.userData.shared; c.transparent = true; c.opacity = 0.35; c.depthWrite = false; return c; });
-      if (o.material.length === 1) o.material = o.material[0];
+      delete c.userData.shared;
+      c.userData.role = 'ghost';
+      c.transparent = true; c.opacity = 0.35; c.depthWrite = false;
+      clones.set(mm, c);
+    }
+    return clones.get(mm);
+  };
+  m.traverse((o) => {
+    if (o.isMesh) {
+      o.material = Array.isArray(o.material) ? o.material.map(ghostMat) : ghostMat(o.material);
       o.castShadow = false; o.receiveShadow = false;
     }
   });

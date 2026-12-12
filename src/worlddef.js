@@ -409,7 +409,8 @@ export const EVENTS = [
   { id: 'coastroad', road: 'coast', at: [-330, 2290], side: -1, laps: 1, ai: 5 },
   { id: 'dunes', road: 'dunes', at: [2560, 260], side: 1, laps: 1, ai: 5 },
   { id: 'forestrally', road: 'trail', t: 0.1, side: -1, laps: 1, ai: 5 },
-  // Dirt rally stages (this batch): point-to-point dirt routes on the new dirt roads.
+  // Dirt rally events: Farm Road as a point-to-point stage, the closed
+  // Dirt Bike Loop as a one-lap circuit (definitions in tracks.js).
   { id: 'farmrally', road: 'farmroad', t: 0.1, side: 1, laps: 1, ai: 5 },
   { id: 'bikerally', road: 'dirtbike', t: 0.1, side: 1, laps: 1, ai: 5 },
 ];

@@ -1006,7 +1006,12 @@ function template(shape, quality) {
   // any quality other than 'low' is 'high', so bad data cannot mint (and
   // retain) a duplicate template per distinct bad string.
   const known = Object.prototype.hasOwnProperty.call(MODELS, shape);
-  if (!known && !WARNED_SHAPES.has(shape)) { if (WARNED_SHAPES.size < 32) WARNED_SHAPES.add(shape); console.warn(`[carmodels] unknown shape ${shape}, using classic`); }
+  // String() so a Symbol shape warns instead of throwing in the fallback;
+  // the cap bounds warnings as well as memory (past 32, stay silent).
+  if (!known && WARNED_SHAPES.size < 32 && !WARNED_SHAPES.has(shape)) {
+    WARNED_SHAPES.add(shape);
+    console.warn(`[carmodels] unknown shape ${String(shape)}, using classic`);
+  }
   shape = known ? shape : 'classic';
   quality = quality === 'low' ? 'low' : 'high';
   const key = shape + ':' + quality;
@@ -1106,27 +1111,47 @@ function liteGeometry(shape) {
   const parts = [];
   root.traverse((o) => {
     if (!o.isMesh) return;
-    const mat = o.material, role = mat.userData.role;
-    if (role === 'glow' || role === 'num' || mat.transparent && mat.opacity < 0.5) return;
+    // An invisible part must stay invisible in the far car / shadow proxy.
+    for (let n = o; n && n !== root.parent; n = n.parent) if (n.visible === false) return;
     const g = o.geometry, P = g.attributes.position;
     if (!P) return;
-    const col = new THREE.Color(mat.color || 0xffffff);
-    if (mat.emissive && mat.emissiveIntensity > 0.5) col.copy(mat.emissive).multiplyScalar(Math.min(1.4, mat.emissiveIntensity * 0.6));   // lamps read bright
-    if (role === 'plate') col.set(0xeeeeee);
-    // folded parts (surface.js) carry their colour and glow per vertex
-    const surf = !!mat.userData.surface;
-    parts.push({ g, m: new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld), col, surf, roleId: { paint: 1, accent: 2, accent2: 3 }[role] || 0 });
+    const cnt = g.index ? g.index.count : P.count;
+    const dr = g.drawRange || { start: 0, count: Infinity };
+    const drStart = Math.max(0, dr.start || 0);
+    const drEnd = Math.min(cnt, drStart + (Number.isFinite(dr.count) ? dr.count : cnt));
+    // Material arrays draw per group; a single material draws the whole
+    // drawRange. Honour both so a sub-range part is not merged whole.
+    const spans = Array.isArray(o.material)
+      ? (g.groups || []).map((gr) => ({ mat: o.material[gr.materialIndex], start: gr.start, end: gr.start + gr.count }))
+      : [{ mat: o.material, start: 0, end: cnt }];
+    for (const span of spans) {
+      const mat = span.mat;
+      if (!mat) continue;
+      const role = mat.userData?.role;
+      if (role === 'glow' || role === 'num' || mat.transparent && mat.opacity < 0.5) continue;
+      const start = Math.max(drStart, span.start || 0);
+      const end = start + Math.floor((Math.min(drEnd, span.end) - start) / 3) * 3;   // whole triangles only
+      if (end <= start) continue;
+      const col = new THREE.Color(mat.color || 0xffffff);
+      if (mat.emissive && mat.emissiveIntensity > 0.5) col.copy(mat.emissive).multiplyScalar(Math.min(1.4, mat.emissiveIntensity * 0.6));   // lamps read bright
+      if (role === 'plate') col.set(0xeeeeee);
+      // folded parts (surface.js) carry their colour and glow per vertex
+      const surf = !!mat.userData.surface;
+      parts.push({ g, m: new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld), col, surf, roleId: { paint: 1, accent: 2, accent2: 3 }[role] || 0, start, end });
+    }
   });
   let nv = 0, ni = 0;
-  for (const { g } of parts) { nv += g.attributes.position.count; ni += g.index ? g.index.count : g.attributes.position.count; }
+  for (const part of parts) { nv += part.g.attributes.position.count; ni += part.end - part.start; }
   const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), colA = new Float32Array(nv * 3), roleA = new Float32Array(nv), idx = new Uint32Array(ni);
   const v = new THREE.Vector3(), nm = new THREE.Matrix3();
   let vo = 0, io = 0;
   const vc = new THREE.Color(), ve = new THREE.Color();
-  for (const { g, m, col, surf, roleId } of parts) {
-    if (!g.attributes.normal) g.computeVertexNormals();
+  for (const { g, m, col, surf, roleId, start, end } of parts) {
+    // Never mutate the shared template geometry to get normals.
+    let N = g.attributes.normal;
+    if (!N) { const gg = g.clone(); gg.computeVertexNormals(); N = gg.attributes.normal; }
     nm.getNormalMatrix(m);
-    const P = g.attributes.position, N = g.attributes.normal, flip = m.determinant() < 0;
+    const P = g.attributes.position, flip = m.determinant() < 0;
     for (let i = 0; i < P.count; i++) {
       v.fromBufferAttribute(P, i).applyMatrix4(m); pos.set([v.x, v.y, v.z], (vo + i) * 3);
       v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize(); nor.set([v.x, v.y, v.z], (vo + i) * 3);
@@ -1139,9 +1164,10 @@ function liteGeometry(shape) {
       } else colA.set([col.r, col.g, col.b], (vo + i) * 3);
       roleA[vo + i] = roleId;
     }
-    const I = g.index, cnt = I ? I.count : P.count;
-    for (let t = 0; t < cnt; t += 3) {
+    const I = g.index;
+    for (let t = start; t + 2 < end; t += 3) {
       const a = I ? I.getX(t) : t, b = I ? I.getX(t + 1) : t + 1, c = I ? I.getX(t + 2) : t + 2;
+      if (![a, b, c].every((v) => Number.isInteger(v) && v >= 0 && v < P.count)) continue;
       idx[io++] = a + vo; idx[io++] = (flip ? c : b) + vo; idx[io++] = (flip ? b : c) + vo;
     }
     vo += P.count;
@@ -1151,7 +1177,7 @@ function liteGeometry(shape) {
   geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
   geo.setAttribute('color', new THREE.BufferAttribute(colA, 3));
   geo.setAttribute('aRole', new THREE.BufferAttribute(roleA, 1));
-  geo.setIndex(new THREE.BufferAttribute(idx, 1));
+  geo.setIndex(new THREE.BufferAttribute(io === ni ? idx : idx.subarray(0, io), 1));
   geo.computeBoundingSphere();
   geo.userData.shared = true;
   LITE.set(shape, geo);
@@ -1200,9 +1226,12 @@ export function disposeCarMesh(mesh) {
   }
   mesh.traverse((o) => {
     if (!o.isMesh) return;
-    if (o.userData.lite) { o.material.dispose(); return; }
+    if (o.userData.lite) {
+      for (const m of [].concat(o.material)) if (m && !seen.has(m)) { seen.add(m); m.dispose(); }
+      return;
+    }
     for (const m of [].concat(o.material)) {
-      if (!m || seen.has(m) || !m.userData.role) continue;
+      if (!m || seen.has(m) || !m.userData?.role) continue;
       seen.add(m);
       if (m.userData.role === 'plate' || m.userData.role === 'num') m.map?.dispose();   // per-car canvas textures (the glow sprite is shared)
       m.dispose();
@@ -1212,9 +1241,12 @@ export function disposeCarMesh(mesh) {
 
 /** Switch a car's brake lights (lamps and their glow halos) on or off. */
 export function setBrakeLights(list, on) {
-  for (const l of list) {
-    const m = l.material, v = on ? m.userData.brake : m.userData.idle;
-    if (m.isMeshBasicMaterial) m.opacity = v; else m.emissiveIntensity = v;
+  for (const l of list || []) {
+    for (const m of [].concat(l.material)) {
+      if (!m?.userData || (m.userData.brake === undefined && m.userData.idle === undefined)) continue;
+      const v = on ? m.userData.brake : m.userData.idle;
+      if (m.isMeshBasicMaterial) m.opacity = v; else m.emissiveIntensity = v;
+    }
   }
 }
 
@@ -1230,6 +1262,9 @@ function shadowOnlyMaterial() {
  * With `shadowProxy` the car's ~35 parts stop casting shadows and one stand-in made from the
  * one-piece car (liteGeometry) casts them instead: one shadow draw call instead of ~35. The
  * stand-in rides on the body, so its shadow rolls and pitches with it; it draws nothing on screen.
+ * Do not clone() a built car: userData holds object references (wheels,
+ * body) and three JSON-copies userData on clone, which throws on the
+ * circular graph. Build a fresh car instead.
  */
 export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = false } = {}) {
   // Twelve shapes are real GLB models (see glbcars.js): use the loaded template
@@ -1243,7 +1278,7 @@ export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = fal
   }
   const g = template(shape, quality).clone(true);
   const roles = new Set();
-  g.traverse((o) => { if (o.isMesh && o.material?.userData?.role) roles.add(o.material.userData.role); });
+  g.traverse((o) => { if (o.isMesh) for (const mm of [].concat(o.material)) if (mm?.userData?.role) roles.add(mm.userData.role); });
   const mats = instanceMaterials(color, g.userData.style, roles);
   const allRoleMats = Object.values(mats);
   const wheels = [], frontWheels = [], brakeLights = [];
@@ -1254,9 +1289,12 @@ export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = fal
     else if (tag === 'spin') wheels.push(o);
     if (tag === 'steer') frontWheels.push(o);
     if (o.isMesh) {
-      const r = o.material.userData.role;
-      if (r && mats[r]) o.material = mats[r];
-      if (r === 'tail' || r === 'glow') brakeLights.push(o);
+      // Single-material parts are the contract; material arrays are swapped
+      // per entry instead of crashing on array.userData.
+      const swap = (mm) => { const r = mm?.userData?.role; return r && mats[r] ? mats[r] : mm; };
+      const rolesOf = [].concat(o.material).map((mm) => mm?.userData?.role);
+      o.material = Array.isArray(o.material) ? o.material.map(swap) : swap(o.material);
+      if (rolesOf.includes('tail') || rolesOf.includes('glow')) brakeLights.push(o);
     }
   });
   if (shadowProxy && body) {
@@ -1271,7 +1309,7 @@ export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = fal
     }
   }
   g.userData = { wheels, frontWheels, body, brakeLights, roleMaterials: allRoleMats };
-  attachExhausts(g, shape);   // procedural fallback: same pipes as the GLB cars
+  attachExhausts(g, shape, `proc:${quality === 'low' ? 'low' : 'high'}`);   // procedural fallback: same pipes as the GLB cars
   return g;
 }
 

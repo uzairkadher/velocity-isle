@@ -223,10 +223,13 @@ export class GarageStage {
       m.userData.key = key;
       m.traverse(o => {
         if (!o.isMesh) return;
-        const role = !Array.isArray(o.material) ? o.material?.userData?.role : null;
-        // Glow halos and transparent decals must not cast a solid rectangle.
-        o.castShadow = !(o.material?.transparent || role === 'glow' || role === 'plate' || role === 'num');
-        o.receiveShadow = true;
+        const mats = Array.isArray(o.material) ? o.material : [o.material];
+        // Glow halos and transparent decals must not cast a solid rectangle,
+        // nor receive the car's shadow (a darkened decal); check every slot
+        // of a material array, not just a single material.
+        const shadowless = mats.some(m => m?.transparent || m?.userData?.role === 'glow' || m?.userData?.role === 'plate' || m?.userData?.role === 'num');
+        o.castShadow = !shadowless;
+        o.receiveShadow = !shadowless;
       });
       this.meshes.set(key, m);
     } else {
@@ -297,12 +300,16 @@ export class GarageStage {
     let pinch = 0, lastT = 0;
     const down = (e) => {
       if (e.target !== canvas || (pts.size >= 2 && !pts.has(e.pointerId))) return;
+      // Capture so releasing outside the window still delivers pointerup;
+      // without it the drag stuck and hover re-entry kept turning the table.
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* pointer already gone */ }
       pts.set(e.pointerId, [e.clientX, e.clientY]);
       this.drag = true; this.vel = 0; this.idle = 0; lastT = performance.now();
     };
     const move = (e) => {
       const p = pts.get(e.pointerId);
       if (!p) return;
+      if (e.pointerType === 'mouse' && e.buttons === 0) { up(e); return; } // released outside: end the drag, don't hover-drag
       if (pts.size === 2) {
         const [a, b] = [...pts.values()];
         pts.set(e.pointerId, [e.clientX, e.clientY]);
@@ -331,7 +338,9 @@ export class GarageStage {
         this.vel = Math.max(-6, Math.min(6, this.vel));
       }
     };
-    const wheel = (e) => { if (e.target !== canvas) return; this.dist = Math.max(DIST[0], Math.min(DIST[1], this.dist * (1 + e.deltaY * 0.001))); };
+    // deltaMode: 0 = pixels (Chrome ~100/notch), 1 = lines (Firefox ~3/notch),
+    // 2 = pages. Scale to pixels or Firefox zoom is a near no-op.
+    const wheel = (e) => { if (e.target !== canvas) return; const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1); this.dist = Math.max(DIST[0], Math.min(DIST[1], this.dist * (1 + dy * 0.001))); };
     const resize = () => this.resize();
     this.listeners = [['pointerdown', down], ['pointermove', move], ['pointerup', up], ['pointercancel', up], ['wheel', wheel], ['resize', resize]];
     for (const [ev, fn] of this.listeners) addEventListener(ev, fn, ev === 'wheel' ? { passive: true } : undefined);

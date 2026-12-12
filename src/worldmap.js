@@ -396,9 +396,17 @@ export class WorldMap {
     const fit = this._fitScale();
     this.view = { x: this.hz.car.pos.x, z: this.hz.car.pos.z, scale: Math.max(fit, Math.min(0.42, fit * 2.6)) };
     this._clampView();
-    this._bind();
-    this._renderSel();
-    this._renderMissions();
+    try {
+      this._bind();
+      this._renderSel();
+      this._renderMissions();
+    } catch (e) {
+      // A throw partway through _bind()/_renderSel()/_renderMissions() must not
+      // leak live window listeners over the ui.js recovery screen: dispose the
+      // partial map (removes whatever was bound), then let recovery run.
+      this.dispose();
+      throw e;
+    }
     this.last = performance.now();
     this.raf = requestAnimationFrame(() => this._frame());
   }
@@ -411,10 +419,10 @@ export class WorldMap {
     const st = document.createElement('style');
     st.id = 'hzmap-pop-css';
     st.textContent = [
-      '.hzmap .hzmap-mapbtns { position: absolute; left: 12px; bottom: 12px; display: flex; gap: 6px; z-index: 5; }',
+      '.hzmap .hzmap-mapbtns { position: absolute; left: max(12px, env(safe-area-inset-left, 0px)); bottom: max(12px, env(safe-area-inset-bottom, 0px)); display: flex; gap: 6px; z-index: 5; }',
       '.hzmap .hzmap-mapbtns button.has-active { border-color: var(--accent-2); color: var(--accent-2); }',
-      '.hzmap .hzmap-legend.hzmap-legend-pop { left: 12px; right: 70px; bottom: 60px; transform: none; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; max-width: none; }',
-      '.hzmap .hzmap-missions-pop { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(340px, calc(100% - 24px)); max-height: calc(100% - 120px); overflow: auto; z-index: 6; display: flex; flex-direction: column; gap: 8px; }',
+      '.hzmap .hzmap-legend.hzmap-legend-pop { left: max(12px, env(safe-area-inset-left, 0px)); right: max(70px, calc(env(safe-area-inset-right, 0px) + 58px)); bottom: max(60px, calc(env(safe-area-inset-bottom, 0px) + 48px)); transform: none; flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; max-width: none; }',
+      '.hzmap .hzmap-missions-pop { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(340px, calc(100% - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px))); max-height: calc(100% - 120px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px)); overflow: auto; z-index: 6; display: flex; flex-direction: column; gap: 8px; }',
       '.hzmap .hzmap-missions-pop .hzmap-card { margin: 0; }',
       '.hzmap .hzmap-missions-pop [data-missions-close] { align-self: flex-end; }',
     ].join('\n');
@@ -429,8 +437,8 @@ export class WorldMap {
         <canvas class="hzmap-canvas"></canvas>
         <div class="hzmap-top">
           <div class="hzmap-title"><b>MAP</b><span class="hzmap-where"></span></div>
-          <div class="hzmap-stats"><span>LEVEL <b>${sum.level.level}</b></span><span>${sum.xp.toLocaleString()} XP</span><span class="money">${Math.round(sum.money).toLocaleString()} coins</span>${this._policeSnap ? `<span>WANTED <b>${'★'.repeat(Math.max(0, Math.min(5, this._policeSnap.wanted)))}</b>${this._policeSnap.pursuit && this._policeSnap.pursuit.label ? ` · ${this._policeSnap.pursuit.label}` : ''}</span>` : ''}</div>
-          <button class="small" data-nearest title="Route to the nearest garage (G)">Nearest garage <kbd>G</kbd></button>
+          <div class="hzmap-stats"><span>LEVEL <b>${sum.level.level}</b></span><span>${sum.xp.toLocaleString()} XP</span><span class="money">${Math.round(sum.money).toLocaleString()} coins</span>${this._policeSnap ? `<span class="hzmap-wanted">WANTED <b>${'★'.repeat(Math.max(0, Math.min(5, this._policeSnap.wanted)))}</b>${this._policeSnap.pursuit && this._policeSnap.pursuit.label ? `<span class="hzmap-pursuit"> · ${this._policeSnap.pursuit.label}</span>` : ''}</span>` : ''}</div>
+          <button class="small" data-nearest title="Route to the nearest garage (G)"><span class="hzmap-nearest-long">Nearest garage</span><span class="hzmap-nearest-short">Garage</span> <kbd>G</kbd></button>
           <button class="small ghost" data-close>${this.fromPause ? '← Back' : 'Close'} <kbd>Esc</kbd></button>
         </div>
         <div class="hzmap-side">
@@ -540,7 +548,9 @@ export class WorldMap {
     on(window, 'keydown', (e) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const onButton = e.target && e.target.tagName === 'BUTTON';
-      if (e.code === 'KeyM' || e.code === 'Tab') {
+      // Tab is NOT a close key: it must move focus through the map buttons
+      // (M and Escape, via main.js, already close the map).
+      if (e.code === 'KeyM') {
         e.preventDefault();
         this.close();
         return;

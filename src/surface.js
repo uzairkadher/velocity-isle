@@ -29,6 +29,9 @@ export function foldKey(m) {
   if (m.visible === false || (m.clippingPlanes && m.clippingPlanes.length)) return null;
   for (const k of Object.keys(m)) if (m[k] && m[k].isTexture) return null;   // map, emissiveMap, ...
   if (m.type === 'MeshPhysicalMaterial' && (m.transmission > 0 || m.sheen > 0 || m.iridescence > 0 || m.anisotropy > 0 || m.dispersion > 0)) return null;
+  // shader defines are not copied to the shared material; the built-in
+  // STANDARD/PHYSICAL defaults every standard/physical material carries are fine
+  if (m.defines && Object.entries(m.defines).some(([k, v]) => !((k === 'STANDARD' || k === 'PHYSICAL') && v === ''))) return null;
   // Every render-state field the shared material inherits from its first member
   // must be in the key, or a later material differing only there renders with
   // the first one's state (depth/blending/polygon offset, physical specular...).
@@ -42,7 +45,8 @@ export function foldKey(m) {
     m.stencilFail, m.stencilZFail, m.stencilZPass, m.stencilWriteMask,
     m.premultipliedAlpha, m.forceSinglePass, m.clipIntersection,
     m.alphaToCoverage, m.colorWrite, m.polygonOffset, m.polygonOffsetFactor, m.polygonOffsetUnits,
-    m.dithering, m.shadowSide, m.clipShadows, m.envMapIntensity, m.reflectivity, ...phys].join('|');
+    m.dithering, m.shadowSide, m.clipShadows, m.envMapIntensity, m.reflectivity,
+    m.blendColor?.getHexString(), m.blendAlpha, m.precision, ...phys].join('|');
 }
 
 /** Largest emissive intensity a folded material can carry (car daytime lights use 3.2). */
@@ -53,11 +57,13 @@ export const SRGB_TO_LINEAR_GLSL = 'vec3 srgbToLinear(vec3 c) { return mix(c / 1
 
 /** A linear colour channel (0-1) as an sRGB byte. */
 export function srgbByte(x) {
+  if (!Number.isFinite(x)) return 0;
   x = Math.min(1, Math.max(0, x));
   return Math.round(255 * (x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(x, 1 / 2.4) - 0.055));
 }
 
 const MATS = new Map();
+let _warnedShader = false;
 /** The shared material for a fold key (built from the first material seen with it). */
 export function surfaceMaterial(key, like) {
   if (MATS.has(key)) return MATS.get(key);
@@ -72,13 +78,31 @@ export function surfaceMaterial(key, like) {
     premultipliedAlpha: like.premultipliedAlpha, forceSinglePass: like.forceSinglePass, clipIntersection: like.clipIntersection,
     colorWrite: like.colorWrite, polygonOffset: like.polygonOffset, polygonOffsetFactor: like.polygonOffsetFactor,
     polygonOffsetUnits: like.polygonOffsetUnits, dithering: like.dithering, shadowSide: like.shadowSide,
-    clipShadows: like.clipShadows, envMapIntensity: like.envMapIntensity, reflectivity: like.reflectivity };
-  const m = physical ? new THREE.MeshPhysicalMaterial({ ...opts, clearcoat: 1, ior: like.ior, specularIntensity: like.specularIntensity,
+    clipShadows: like.clipShadows, envMapIntensity: like.envMapIntensity,
+    blendColor: like.blendColor?.clone(), blendAlpha: like.blendAlpha, precision: like.precision };
+  // reflectivity is a physical-only property: passing it (undefined) to a
+  // standard material logs a THREE warning per fold group
+  const m = physical ? new THREE.MeshPhysicalMaterial({ ...opts, clearcoat: 1, reflectivity: like.reflectivity, ior: like.ior, specularIntensity: like.specularIntensity,
     specularColor: like.specularColor?.clone(), attenuationColor: like.attenuationColor?.clone(),
     attenuationDistance: like.attenuationDistance, thickness: like.thickness,
     clearcoatNormalScale: like.clearcoatNormalScale?.clone(), sheenColor: like.sheenColor?.clone(),
     sheenRoughness: like.sheenRoughness }) : new THREE.MeshStandardMaterial(opts);
   m.onBeforeCompile = (sh) => {
+    // Every replace target must exist in the shader as handed to us: the
+    // clearcoat assignments live inside the lights_physical_fragment
+    // CHUNK, not in ShaderLib.physical.fragmentShader, so replacing those
+    // lines matched nothing and every folded physical material silently
+    // rendered clearcoat 1 / roughness 0. Replace the include line and
+    // override after it instead (material is in scope there), and warn
+    // once if a three.js upgrade moves any target again.
+    const targets = ['#include <begin_vertex>', '#include <color_vertex>'];
+    const fragTargets = ['#include <roughnessmap_fragment>', '#include <metalnessmap_fragment>', '#include <emissivemap_fragment>'];
+    if (physical) fragTargets.push('#include <lights_physical_fragment>');
+    const missing = [...targets.filter(t => !sh.vertexShader.includes(t)), ...fragTargets.filter(t => !sh.fragmentShader.includes(t))];
+    if (missing.length && !_warnedShader) {
+      _warnedShader = true;
+      console.warn(`[surface] shader replace target(s) missing: ${missing.join(', ')}; per-vertex surface values may not apply`);
+    }
     sh.vertexShader = 'attribute vec4 aSurf;\nattribute vec4 aEmis;\nvarying vec4 vSurf;\nvarying vec3 vEmis;\n' + SRGB_TO_LINEAR_GLSL
       + sh.vertexShader
         .replace('#include <begin_vertex>', `#include <begin_vertex>\n  vSurf = aSurf; vEmis = srgbToLinear(aEmis.rgb) * aEmis.a * ${EMIS_MAX.toFixed(1)};`)
@@ -88,10 +112,9 @@ export function surfaceMaterial(key, like) {
         .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vSurf.x;')
         .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vSurf.y;')
         .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance = vEmis;')
-        .replace('material.clearcoat = clearcoat;', 'material.clearcoat = vSurf.z;')
-        .replace('material.clearcoatRoughness = clearcoatRoughness;', 'material.clearcoatRoughness = vSurf.w;');
+        .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\n  material.clearcoat = vSurf.z; material.clearcoatRoughness = vSurf.w;');
   };
-  m.customProgramCacheKey = () => 'surface8:' + (physical ? 'physical' : 'standard');
+  m.customProgramCacheKey = () => 'surface9:' + (physical ? 'physical' : 'standard');
   m.userData.shared = true;     // one per fold key for the whole game: never freed with a chunk
   m.userData.surface = true;
   MATS.set(key, m);
@@ -103,19 +126,27 @@ const tmp = new THREE.Color();
  * Per-vertex surface values for `count` vertices of material `m`, written at vertex offset
  * `o` into arrays { col, surf, emis } from surfaceArrays.
  */
-let _warnedSurface = false;
+// separate warn-once flags: one shared flag let the first warning of any
+// kind suppress the other two forever
+let _warnedWrite = false, _warnedEmissive = false, _warnedRead = false;
 export function writeSurface(arrays, o, count, m) {
   const { col, surf, emis } = arrays;
   // typed-array writes out of bounds silently no-op, leaving black vertices;
-  // clamp to the arrays and say so (once) instead
-  const cap = Math.floor(col.length / 4);
-  if (!(o >= 0) || !(count >= 0) || o + count > cap) {
-    if (!_warnedSurface) { _warnedSurface = true; console.warn(`[surface] writeSurface offset ${o} count ${count} outside ${cap} vertices; clamped`); }
-    o = Math.max(0, Math.min(cap, Math.floor(o) || 0));
-    count = Math.max(0, Math.min(cap - o, Math.floor(count) || 0));
+  // clamp to the arrays and say so (once) instead. Floor unconditionally:
+  // an in-range fractional offset used to pass the clamp and write
+  // misaligned bytes across two vertices. Cap by the shortest array: a
+  // short surf/emis silently dropped writes past its length.
+  const cap = Math.min(Math.floor((col?.length || 0) / 4), Math.floor((surf?.length || 0) / 4), Math.floor((emis?.length || 0) / 4));
+  const oIn = o, countIn = count;
+  o = Math.max(0, Math.floor(o) || 0);
+  count = Math.max(0, Math.floor(count) || 0);
+  if (!(oIn >= 0) || !(countIn >= 0) || o + count > cap) {
+    if (!_warnedWrite) { _warnedWrite = true; console.warn(`[surface] writeSurface offset ${oIn} count ${countIn} outside ${cap} vertices; clamped`); }
+    o = Math.min(cap, o);
+    count = Math.min(cap - o, count);
   }
-  if ((m.emissiveIntensity ?? 1) > EMIS_MAX && !_warnedSurface) {
-    _warnedSurface = true;
+  if ((m.emissiveIntensity ?? 1) > EMIS_MAX && !_warnedEmissive) {
+    _warnedEmissive = true;
     console.warn(`[surface] emissiveIntensity ${m.emissiveIntensity} exceeds EMIS_MAX ${EMIS_MAX}; clamped in the byte packing`);
   }
   const byte = (x) => Math.round(255 * Math.min(1, Math.max(0, isFinite(x) ? x : 0)));
@@ -149,8 +180,9 @@ export function setSurfaceAttributes(geo, a) {
 /** Read back one vertex's linear colour and emissive radiance (for building the one-piece car). */
 export function readSurface(geo, i, colOut, emisOut) {
   const C = geo?.attributes?.color, E = geo?.attributes?.aEmis;
-  if (!C || !E || !(i >= 0) || i >= C.count) {
-    if (!_warnedSurface) { _warnedSurface = true; console.warn('[surface] readSurface on geometry without surface attributes (or bad index); returning black'); }
+  i = Math.floor(i);   // a fractional index read a wrong (interpolated) colour
+  if (!C || !E || !(i >= 0) || i >= C.count || i >= E.count) {
+    if (!_warnedRead) { _warnedRead = true; console.warn('[surface] readSurface on geometry without surface attributes (or bad index); returning black'); }
     colOut.setRGB(0, 0, 0); emisOut.setRGB(0, 0, 0);
     return;
   }

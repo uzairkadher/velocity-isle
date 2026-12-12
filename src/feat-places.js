@@ -230,7 +230,9 @@ function marker(parent, x, y, z) {
   const g = new T.Group();
   cyl(g, 0.08, 0.1, 2.2, 0x8a8f99, 0, 1.1, 0);
   const lamp = sph(g, 0.32, 0xffb020, 0, 2.5, 0, { emissive: 0xffb020, ei: 1.6 });
-  g.position.set(x, y, z);
+  // Ground at the marker's own position like makeSign (W3-6): callers pass the
+  // landmark anchor height, which floated the observatory marker 14 m.
+  g.position.set(x, Wref ? Wref.terrainHeight(x, z) : y, z);
   parent.add(g);
   return lamp;
 }
@@ -341,13 +343,29 @@ function fence(parent, x, y, z, w, d, h = 2.2, color = 0x6b7280, gap = null) {
   if (gap !== 's') rail(w, 0, d / 2); else for (const sd of [-1, 1]) rail(segW, sd * (4 + segW / 2), d / 2);
   if (gap !== 'e') railD(d, w / 2, 0); else for (const sd of [-1, 1]) railD(segD, w / 2, sd * (4 + segD / 2));
   if (gap !== 'w') railD(d, -w / 2, 0); else for (const sd of [-1, 1]) railD(segD, -w / 2, sd * (4 + segD / 2));
+  // Posts are one InstancedMesh per fence (W3-12, bounded C8 subset): same
+  // transforms and gate omissions as the old per-post meshes.
+  const posts = [];
   for (let px = -w / 2; px <= w / 2; px += 8) {
-    if (!(gap === 'n' && Math.abs(px) < 4)) box(g, 0.18, h, 0.18, color, px, h / 2, -d / 2);
-    if (!(gap === 's' && Math.abs(px) < 4)) box(g, 0.18, h, 0.18, color, px, h / 2, d / 2);
+    if (!(gap === 'n' && Math.abs(px) < 4)) posts.push([px, -d / 2]);
+    if (!(gap === 's' && Math.abs(px) < 4)) posts.push([px, d / 2]);
   }
   for (let pz = -d / 2; pz <= d / 2; pz += 8) {
-    if (!(gap === 'w' && Math.abs(pz) < 4)) box(g, 0.18, h, 0.18, color, -w / 2, h / 2, pz);
-    if (!(gap === 'e' && Math.abs(pz) < 4)) box(g, 0.18, h, 0.18, color, w / 2, h / 2, pz);
+    if (!(gap === 'w' && Math.abs(pz) < 4)) posts.push([-w / 2, pz]);
+    if (!(gap === 'e' && Math.abs(pz) < 4)) posts.push([w / 2, pz]);
+  }
+  if (posts.length) {
+    const inst = new T.InstancedMesh(boxGeo(0.18, h, 0.18), mat(color), posts.length);
+    const dummy = new T.Object3D();
+    posts.forEach(([px, pz], i) => {
+      dummy.position.set(px, h / 2, pz);
+      dummy.rotation.set(0, 0, 0); dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      inst.setMatrixAt(i, dummy.matrix);
+    });
+    inst.instanceMatrix.needsUpdate = true;
+    inst.computeBoundingSphere();   // else frustum culling uses the unit box
+    g.add(inst);
   }
   g.position.set(x, y, z);
   parent.add(g);
@@ -388,8 +406,28 @@ function gravestone(parent, x, y, z, ry, tilt) {
 function record(label, x, z, r, extra = {}) {
   const e = { x: +x.toFixed(1), z: +z.toFixed(1), r, label, ...extra };
   PLACES_FOOTPRINTS.push(e);
-  PLACED.push({ x, z, r });
+  // Failed/skipped landmarks build nothing, so they must not claim ground
+  // later finders then avoid (W3-11). The footprint stays recorded, marked.
+  if (!extra.failed && !extra.skipped) PLACED.push({ x, z, r });
   return e;
+}
+// Distance from a point to an axis-aligned rectangle centred (x, z).
+function rectDist(x, z, hw2, hd2, px, pz) {
+  return Math.hypot(Math.max(Math.abs(px - x) - hw2, 0), Math.max(Math.abs(pz - z) - hd2, 0));
+}
+// Distance from a rectangle to a polyline (segments sampled every ~5 m).
+function rectPolylineDist(x, z, hw2, hd2, pts) {
+  let best = Infinity;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 5));
+    for (let k = 0; k <= n; k++) {
+      const d = rectDist(x, z, hw2, hd2, ax + (bx - ax) * k / n, az + (bz - az) * k / n);
+      if (d < best) best = d;
+      if (best === 0) return 0;
+    }
+  }
+  return best;
 }
 // One candidate check: road clearance, collisions, water, slope.
 function checkSpot(W, x, z, half, mr, me, ms, ctx) {
@@ -418,6 +456,32 @@ function checkSpot(W, x, z, half, mr, me, ms, ctx) {
   for (const L of PONDS) if (Math.hypot(L.x - x, L.z - z) < L.r + 20 + half) return null;
   if (distToPolyline(x, z, RIVER.points) < 45 + half) return null;
   if (distToPolyline(x, z, RAILWAY.points) < (ctx.railMin ?? 25) + half) return null;
+  // Rect-aware clearance (W3-1): terrace slabs are far wider than `half`
+  // (Auto Factory half 36, slab 126x86), so the checks above let slab
+  // rectangles sit on roads/buildings. With ctx.rect [w, d], the actual
+  // rectangle plus the same edge margins must clear everything.
+  if (ctx.rect) {
+    const hw2 = ctx.rect[0] / 2, hd2 = ctx.rect[1] / 2;
+    for (const smp of ctx.nearS) {
+      if (rectDist(x, z, hw2, hd2, smp.p.x, smp.p.z) < smp.hw + me) return null;
+    }
+    for (const pts of ctx.extraRoads) if (rectPolylineDist(x, z, hw2, hd2, pts) < 6 + me) return null;
+    for (const b of ctx.nearB) if (rectDist(x, z, hw2, hd2, b.x, b.z) - b.r < 4) return null;
+    for (const p of ctx.nearP) if (rectDist(x, z, hw2, hd2, p.x, p.z) - (p.r || 0) < 3) return null;
+    for (const g of W.garages) {
+      if (rectDist(x, z, hw2, hd2, g.building.x, g.building.z) < 25) return null;
+      if (rectDist(x, z, hw2, hd2, g.x, g.z) < 34) return null;
+    }
+    if (ctx.avoidPlazas !== false) for (const q of (W.plazas || [])) if (rectDist(x, z, hw2, hd2, q.x, q.z) < q.r) return null;
+    for (const f of PLACED) if (rectDist(x, z, hw2, hd2, f.x, f.z) < f.r + 4) return null;
+    for (const dx of [-hw2, 0, hw2]) for (const dz of [-hd2, 0, hd2]) {
+      if (coastDist(x + dx, z + dz) < 40) return null;
+    }
+    for (const L of LAKES) if (rectDist(x, z, hw2, hd2, L.x, L.z) < L.r + 25) return null;
+    for (const L of PONDS) if (rectDist(x, z, hw2, hd2, L.x, L.z) < L.r + 20) return null;
+    if (rectPolylineDist(x, z, hw2, hd2, RIVER.points) < 45) return null;
+    if (rectPolylineDist(x, z, hw2, hd2, RAILWAY.points) < (ctx.railMin ?? 25)) return null;
+  }
   let mn = Infinity, mx = -Infinity;
   for (const [dx, dz] of [[0, 0], [half, half], [half, -half], [-half, half], [-half, -half]]) {
     const h = W.terrainHeight(x + dx, z + dz);
@@ -447,6 +511,9 @@ function findSpot(W, cx, cz, o = {}) {
     avoidPlazas: o.avoidPlazas !== false,
     railMin: o.railMin,
     r: o.r,
+    rect: o.rect || null,
+    // Road samples that could reach the slab rectangle of any candidate.
+    nearS: o.rect ? W.samples.filter(smp => Math.hypot(smp.p.x - cx, smp.p.z - cz) < searchR + Math.hypot(o.rect[0], o.rect[1]) / 2 + 20) : [],
   };
   for (let tier = 0; tier < tiers.length; tier++) {
     const [mr, me, ms] = tiers[tier];
@@ -486,10 +553,20 @@ function place(W, label, cx, cz, o = {}) {
     spot.baseDelta = +(spot.cy - spot.y).toFixed(2);
     spot.y = spot.cy;
   }
-  if (spot && o.fixed && !o.allowOverlap) {
+  if (spot && o.fixed) {
     const r = o.r ?? (o.half ?? 15);
-    for (const f of PLACED) {
+    // allowOverlap waives ONLY the overlap warning (W3-11); road-intrusion
+    // and burial warnings below still run for the village market.
+    if (!o.allowOverlap) for (const f of PLACED) {
       if (Math.hypot(f.x - spot.x, f.z - spot.z) < f.r + r) console.warn(`[feat-places] fixed spot ${label} overlaps an earlier landmark footprint at (${f.x},${f.z}) r=${f.r}`);
+    }
+    if (o.rect) {
+      // Same rect check as the finder (W3-1), as a warning for fixed slabs.
+      let inside = 0;
+      for (const smp of W.samples) {
+        if (Math.abs(smp.p.x - spot.x) <= o.rect[0] / 2 && Math.abs(smp.p.z - spot.z) <= o.rect[1] / 2) inside++;
+      }
+      if (inside) console.warn(`[feat-places] fixed spot ${label} slab rectangle ${o.rect[0]}x${o.rect[1]} contains ${inside} road samples`);
     }
     // Fixed spots get the same clearance checks as warnings (C2): a fixed
     // terrace slab once sat across a road with no warning at all.
@@ -867,7 +944,7 @@ function buildPrison(group, W, spot) {
 // ------------------------------------------------------------------ sport & leisure
 function buildStadium(group, W, spot, rng) {
   if (!spot) return;   // failed placement builds nothing (C5)
-  const ly = terraceSlab(group, spot.x, spot.y, spot.z, 210, 180, spot.slope || 0, 0x8a7a5a);   // slab covers the stand tiers (x to 103, z to 88) (C6)
+  const ly = terraceSlab(group, spot.x, spot.y, spot.z, 220, 180, spot.slope || 0, 0x8a7a5a);   // slab covers the stand tiers (east/west tiers reach x +/-108, z to 88) (C6/W3-5)
   const g = new T.Group();
   // green field (ellipse) + white markings
   const field = new T.Mesh(new T.CircleGeometry(52, 40), mat(0x3d9970, { rough: 0.95 }));
@@ -895,8 +972,14 @@ function buildStadium(group, W, spot, rng) {
   }
   g.position.set(spot.x, ly, spot.z);
   group.add(g);
-  makeSign(group, 'STADIUM', spot.x, ly, spot.z + 78, 0, { w: 8, lift: Math.max(0, ly - W.terrainHeight(spot.x, spot.z + 78)) });   // sign stands on the slab (C11)
-  parkingArea(W, group, spot.x + 80, ly, spot.z + 58, 0, 40, 20, 6, rng);   // on the slab, clear of the east stand (C6/C11)
+  // Sign south of the slab, terrain-grounded: z +78 stood inside the south
+  // stand tiers (z 58-88) (W3-5).
+  makeSign(group, 'STADIUM', spot.x, ly, spot.z + 96, 0, { w: 8 });
+  // Parking west of the south stand, clear of stands/floodlights: the old
+  // (+80,+58) rectangle contained the (+70,+52) floodlight pole (W3-5).
+  // x -100..-60, z 62..78: south tiers end x -55, west tiers end z 42,
+  // floodlights at (+/-70,+/-52) all outside; inside the 220x180 slab.
+  parkingArea(W, group, spot.x - 80, ly, spot.z + 70, 0, 40, 16, 6, rng);
 }
 function ferrisWheel(parent, x, y, z, ry, o = {}) {
   const g = new T.Group();
@@ -1168,7 +1251,7 @@ function buildLogistics(group, W, spot, rng) {
   boxTruck(group, spot.x + 10, ly, spot.z + 34, -0.08, 0xe8e8e8, { cargo: 0xc8102e });
   boxTruck(group, spot.x + 44, ly, spot.z + 34, 0.05, 0xe8e8e8, { cargo: 0x2e7d32 });
   const contCols = [0xc8102e, 0x2456e6, 0xe8c84a];
-  for (let i = 0; i < 3; i++) box(group, 12, 2.6, 2.6, contCols[i], spot.x - 44 + i * 14, ly + 1.3 + (i === 2 ? 2.6 : 0), spot.z + 48);   // container bottoms on the slab (C20)
+  for (let i = 0; i < 3; i++) box(group, 12, 2.6, 2.6, contCols[i], spot.x + (i === 2 ? -30 : -44 + i * 14), ly + 1.3 + (i === 2 ? 2.6 : 0), spot.z + 48);   // third container stacked ON the middle one, not floating beside it (W3-8)
   makeSign(group, 'LOGISTICS CENTER', spot.x, ly, spot.z + 58, 0, { w: 9 });
 }
 function buildWarehouseRow(group, W, spot) {
@@ -1344,11 +1427,19 @@ function buildMine(group, W, spot, rng) {
   // apex +19, so at adit height (+2) the surface radius is ~20. The old
   // adits sat 13-15 m from the centre, inside the cone and invisible.
   for (const [dx, dz] of [[12, 6], [4, 14]]) {
-    const dl = Math.hypot(dx, dz), surf = 20.5;
+    const dl = Math.hypot(dx, dz), surf = 20.3;
     const ax = spot.x - 18 + (dx / dl) * surf, az = spot.z - 8 + (dz / dl) * surf;
     const ry = Math.atan2(dx, dz);
-    box(group, 4.5, 4, 0.5, 0x0a0a0c, ax, spot.y + 2, az, ry);
-    box(group, 5.5, 0.6, 1.2, 0x5a4a38, ax, spot.y + 4.3, az, ry); // lintel beam
+    // Tilt the adit to the cone slope (W3-7): cone r 26, height 22, apex
+    // +19, base -3, so the surface leans back atan(26/22) from vertical.
+    // A vertical box was buried at the bottom and floating at the top.
+    const tilt = Math.atan2(26, 22);
+    const adit = box(group, 4.5, 4.6, 0.5, 0x0a0a0c, ax, spot.y + 2, az, ry);
+    adit.rotation.order = 'YXZ'; adit.rotation.x = -tilt;
+    const lintel = box(group, 5.5, 0.6, 1.2, 0x5a4a38,
+      ax - (dx / dl) * Math.sin(tilt) * 2.3, spot.y + 2 + Math.cos(tilt) * 2.3,
+      az - (dz / dl) * Math.sin(tilt) * 2.3, ry); // lintel beam at the tilted top edge
+    lintel.rotation.order = 'YXZ'; lintel.rotation.x = -tilt;
   }
   // three sheds, each on its own ground
   for (let i = 0; i < 3; i++) {
@@ -1377,13 +1468,20 @@ function buildCave(group, W, spot, withWaterfall) {
   // Dark arched entrance ON the cone surface (C7): at mouth height the cone
   // (r 14, centre z -2, apex +10) surface is z ~7.3; the old mouth at
   // z 4.5-4.6 was inside the rock.
+  // Tilt mouth + waterfall to the cone slope (W3-7): cone r 14, height 12,
+  // centre z -2, apex +10, base -2; surface z at height y is
+  // -2 + 14*(10-y)/12. Vertical planes were inside the cone below ~y 1.7.
+  const tilt = Math.atan2(14, 12);
   const mouth = new T.Mesh(new T.CircleGeometry(3.2, 16, 0, Math.PI), mat(0x050507, { rough: 1 }));
-  mouth.position.set(0, 0.4, 7.5);
+  mouth.position.set(0, 0.4, 9.4);
+  mouth.rotation.x = -tilt;
   g.add(mouth);
-  box(g, 6.4, 2.2, 0.6, 0x050507, 0, 1.1, 7.4);
+  const mouthBox = box(g, 6.4, 2.6, 0.6, 0x050507, 0, 1.1, 8.6);
+  mouthBox.rotation.x = -tilt;
   if (withWaterfall) {
-    // waterfall spilling from the cave mouth
-    box(g, 2.6, 7, 0.25, 0x9fd4e8, 0, 3.5, 7.9, 0, { opacity: 0.75, rough: 0.3 });
+    // waterfall spilling from the cave mouth, hugging the cone surface
+    const fall = box(g, 2.6, 7.5, 0.25, 0x9fd4e8, 0, 3.5, 6.4, 0, { opacity: 0.75, rough: 0.3 });
+    fall.rotation.x = -tilt;
     cyl(g, 3, 3, 0.3, 0x4a90b8, 0, 0.2, 10.5, { seg: 16 });
   }
   g.position.set(spot.x, spot.y, spot.z);
@@ -1522,7 +1620,7 @@ function buildVillage(group, W, rng) {
     minRoad = Math.min(minRoad, roadCentreDist(W, hx, hz));
   });
   // Village r is the true extent: houses reach 137 m from the centre (C4)
-  record('Village', -600, 900, 140, { y: +W.terrainHeight(-600, 900).toFixed(1), roadCentre: +minRoad.toFixed(1), tier: -1, moved: 0, note: '8 houses beside Village Main/Cross streets' });
+  record('Village', -600, 900, 145, { y: +W.terrainHeight(-600, 900).toFixed(1), roadCentre: +minRoad.toFixed(1), tier: -1, moved: 0, note: '8 houses beside Village Main/Cross streets' });
 }
 function buildGhostTown(group, W, spot, rng) {
   if (!spot) return;   // failed placement builds nothing (C5)
@@ -1715,6 +1813,7 @@ export function buildPlaces(scene, W, THREE) {
     if (_prevPlacesGroup.parent) _prevPlacesGroup.parent.remove(_prevPlacesGroup);
     const seen = new Set();
     _prevPlacesGroup.traverse((o) => {
+      if (o.isInstancedMesh) o.dispose();   // instanceMatrix GPU buffer (W3-12)
       if (o.geometry && !seen.has(o.geometry)) { seen.add(o.geometry); o.geometry.dispose(); }
       const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
       for (const m of mats) if (!seen.has(m)) { seen.add(m); if (m.map) m.map.dispose(); m.dispose(); }
@@ -1735,17 +1834,17 @@ export function buildPlaces(scene, W, THREE) {
   if (plazas[2]) { const s = { x: plazas[2].x, y: W.terrainHeight(plazas[2].x, plazas[2].z), z: plazas[2].z }; record('Church', s.x, s.z, 20, { y: +s.y.toFixed(1), roadCentre: +roadCentreDist(W, s.x, s.z).toFixed(1), tier: -1, moved: 0 }); buildChurch(group, W, s); }
 
   // --- city: fixed west/south apron landmarks (verified clear by probe)
-  buildStadium(group, W, place(W, 'Stadium', 1200, 1700, { fixed: true, half: 75, r: 112 }), rng);
-  buildAmusementPark(group, W, place(W, 'Amusement Park', 1290, 1450, { fixed: true, half: 60, r: 92 }), rng);   // slab disjoint from the stadium's
-  buildFootball(group, W, place(W, 'Football Ground', 1400, 2200, { fixed: true, half: 55, r: 70 }));
-  buildBasketball(group, W, place(W, 'Basketball Court', 1420, 1950, { fixed: true, half: 16, r: 22 }));
+  buildStadium(group, W, place(W, 'Stadium', 1200, 1700, { fixed: true, half: 75, r: 143, rect: [220, 180] }), rng);
+  buildAmusementPark(group, W, place(W, 'Amusement Park', 1290, 1450, { fixed: true, half: 60, r: 92, rect: [140, 120] }), rng);   // slab disjoint from the stadium's
+  buildFootball(group, W, place(W, 'Football Ground', 1400, 2200, { fixed: true, half: 55, r: 70, rect: [116, 78] }));
+  buildBasketball(group, W, place(W, 'Basketball Court', 1420, 1950, { fixed: true, half: 16, r: 22, rect: [36, 23] }));
 
   // --- city: finder-placed landmarks (planned spots sit on streets/buildings)
   buildUniversity(group, W, place(W, 'University', 2100, 1450, { half: 36, r: 44, searchR: 450 }));
   buildMall(group, W, place(W, 'Shopping Mall', 1950, 1550, { half: 36, r: 52, searchR: 450 }), rng);
   buildHospital(group, W, place(W, 'Hospital', 1650, 1900, { half: 22, r: 27, searchR: 450 }));
   buildPrison(group, W, place(W, 'Prison', 2400, 1500, { half: 36, r: 48, searchR: 450 }));
-  buildCemetery(group, W, place(W, 'Cemetery', 2300, 2100, { half: 26, r: 32, searchR: 450 }), rng);
+  buildCemetery(group, W, place(W, 'Cemetery', 2300, 2100, { half: 26, r: 32, searchR: 450, rect: [50, 40] }), rng);
   buildBusTerminal(group, W, place(W, 'Bus Terminal', 1750, 2100, { half: 26, searchR: 450 }));
   buildPolice(group, W, place(W, 'Police Station', 1700, 1500, { half: 16, searchR: 450 }), rng);
   buildFire(group, W, place(W, 'Fire Station', 2150, 1900, { half: 16, searchR: 450 }));
@@ -1769,22 +1868,22 @@ export function buildPlaces(scene, W, THREE) {
   buildRestaurantSigns(group, W);
 
   // --- industrial
-  buildPowerStation(group, W, place(W, 'Power Station', 2100, 1000, { fixed: true, half: 45, r: 75 }));
-  buildResearchLab(group, W, place(W, 'Research Lab', 1830, 970, { fixed: true, half: 35, r: 54 }));   // moved off the quarry road / North Gate Rd (C2)
-  buildAutoFactory(group, W, place(W, 'Automobile Factory', 2000, 800, { half: 36, r: 76, searchR: 120, maxSlope: 6 }), rng);
-  buildLogistics(group, W, place(W, 'Logistics Center', 1750, 750, { half: 42, r: 83, searchR: 120, maxSlope: 6 }), rng);
-  buildWarehouseRow(group, W, place(W, 'Warehouse Row', 1900, 700, { half: 34, r: 65, searchR: 160, maxSlope: 8 }));   // row is 124x22: half is the depth half, r=65 protects the ends; half=62 square could never clear roads
-  buildWaterTreatment(group, W, place(W, 'Water Treatment Plant', -700, 1300, { fixed: true, half: 40, r: 61 }));
-  buildNuclear(group, W, place(W, 'Nuclear Plant (fictional)', 2550, 1350, { fixed: true, half: 55, r: 86 }));   // slab disjoint from the prison's
+  buildPowerStation(group, W, place(W, 'Power Station', 2100, 1000, { fixed: true, half: 45, r: 75, rect: [116, 96] }));
+  buildResearchLab(group, W, place(W, 'Research Lab', 1830, 970, { fixed: true, half: 35, r: 54, rect: [86, 66] }));   // moved off the quarry road / North Gate Rd (C2)
+  buildAutoFactory(group, W, place(W, 'Automobile Factory', 2000, 800, { half: 36, r: 76, searchR: 320, maxSlope: 6, rect: [126, 86] }), rng);
+  buildLogistics(group, W, place(W, 'Logistics Center', 1750, 750, { half: 42, r: 83, searchR: 320, maxSlope: 6, rect: [136, 96] }), rng);
+  buildWarehouseRow(group, W, place(W, 'Warehouse Row', 1900, 700, { half: 34, r: 65, searchR: 320, maxSlope: 8, rect: [124, 22] }));   // row is 124x22: half is the depth half, r=65 protects the ends; half=62 square could never clear roads
+  buildWaterTreatment(group, W, place(W, 'Water Treatment Plant', -700, 1300, { fixed: true, half: 40, r: 61, rect: [96, 76] }));
+  buildNuclear(group, W, place(W, 'Nuclear Plant (fictional)', 2550, 1350, { fixed: true, half: 55, r: 86, rect: [136, 106] }));   // slab disjoint from the prison's
 
   // --- mountains
   buildObservatory(group, W, place(W, 'Frostpeak Observatory', PEAKS[0].x, PEAKS[0].z, { half: 14, r: 18, searchR: 25, maxSlope: 12, score: 'high', centreBase: true }));
-  buildCommsTower(group, W, place(W, 'Communications Tower', 700, -1900, { fixed: true, half: 12, r: 18 }));
-  buildRadioTower(group, W, place(W, 'Radio Tower 1', 1200, -2100, { half: 8, r: 14, searchR: 40, maxSlope: 5 }), 70, 'RADIO TOWER', 0.3);
-  buildRadioTower(group, W, place(W, 'Radio Tower 2', -800, -2600, { fixed: true, half: 8, r: 14 }), 60, 'RADIO TOWER', 0.9);
-  buildTvTower(group, W, place(W, 'TV Broadcasting Tower', -200, -1500, { half: 8, r: 15, searchR: 40, maxSlope: 5 }));
+  buildCommsTower(group, W, place(W, 'Communications Tower', 700, -1900, { fixed: true, half: 12, r: 22 }));
+  buildRadioTower(group, W, place(W, 'Radio Tower 1', 1200, -2100, { half: 8, r: 17, searchR: 40, maxSlope: 5 }), 70, 'RADIO TOWER', 0.3);
+  buildRadioTower(group, W, place(W, 'Radio Tower 2', -800, -2600, { fixed: true, half: 8, r: 17 }), 60, 'RADIO TOWER', 0.9);
+  buildTvTower(group, W, place(W, 'TV Broadcasting Tower', -200, -1500, { half: 8, r: 20, searchR: 40, maxSlope: 5 }));
   buildFireLookout(group, W, place(W, 'Fire Lookout', -1200, -800, { fixed: true, half: 8, r: 12 }));
-  buildWatchtower(group, W, place(W, 'Watchtower 1', 1000, -2200, { half: 8, searchR: 70, maxSlope: 8 }), false);
+  buildWatchtower(group, W, place(W, 'Watchtower 1', 1000, -2200, { half: 8, r: 13, searchR: 70, maxSlope: 8 }), false);
   buildWatchtower(group, W, place(W, 'Old Watchtower (ruin)', -600, -1600, { fixed: true, half: 8, r: 12 }), true);
   buildCamp(group, W, place(W, 'Mountain Camp 1', 800, -2100, { fixed: true, half: 14, r: 18 }), rng, 3);
   buildCamp(group, W, place(W, 'Mountain Camp 2', -300, -2000, { fixed: true, half: 14, r: 18 }), rng, 2);
@@ -1817,7 +1916,7 @@ export function buildPlaces(scene, W, THREE) {
   buildResort(group, W, place(W, 'Hotel Resort', 600, 2400, { fixed: true, half: 40, r: 46 }), rng);
 
   // --- adventure zone
-  buildOffroadArena(group, W, place(W, 'Off-Road Arena', 2200, -800, { half: 56, r: 60, searchR: 150, maxSlope: 4 }), rng);
+  buildOffroadArena(group, W, place(W, 'Off-Road Arena', 2200, -800, { half: 56, r: 65, searchR: 150, maxSlope: 4 }), rng);
   buildAbandonedPark(group, W, place(W, 'Abandoned Amusement Park', 2400, -400, { fixed: true, half: 52, r: 71 }), rng);
   buildAbandonedFactory(group, W, place(W, 'Abandoned Factory 1', 2100, 600, { half: 26, r: 43, searchR: 120, maxSlope: 6 }), true);
   buildAbandonedFactory(group, W, place(W, 'Abandoned Factory 2', 2300, 1000, { fixed: true, half: 26, r: 43 }), true);

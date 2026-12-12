@@ -14,6 +14,24 @@ export const WATER_FOOTPRINTS = [];
 // Animated waterfall materials from the last buildWater call, for updateWater.
 let _anims = [];
 let _prevGroup = null;   // for rebuild disposal (L5)
+let _buildingGroup = null;   // group under construction, so a throw can dispose it
+
+function disposeGroup(group) {
+  // dispose whether or not the caller already detached it from its parent,
+  // including InstancedMesh instance buffers (parapets/pillars/reeds/posts)
+  if (group.parent) group.parent.remove(group);
+  const seen = new Set();
+  group.traverse((o) => {
+    if (o.isInstancedMesh) o.dispose();
+    if (o.geometry && !seen.has(o.geometry)) { seen.add(o.geometry); o.geometry.dispose(); }
+    const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+    for (const m of mats) if (!seen.has(m)) {
+      seen.add(m);
+      for (const k of Object.keys(m)) if (m[k] && m[k].isTexture && !seen.has(m[k])) { seen.add(m[k]); m[k].dispose(); }
+      m.dispose();
+    }
+  });
+}
 const ALL_BODIES = [...LAKES, ...PONDS];
 
 // ---------------------------------------------------------------- helpers
@@ -221,21 +239,22 @@ function nearestOtherRoad(W, x, z, roadIdx) {
 
 // ---------------------------------------------------------------- main build
 export function buildWater(scene, W, THREE) {
+  try {
+    return buildWaterInner(scene, W, THREE);
+  } catch (e) {
+    // A throw part-way (canvas context failure, missing lake in worlddef)
+    // used to leak the partially built group: never added, never reachable
+    // for disposal. Dispose it, clear the state it half-wrote, rethrow.
+    if (_buildingGroup) { disposeGroup(_buildingGroup); _buildingGroup = null; }
+    _anims = [];
+    WATER_FOOTPRINTS.length = 0;
+    throw e;
+  }
+}
+
+function buildWaterInner(scene, W, THREE) {
   if (_prevGroup) {
-    // dispose whether or not the caller already detached it from its parent,
-    // including InstancedMesh instance buffers (parapets/pillars/reeds/posts)
-    if (_prevGroup.parent) _prevGroup.parent.remove(_prevGroup);
-    const seen = new Set();
-    _prevGroup.traverse((o) => {
-      if (o.isInstancedMesh) o.dispose();
-      if (o.geometry && !seen.has(o.geometry)) { seen.add(o.geometry); o.geometry.dispose(); }
-      const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
-      for (const m of mats) if (!seen.has(m)) {
-        seen.add(m);
-        for (const k of Object.keys(m)) if (m[k] && m[k].isTexture && !seen.has(m[k])) { seen.add(m[k]); m[k].dispose(); }
-        m.dispose();
-      }
-    });
+    disposeGroup(_prevGroup);
     _prevGroup = null;
   }
   // clear animation/footprint state up front: if this build throws part-way,
@@ -245,6 +264,7 @@ export function buildWater(scene, W, THREE) {
   WATER_FOOTPRINTS.length = 0;
   const group = new THREE.Group();
   group.name = 'water';
+  _buildingGroup = group;
   const stats = { river: null, lakes: [], swamp: null, dam: null, spans: [], ferry: null, fishing: [] };
   const fallAnims = [];
 
@@ -418,20 +438,26 @@ export function buildWater(scene, W, THREE) {
     // centreline(off) = centreDist - sqrt(R^2 - off^2); face is +3.5 (half
     // the 7 m wall thickness) downstream of the centreline.
     const faceDown = (off) => centreDist - Math.sqrt(Math.max(0, R * R - off * off)) + 3.5;
-    // Sign on the downstream face.
+    // Sign on the downstream face. Offset by the face at the sign's ENDS
+    // (offset 9), not its centre: the flat 18 m plane at faceDown(0)+0.2
+    // clipped ~0.07 m into the curved face at both ends.
     const sign = makeSign(THREE, 'ISLE DAM', 18, 4.5, { bg: '#20242a', fg: '#ffd23f', font: 'bold 72px sans-serif', border: '#ffd23f' });
-    sign.position.set(M.x + dDown.x * (faceDown(0) + 0.2), crestY - 6, M.z + dDown.z * (faceDown(0) + 0.2));
+    sign.position.set(M.x + dDown.x * (faceDown(9) + 0.2), crestY - 6, M.z + dDown.z * (faceDown(9) + 0.2));
     sign.rotation.y = Math.atan2(dDown.x, dDown.z);
     sign.name = 'dam-sign';
     group.add(sign);
 
     // Reservoir: flat ribbon up the river valley ~400 m upstream of the dam,
-    // ending at the wall's upstream face (16 m upstream of M at the centre:
-    // 12.5 m sagitta + 3.5 m half-thickness), not at M -- ending at M put
+    // ending at the wall's upstream face, not at M -- ending at M put
     // ~9 m of reservoir surface through the wall and out the downstream face.
+    // The upstream face is 16.0 m upstream of M at the centre (12.5 m
+    // sagitta + 3.5 m half-thickness) but only ~15.4 m at the ribbon's
+    // edges (half-width 14 on the arc), so a flat end at 16 left a ~0.6 m
+    // dry strip at both edges; end at 15.4 and the centre meets the wall
+    // (0.6 m of plane inside the wall thickness, never visible).
     const resSamples = [];
     const startD = Math.max(0, damProj.d - 400);
-    const endD = Math.max(startD, damProj.d - 16);
+    const endD = Math.max(startD, damProj.d - 15.4);
     for (let d = startD; d <= endD; d += 20) {
       const p = pointAtDistance(RIVER.points, d);
       resSamples.push({ x: p.x, z: p.z });
@@ -468,18 +494,25 @@ export function buildWater(scene, W, THREE) {
     }
 
     // Spillway waterfall (b): over the dam face at the east end, into the tailwater.
-    const spillDown = faceDown(38) + 0.3;
-    const spillX = M.x + wAxis.x * 38 + dDown.x * spillDown;
-    const spillZ = M.z + wAxis.z * 38 + dDown.z * spillDown;
+    // Rotate the plane to the arc tangent at offset 38 and offset it along
+    // the face normal there: a flat plane square to dDown floated 1.74 m in
+    // front of the curved face at one edge and buried 1.41 m inside the
+    // wall at the other. Face point is on the R-3.5 arc from O; the
+    // downstream normal points back toward O.
+    const spillPhi = Math.asin(38 / R);
+    const spillDir = { x: Math.cos(spillPhi) * dUp.x + Math.sin(spillPhi) * wAxis.x, z: Math.cos(spillPhi) * dUp.z + Math.sin(spillPhi) * wAxis.z };
+    const spillX = O.x + (R - 3.5 - 0.3) * spillDir.x;
+    const spillZ = O.z + (R - 3.5 - 0.3) * spillDir.z;
+    const spillTan = { x: -Math.sin(spillPhi) * dUp.x + Math.cos(spillPhi) * wAxis.x, z: -Math.sin(spillPhi) * dUp.z + Math.cos(spillPhi) * wAxis.z };
     const spillTop = Math.min(crestY - 0.5, reservoirY + 0.5), spillBot = downWaterY + 0.5;   // spills from reservoir level, not the crest
     const spill = new THREE.Mesh(new THREE.PlaneGeometry(12, Math.max(1, spillTop - spillBot)), fallMat());
     spill.position.set(spillX, (spillTop + spillBot) / 2, spillZ);
-    spill.rotation.y = Math.atan2(dDown.x, dDown.z);
+    spill.rotation.y = Math.atan2(-spillTan.z, spillTan.x);
     spill.name = 'waterfall-dam';
     group.add(spill);
     fallAnims.push({ mat: spill.material, phase: 1.7 });
     const spillFoam = flatDisc(THREE, 6.5, foamMat);
-    spillFoam.position.set(M.x + wAxis.x * 38 + dDown.x * (spillDown + 6), downWaterY + 0.3, M.z + wAxis.z * 38 + dDown.z * (spillDown + 6));
+    spillFoam.position.set(spillX - spillDir.x * 6, downWaterY + 0.3, spillZ - spillDir.z * 6);
     spillFoam.name = 'waterfall-dam-foam';
     group.add(spillFoam);
 
@@ -521,24 +554,30 @@ export function buildWater(scene, W, THREE) {
         if (!s || s.road !== roadIdx) continue;
         let px = s.p.x, pz = s.p.z;
         let topY = s.p.y + (road.yOff || 0);   // underside of the rendered deck
+        const groundAt = (x, z) => W.terrainHeight ? W.terrainHeight(x, z) : W.baseHeight(x, z);
         const riverD = distToPolyline(px, pz, RIVER.points);
-        if (riverD < 11) {
-          // shift clear of the channel (half-width 9 m + foot), not just to
-          // 7 m which is still inside it; if the shift would take the pier
-          // off the deck laterally (narrow decks), skip this pier instead
+        // shift clear of the channel: half-width 9 m + the actual foot
+        // radius + 0.5 (a flat 11 m left a 2.4 m foot reaching 8.6 m from
+        // the centreline, inside the channel); if the shift would take the
+        // pier off the deck laterally (narrow decks), skip this pier instead
+        const footRest = 2.4 * Math.min(3, Math.max(0.45, (topY - groundAt(px, pz) - 0.3) / 45));
+        const riverClear = Math.max(11, 9 + footRest + 0.5);
+        if (riverD < riverClear) {
           const near = projectOnPolyline(px, pz, RIVER.points);
           let ox = px - near.x, oz = pz - near.z;
           const ol = Math.hypot(ox, oz);
           if (ol < 0.01) { ox = s.n.x; oz = s.n.z; } else { ox /= ol; oz /= ol; }
-          const qx = near.x + ox * 11, qz = near.z + oz * 11;
+          const qx = near.x + ox * riverClear, qz = near.z + oz * riverClear;
           if (Math.abs((qx - s.p.x) * s.n.x + (qz - s.p.z) * s.n.z) > s.hw) continue;
           px = qx; pz = qz;
         }
         // sit on the rendered terrain, not the natural ground: where terrain
         // hugs another road or a pad the two differ and bases floated/buried
-        let groundY = W.terrainHeight ? W.terrainHeight(px, pz) : W.baseHeight(px, pz);
+        let groundY = groundAt(px, pz);
         let h = topY - groundY - 0.3;
+        let cutting = false;
         if (h < 1.5) {
+          cutting = true;
           // Ground at or above the deck: the deck crosses a cutting or a
           // hillside (the flyover over the ring: natural ground 41-46 m,
           // deck 32-37 m). Stand the pier beside the road below instead,
@@ -564,12 +603,28 @@ export function buildWater(scene, W, THREE) {
           h = topY - groundY - 0.3;
           if (h < 1.5) continue;
         }
-        const other = nearestOtherRoad(W, px, pz, roadIdx);
         // Foot width scales with height (a 138 m viaduct pier on a 2.4 m
-        // foot radius was a toothpick); the clearance margin is the actual
-        // foot radius, not a blanket 3 m (a pier on the verge is fine).
-        const footScale = h > 15 ? Math.min(3, Math.max(1, h / 45)) : 0.45;
+        // foot radius was a toothpick), continuously: the old h>15 branch
+        // jumped the foot radius 1.08 -> 2.4 m as h crossed 15.
+        const footScale = Math.min(3, Math.max(0.45, h / 45));
         const footR = 2.4 * footScale;
+        if (!cutting) {
+          // Ground was sampled at the pier centre only: on a slope the
+          // downhill edge of a wide foot floated (5.54 m on the mesa
+          // viaduct). Sink the base to the lowest terrain under the foot.
+          // Not in the cutting branch, where the base sits on the road
+          // below's shoulder by construction.
+          let minEdge = groundY;
+          for (let a = 0; a < 8; a++) {
+            const th = a * Math.PI / 4;
+            minEdge = Math.min(minEdge, groundAt(px + Math.cos(th) * footR, pz + Math.sin(th) * footR));
+          }
+          h += groundY - minEdge;
+          groundY = minEdge;
+        }
+        const other = nearestOtherRoad(W, px, pz, roadIdx);
+        // the clearance margin is the actual foot radius, not a blanket 3 m
+        // (a pier on the verge is fine)
         if (other && other.dist < other.sample.hw + footR && other.sample.p.y > groundY + 1 && other.sample.p.y < topY - 1) continue;
         pillarItems.push({ p: [px, groundY + h / 2, pz], s: [footScale, h, footScale] });
         pillars++;
@@ -708,7 +763,9 @@ export function buildWater(scene, W, THREE) {
   // Footprints for the sweep check (actual placed positions).
   WATER_FOOTPRINTS.length = 0;
   WATER_FOOTPRINTS.push(
-    { x: damNominal.x, z: damNominal.z, r: 70, label: 'Isle Dam' },
+    // centred on the placed wall centre M, not the nominal point: the east
+    // abutment is 81.8 m from nominal (-450, 700), outside the old r70
+    { x: stats.dam.centre.x, z: stats.dam.centre.z, r: 85, label: 'Isle Dam' },
     { x: stats.dam.powerhouse.x, z: stats.dam.powerhouse.z, r: 28, label: 'Dam Powerhouse' },
     { x: stats.ferry.hut.x, z: stats.ferry.hut.z, r: 9, label: 'Ferry Terminal' },
     { x: stats.fishing[0].x, z: stats.fishing[0].z, r: 10, label: 'Fishing Pier (Mirror Lake)' },
@@ -722,6 +779,7 @@ export function buildWater(scene, W, THREE) {
   group.traverse((o) => { if (o.isMesh) meshCount++; });
   stats.meshCount = meshCount;
   _prevGroup = group;
+  _buildingGroup = null;
   scene.add(group);
   return group;
 }
@@ -730,6 +788,7 @@ export function buildWater(scene, W, THREE) {
 // without it, animates the most recently built group.
 export function updateWater(dt, t, group) {
   if (!Number.isFinite(t)) return;
+  if (group && group !== _prevGroup) return;   // stale group from an earlier build: its materials are disposed
   const anims = group ? (group.userData && group.userData._waterAnims) || [] : _anims;
   for (const a of anims) a.mat.opacity = 0.62 + 0.13 * Math.sin(t * 2.0 + a.phase);
 }

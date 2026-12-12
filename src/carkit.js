@@ -257,7 +257,11 @@ export function patchGeometry(loft, kind, fn, o = {}) {
   const pos = [], uv = [];
   for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) {
     const [z, v] = fn(i / nu, j / nv);
-    pos.push(...P(z, v));
+    const p = P(z, v);
+    // The span probes above only sample six points: a panel finite there but
+    // NaN in the interior would still poison every downstream vertex.
+    if (!Number.isFinite(z) || !Number.isFinite(v) || !p.every(Number.isFinite)) throw new Error('patchGeometry: panel function returned non-finite coordinates');
+    pos.push(...p);
     uv.push(i / nu, j / nv);
   }
   const V = nv + 1, n0 = pos.length / 3;
@@ -394,7 +398,7 @@ export function mergeByMaterial(parent, { fold = false } = {}) {
       || (g.attributes.normal && g.attributes.normal.itemSize !== 3)
       || (g.attributes.uv && g.attributes.uv.itemSize !== 2)
       || (g.attributes.color && ![3, 4].includes(g.attributes.color.itemSize));
-    if (o.userData.keep || Array.isArray(o.material) || o.isInstancedMesh || o.isSkinnedMesh || o.isBatchedMesh
+    if (o.userData.keep || !o.material || Array.isArray(o.material) || o.isInstancedMesh || o.isSkinnedMesh || o.isBatchedMesh
         || o.visible === false || o.children.length || badLayout || extraAttrs || !fullGroup
         || (g.morphAttributes && Object.keys(g.morphAttributes).length) || o.morphTargetInfluences) {
       if (g) keptGeometries.add(g);
@@ -445,6 +449,10 @@ export function mergeByMaterial(parent, { fold = false } = {}) {
       const flip = m.determinant() < 0;
       const P = g.attributes.position, N = g.attributes.normal;
       const U = g.attributes.uv, C = g.attributes.color;
+      // Normalized attributes need no handling here: three's getX /
+      // getComponent / fromBufferAttribute already return denormalized
+      // floats (verified r170), so they merge correctly into the Float32
+      // attributes below. Dividing again would shrink them to ~0.
       for (let i = 0; i < P.count; i++) {
         v.fromBufferAttribute(P, i).applyMatrix4(m); pos[(vo + i) * 3] = v.x; pos[(vo + i) * 3 + 1] = v.y; pos[(vo + i) * 3 + 2] = v.z;
         v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize(); nor[(vo + i) * 3] = v.x; nor[(vo + i) * 3 + 1] = v.y; nor[(vo + i) * 3 + 2] = v.z;

@@ -29,7 +29,7 @@ export class Batcher {
 
   /** Whether a mesh can go into a batch: a plain mesh with one material and an indexed or non-indexed geometry. */
   static canBatch(o) {
-    if (!o.isMesh || o.isInstancedMesh || o.isBatchedMesh || o.isSkinnedMesh || Array.isArray(o.material)) return false;
+    if (!o.isMesh || o.isInstancedMesh || o.isBatchedMesh || o.isSkinnedMesh || !o.material || Array.isArray(o.material)) return false;   // null material: not batchable, never throw (W10-14)
     if (o.visible === false || o.renderOrder !== 0 || (o.layers && o.layers.mask !== 1)) return false;
     // Transparent pieces sort by the batch's origin, not their own depth (G19).
     if (o.material.transparent) return false;
@@ -70,7 +70,7 @@ export class Batcher {
       b = { bm, nextV: 0, nextI: 0, created: 0, freeInst: 0, pool: [] };
       this.batches.set(key, b);
     }
-    let slot = null;
+    let slot = null, reserved = null;   // bucket sizes handed to addGeometry, for the catch below (W10-6)
     try {
       if (!geo.boundingSphere) geo.computeBoundingSphere();
       // reuse the smallest free slot it fits in
@@ -91,6 +91,7 @@ export class Batcher {
           const capV = b.nextV + b.bm.unusedVertexCount, capI = b.nextI + b.bm.unusedIndexCount;
           b.bm.setGeometrySize(Math.max(needV, Math.ceil(capV * 1.25)), Math.max(needI, Math.ceil(capI * 1.25)));
         }
+        reserved = { rv, ri: Math.max(0, ri) };
         slot = { id: b.bm.addGeometry(geo, rv, ri), rv, ri: Math.max(0, ri) };
         b.nextV = needV; b.nextI = needI;
       }
@@ -101,11 +102,18 @@ export class Batcher {
     } catch (e) {
       // Roll back what this call consumed (G20): a slot with no instance goes
       // back to the pool for reuse; a batch this call created and left empty
-      // is freed. (If addGeometry itself throws inside BatchedMesh, its
-      // internal reservation stays orphaned but unusedVertexCount accounts
-      // for it, so later capacity checks stay correct.)
+      // is freed (its pooled slot belongs to it, so freeing is safe).
+      // If addGeometry itself throws inside BatchedMesh after registering a
+      // geometryInfo entry, that orphan's space is NOT reflected in
+      // unusedVertexCount (derived from _nextVertexStart, which only
+      // advances after the copy) and the next addGeometry reuses the same
+      // start; there is no API to delete the orphan id (G20 remainder).
+      // Conservatively advance our own accounting by the reserved bucket so
+      // it never understates reserved space (W10-6); compact() recomputes
+      // nextV/nextI from unusedVertexCount after optimize().
+      if (!slot && reserved) { b.nextV += reserved.rv; b.nextI += reserved.ri; }
       if (slot) b.pool.push(slot);
-      if (fresh && b.created - b.freeInst === 0 && !b.pool.length) {
+      if (fresh && b.created - b.freeInst === 0) {
         b.bm.removeFromParent(); b.bm.dispose(); this.batches.delete(key);
       }
       throw e;
@@ -142,19 +150,38 @@ export class Batcher {
 
   /**
    * Move every batchable mesh under `group` (matrices already final) into batches, freeing
-   * their geometry. Meshes whose material is not in `materials` (a Set), or that pass
-   * `skip`, stay. Returns the handles.
+   * their geometry. Meshes whose material fails the `materials` predicate, or that pass
+   * `skip`, stay. Returns the handles. Predicates are evaluated before anything is
+   * absorbed, so if one throws the group is untouched, the error is rethrown with
+   * `error.handles` (empty), and a retry is safe (W10-5).
    */
   absorb(group, materials, skip = null) {
     if (this.disposed || group.visible === false) return [];   // an invisible root must not resurrect (G4)
     const handles = [], moved = [];
     group.updateMatrixWorld(true);
-    group.traverse((o) => {
-      if (!Batcher.canBatch(o) || !materials(o.material) || (skip && skip(o))) return;
-      for (let a = o.parent; a && a !== group; a = a.parent) if (a.visible === false) return;
-      // a chunk's own geometry is transformed in place (it is freed right after); a shared one is copied
-      const shared = !!o.geometry.userData.shared;
-      const geo = shared ? o.geometry.clone() : o.geometry;
+    // Collect candidates first, evaluating the predicates before anything is
+    // absorbed: a throwing predicate/skip then leaves the group untouched
+    // and a retry safe (W10-5). Counting geometry use up front also lets
+    // every mesh sharing one unflagged geometry clone it, instead of the
+    // first baking its matrix into vertices the second then re-transforms
+    // (W10-4; cloning on second sight would clone the mutated geometry).
+    const candidates = [], geoUse = new Map();
+    try {
+      group.traverse((o) => {
+        if (!Batcher.canBatch(o) || !materials(o.material) || (skip && skip(o))) return;
+        for (let a = o.parent; a && a !== group; a = a.parent) if (a.visible === false) return;
+        candidates.push(o);
+        geoUse.set(o.geometry, (geoUse.get(o.geometry) || 0) + 1);
+      });
+    } catch (e) {
+      try { e.handles = handles; } catch { /* frozen error object: nothing was absorbed */ }
+      throw e;
+    }
+    for (const o of candidates) {
+      // A chunk's own geometry is transformed in place (it is freed right
+      // after); a shared or multiply-used one is copied (W10-4).
+      const cloned = !!o.geometry.userData.shared || geoUse.get(o.geometry) > 1;
+      const geo = cloned ? o.geometry.clone() : o.geometry;
       const movedMatrix = !o.matrixWorld.equals(IDENTITY);
       if (movedMatrix) { geo.applyMatrix4(o.matrixWorld); geo.boundingSphere = null; }
       try {
@@ -162,17 +189,16 @@ export class Batcher {
       } catch (e) {
         // Leave this mesh unbatched and untransformed so a retry is safe (G20).
         console.warn('[batcher] absorb skipped a mesh:', e);
-        if (shared) geo.dispose();
+        if (cloned) geo.dispose();
         else if (movedMatrix) { geo.applyMatrix4(o.matrixWorld.clone().invert()); geo.boundingSphere = null; }
-        return;
+        continue;
       }
       geo.dispose();
       moved.push(o);
-    });
+    }
     for (const o of moved) o.removeFromParent();
     return handles;
   }
-
   /** Free every batch (their geometry and the batch's own data textures; materials are left to their owners). */
   dispose() {
     this.disposed = true;

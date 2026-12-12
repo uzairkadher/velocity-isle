@@ -156,7 +156,11 @@ export function disposeScene(root) {
   const walkUniform = (v) => { if (Array.isArray(v)) v.forEach(walkUniform); else disposeTex(v); };
   root.traverse((o) => {
     if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose();
-    if ((o.isInstancedMesh || o.isBatchedMesh) && o.dispose) o.dispose();   // instance/batch buffers of their own
+    // InstancedMesh only: BatchedMesh.dispose() is not idempotent (it nulls its
+    // data textures, a second call throws) and batches are owned by Batcher,
+    // whose dispose() Horizon.dispose runs right after this (W4-1). The batch's
+    // geometry/material are still freed by the traversal around this line.
+    if (o.isInstancedMesh && o.dispose) o.dispose();   // instance buffers of their own
     if (o.isLight && o.dispose) o.dispose();
     if (!o.material) return;
     for (const m of [].concat(o.material)) {
@@ -214,5 +218,6 @@ export function updateChaseCamera(cam, car, dt, tmp) {
 export function snapChaseCamera(cam, car, tmp) {
   cam.userData.heading = car.heading;
   cam.userData.y = undefined;
+  cam.userData.shake = 0;   // a snap right after a crash must not bake in a shake offset (W4-6)
   updateChaseCamera(cam, car, 1, tmp);
 }

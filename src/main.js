@@ -3,7 +3,7 @@ import { Input, getControl, TOUCH_DEFAULTS } from './input.js';
 import { AudioSystem } from './audio.js';
 import { UI } from './ui.js';
 import { disposeCarMesh } from './carmodels.js';
-import { preloadGlbCar, preloadGlbCars, preloadTrafficCars } from './glbcars.js';
+import { preloadGlbCar, preloadGlbCars, preloadTrafficCars, glbReady, GLB_CARS, MINT_CARS, TRAFFIC_CARS } from './glbcars.js';
 import { preloadRoadTextures } from './roadtex.js';
 import { fitFov } from './scenekit.js';
 import { getCar, getSeries, SERIES, PLAYER_COLORS, effectiveStats, EVENT_PRIZE } from './data.js';
@@ -28,6 +28,7 @@ import {
 // The static About section in index.html is for crawlers and no-JS visitors; with JS running it
 // lives behind the main menu's "About Velocity Isle" button (UI.openAbout).
 document.getElementById('about')?.classList.add('hidden');
+document.querySelector('#about .boot-failure')?.remove();   // watchdog notice: the module did boot after all
 
 const GHOST_PREFIX = 'velocityisle.ghost.';
 const OLD_GHOST_PREFIX = 'apexrush.ghost.';
@@ -56,8 +57,12 @@ function migrateLegacySaves() {
     for (const k of platform.storage.keys(OLD_GHOST_PREFIX)) {
       const nk = GHOST_PREFIX + k.slice(OLD_GHOST_PREFIX.length);
       const v = platform.storage.getItem(k);
-      if (v !== null && ghostStore.getItem(nk) === null) ghostStore.setItem(nk, v);
-      try { platform.storage.removeItem(k); } catch { /* ignore */ }
+      // W6-5: a quota-failed local write must not delete the only copy:
+      // remove the source only once the ghost is confirmed local (or a
+      // local copy already exists); otherwise leave it for the next boot.
+      if (v === null || ghostStore.getItem(nk) !== null || ghostStore.setItem(nk, v) !== false) {
+        try { platform.storage.removeItem(k); } catch { /* ignore */ }
+      }
     }
     for (const k of platform.storage.keys(GHOST_PREFIX)) {
       const v = platform.storage.getItem(k);
@@ -68,8 +73,15 @@ function migrateLegacySaves() {
       // LOW-03 fix, removeItem also drops the local copy, so saving first
       // and removing after deletes the ghost just written.
       if (v !== null && ghostStore.getItem(k) === null) {
-        try { platform.storage.removeItem(k); } catch { /* ignore */ }
-        ghostStore.setItem(k, v);
+        // W6-5: confirm the local write lands BEFORE removing the source;
+        // on quota failure the platform copy stays for the next boot. The
+        // remove also drops the local copy (AUD6-MED-02), so write again
+        // after it — the first write proved the bytes fit, and the remove
+        // frees that same space, so the rewrite cannot newly fail on quota.
+        if (ghostStore.setItem(k, v) !== false) {
+          try { platform.storage.removeItem(k); } catch { /* ignore */ }
+          ghostStore.setItem(k, v);
+        }
       }
     }
   } catch (e) { /* storage unavailable or full */ }
@@ -87,8 +99,13 @@ function loadGhost(key) {
     // on the next boot.
     const cloud = platform.storage.getItem(GHOST_PREFIX + key);
     if (cloud) {
-      try { platform.storage.removeItem(GHOST_PREFIX + key); } catch { /* ignore */ }
-      ghostStore.setItem(GHOST_PREFIX + key, cloud);
+      // W6-5: confirm the local write before removing the cloud copy (see
+      // migrateLegacySaves); on failure keep the cloud copy and retry on
+      // the next load. The ghost is returned either way.
+      if (ghostStore.setItem(GHOST_PREFIX + key, cloud) !== false) {
+        try { platform.storage.removeItem(GHOST_PREFIX + key); } catch { /* ignore */ }
+        ghostStore.setItem(GHOST_PREFIX + key, cloud);
+      }
       const g = JSON.parse(cloud); return g && Number.isFinite(g.lapTime) ? g : null;
     }
     return null;
@@ -99,28 +116,41 @@ function saveGhost(key, data) {
   try {
     const json = JSON.stringify(data);
     if (json.length > GHOST_MAX_CHARS) return { ok: false, reason: 'too-large' };
-    ghostStore.setItem(GHOST_PREFIX + key, json);
-    let pruned = 0;
-    for (;;) {
-      const keys = ghostStore.keys(GHOST_PREFIX);
-      let total = 0;
-      const entries = [];
-      for (const k of keys) {
-        const v = ghostStore.getItem(k) || '';
-        total += v.length;
-        let lap = Infinity;
-        try { const lt = JSON.parse(v).lapTime; lap = Number.isFinite(lt) ? lt : Infinity; } catch { /* ignore */ }
-        entries.push({ k, lap });
+    // Drop the slowest ghosts first, never the one being saved, until the
+    // store fits the budget/count with `reserve` chars / `reserveCount`
+    // slots held for a write that has not landed yet.
+    const prune = (reserve = 0, reserveCount = 0) => {
+      let pruned = 0;
+      for (;;) {
+        const keys = ghostStore.keys(GHOST_PREFIX);
+        let total = 0;
+        const entries = [];
+        for (const k of keys) {
+          const v = ghostStore.getItem(k) || '';
+          total += v.length;
+          let lap = Infinity;
+          try { const lt = JSON.parse(v).lapTime; lap = Number.isFinite(lt) ? lt : Infinity; } catch { /* ignore */ }
+          entries.push({ k, lap });
+        }
+        if (total + reserve <= GHOST_TOTAL_BUDGET && keys.length + reserveCount <= GHOST_MAX_COUNT) break;
+        const victim = entries.filter((e) => e.k !== GHOST_PREFIX + key)
+          .sort((a, b) => (b.lap === Infinity) - (a.lap === Infinity) || (b.lap === Infinity ? 0 : b.lap - a.lap))[0];
+        if (!victim) break;
+        ghostStore.removeItem(victim.k);
+        pruned++;
       }
-      if (total <= GHOST_TOTAL_BUDGET && keys.length <= GHOST_MAX_COUNT) break;
-      // Drop the slowest ghost first, never the one just saved.
-      const victim = entries.filter((e) => e.k !== GHOST_PREFIX + key)
-        .sort((a, b) => (b.lap === Infinity) - (a.lap === Infinity) || (b.lap === Infinity ? 0 : b.lap - a.lap))[0];
-      if (!victim) break;
-      ghostStore.removeItem(victim.k);
-      pruned++;
+      return pruned;
+    };
+    // W6-5: safeStorage reports quota failure by returning false. A failed
+    // write prunes other ghosts to make room and retries once; if it still
+    // fails, report it instead of claiming the ghost saved.
+    if (ghostStore.setItem(GHOST_PREFIX + key, json) === false) {
+      const isNew = ghostStore.getItem(GHOST_PREFIX + key) === null;
+      const pruned = prune(json.length, isNew ? 1 : 0);
+      if (ghostStore.setItem(GHOST_PREFIX + key, json) === false) return { ok: false, reason: 'error', pruned };
+      return { ok: true, pruned: pruned + prune() };
     }
-    return { ok: true, pruned };
+    return { ok: true, pruned: prune() };
   } catch (e) { return { ok: false, reason: 'error' }; }
 }
 
@@ -255,7 +285,24 @@ class App {
     if (!this._adCausedPause) return;  // the player had paused before the ad: stay paused
     this._adCausedPause = false;
     const live = this.race || this.horizon;
-    if (live) { this.paused = false; live.setPaused(false); }
+    // gameplayStart pairs with a publish that skipped it while the ad was
+    // up (W6-1); the adapter dedupes it when play never actually stopped.
+    if (live) { this.paused = false; live.setPaused(false); platform.gameplayStart(); }
+  }
+
+  /** Publish a freshly built / resumed live mode (W6-1): an ad that started
+   * during the async build must not find unpaused gameplay behind it, so
+   * publish paused, claim the pause for the ad, and skip gameplayStart
+   * until the ad ends (_resumeFromAd then unpauses and starts it). */
+  _publishLive(live) {
+    if (this._adActive) {
+      this.paused = true;
+      live.setPaused(true);
+      this._adCausedPause = true;
+    } else {
+      this.paused = false;
+      platform.gameplayStart();
+    }
   }
 
   /** Police are actively wanted: teleporting away would farm the escape reward. */
@@ -321,6 +368,7 @@ class App {
     if (this.race) this.race.resize();
     if (this.horizon) this.horizon.resize();
     if (this.demo) this.demo.resize();
+    if (this._demoBackdrop) this._demoBackdrop.resize();
   }
 
   // ------------------------------------------------------------ Phones: portrait + landscape, full screen
@@ -342,8 +390,11 @@ class App {
   }
 
   fullscreenSupported() { const d = document.documentElement; return !!(d.requestFullscreen || d.webkitRequestFullscreen); }
-  /** True on CrazyGames (the portal supplies fullscreen itself). */
-  get isCrazyGames() { return platform.name === 'crazygames'; }
+  /** True on CrazyGames (the portal supplies fullscreen itself). Host-based
+   * as well as SDK-based (W6-2): on a crazygames.com host / portal embed
+   * with a blocked or failed SDK the adapter falls back to web, but the
+   * portal's no-custom-fullscreen / no-service-worker rules still apply. */
+  get isCrazyGames() { return platform.name === 'crazygames' || platform.onCrazyGamesHost; }
   /** Custom fullscreen is allowed only where the portal does not supply its own. */
   fullscreenAllowed() { return this.fullscreenSupported() && !this.isCrazyGames; }
   isFullscreen() { return !!(document.fullscreenElement || document.webkitFullscreenElement) || this._appMQ.matches || navigator.standalone === true; }
@@ -406,19 +457,22 @@ class App {
         if (this.garage3d) { this.garage3d.update(dt); this.garage3d.render(); }   // inside a garage: its room instead of the island
         else this.horizon.render();
       }
-    } else if (this.demo) {
+    } else if (this.demo || this._demoBackdrop) {
       // Attract mode: a live AI race behind the menu. Any error here must
       // never break the menu: after two bad frames the demo stops and the
       // turntable showroom takes over.
       try {
-        if (!this.paused) this.demo.update(dt);
-        // update() can finish the demo (onFinish stops it and restarts a new
-        // one): only render while a demo is still live.
+        if (this.demo && !this.paused) this.demo.update(dt);
+        // update() can finish the demo (onFinish moves it to the backdrop
+        // and starts the next circuit): render the live demo, or the frozen
+        // backdrop frame while its replacement builds (W6-6), never the
+        // turntable flash between circuits.
         if (this.demo) this.demo.render();
+        else if (this._demoBackdrop) this._demoBackdrop.render();
       } catch (e) {
         console.warn('[demo] frame failed, stopping demo', e);
         this._demoFailures = (this._demoFailures || 0) + 1;
-        if (this._demoFailures >= 2) this._stopDemo();
+        if (this._demoFailures >= 2 || !this.demo) this._stopDemo();   // a backdrop render error drops the backdrop at once
       }
     } else if (this.idle) {
       this.idle.t += dt;
@@ -443,17 +497,21 @@ class App {
    * failure leaves the turntable showroom in place, never a blank screen. */
   async _startDemo() {
     if (this.demo || this.race || this.horizon || this._startingHorizon || this._startingRace) return;
+    if (this._demoStarting) return;   // W6-6: one build at a time; menu re-renders must not queue more
     if (document.hidden) return;
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;   // keep the turntable
+    this._demoStarting = true;
     try {
       // PERF: the demo used to start 400 ms after the menu and build a full
       // Race while the player might press PLAY — its constructor then fought
       // the Horizon build on the main thread. Wait 8 s of menu idle first, and
       // never start (or keep building) while a Horizon/Race start is in flight.
       if (!this._demoWarmed) {
-        this._demoWarmed = true;
         await new Promise((r) => setTimeout(r, 8000));
         if (this.demo || this.race || this.horizon || this._startingHorizon || this._startingRace || document.hidden) return;
+        // W6-6: mark warmed only once the idle wait has actually elapsed,
+        // so a menu re-render inside the 8 s cannot skip it.
+        this._demoWarmed = true;
       }
       // Let the menu paint first, then build the race world in the background.
       await new Promise((r) => setTimeout(r, 400));
@@ -476,8 +534,16 @@ class App {
         renderer: this.renderer,
         config: { track, laps: 3, players, ai, mode: 'quick', quality: this.profile.settings.quality, attract: true },
         input: this.input, audio: this.audio,
-        onFinish: () => { this._stopDemo(); this._startDemo(); },   // loop: next circuit
+        onFinish: () => {
+          // W6-6: keep the finished demo as a frozen backdrop while the
+          // next circuit builds, instead of flashing the turntable.
+          if (this._demoBackdrop) { try { this._demoBackdrop.dispose(); } catch { /* already gone */ } }
+          this._demoBackdrop = this.demo;
+          this.demo = null;
+          this._startDemo();   // loop: next circuit
+        },
       });
+      if (this._demoBackdrop) { try { this._demoBackdrop.dispose(); } catch { /* already gone */ } this._demoBackdrop = null; }
       this.demo.players[0].autopilot = true;
       // The Race constructor shows the HUD layer and the touch controls: the
       // demo is a backdrop, so both stay hidden.
@@ -487,14 +553,19 @@ class App {
     } catch (e) {
       console.warn('[demo] could not start, keeping the turntable', e);
       this.demo = null;
+      if (this._demoBackdrop) { try { this._demoBackdrop.dispose(); } catch { /* already gone */ } this._demoBackdrop = null; }
+    } finally {
+      this._demoStarting = false;
     }
   }
 
   /** Stop the demo cleanly (entering any mode) and leave nothing behind. */
   _stopDemo() {
-    if (!this.demo) return;
-    try { this.demo.dispose(); } catch (e) { /* already gone */ }
+    if (!this.demo && !this._demoBackdrop) return;
+    try { this.demo?.dispose(); } catch (e) { /* already gone */ }
+    try { this._demoBackdrop?.dispose(); } catch (e) { /* already gone */ }
     this.demo = null;
+    this._demoBackdrop = null;
     this.input.setTouchVisible(false);
   }
 
@@ -638,9 +709,8 @@ class App {
   /** A race start from the world failed/was dropped: unsuspend the world. */
   _resumeHorizonAfterFailedStart(marker = null) {
     if (this.race) return;
-    this.paused = false;
-    if (this.horizon) { this.ui.hide(); this.horizon.resume(marker); platform.gameplayStart(); }
-    else this.ui.mainMenu();
+    if (this.horizon) { this.ui.hide(); this.horizon.resume(marker); this._publishLive(this.horizon); }
+    else { this.paused = false; this.ui.mainMenu(); }
   }
 
   /** Warm the gameplay modules + assets after the menu is up (best-effort:
@@ -671,13 +741,25 @@ class App {
     return Promise.race([this._mintReady, new Promise((r) => setTimeout(r, 5000))]).catch(() => {});
   }
 
-  /** Start the deferred car + traffic preloads once (scenery has its own trigger above). */
+  /** Start the deferred car + traffic preloads (scenery has its own trigger
+   * above). W5-2: the promise is cached only while in flight or once every
+   * template landed; a settle with failures clears the cache, so the next
+   * gameplay entry re-calls the preloads and their explicit-retry path
+   * (F18) actually runs instead of staying unreachable for the session. */
   _ensureDeferredPreloads() {
     if (this._deferredPreloads) return this._deferredPreloads;
-    this._deferredPreloads = Promise.all([
-      preloadGlbCars().then(() => this._refreshIdleCars()),
+    const p = Promise.all([
+      preloadGlbCars().then((templates) => { this._refreshIdleCars(); return templates; }),
       preloadTrafficCars(),
-    ]).catch(() => {});
+    ]);
+    const cached = this._deferredPreloads = p.catch(() => {});
+    const expectedCars = Object.keys(GLB_CARS).length + Object.keys(MINT_CARS).length;
+    const expectedTraffic = Object.keys(TRAFFIC_CARS).length;
+    p.then(([cars, traffic]) => {
+      if ((cars?.size ?? 0) < expectedCars || (traffic?.size ?? 0) < expectedTraffic) {
+        if (this._deferredPreloads === cached) this._deferredPreloads = null;   // incomplete: retry on next entry
+      }
+    }, () => { if (this._deferredPreloads === cached) this._deferredPreloads = null; });
     return this._deferredPreloads;
   }
 
@@ -703,6 +785,7 @@ class App {
     // mid-flight. Drop re-entrant starts; the player can retry once it lands.
     if (this._startingHorizon || this._adActive) return;
     this._startingHorizon = true;
+    this._ensureDeferredPreloads();   // W5-2: gameplay entry retries any failed car/traffic preloads
     this._showPlayLoading('Loading scenery…');
     // let the overlay paint before the waits below (the menu hides behind it)
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -740,8 +823,7 @@ class App {
       await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
       try { const { terrainLayer } = await import('./worldmap.js'); terrainLayer(hz.world); } catch (e) { /* radar/map retries */ }
       this.horizon = hz;
-      this.paused = false;
-      platform.gameplayStart();
+      this._publishLive(hz);   // W6-1: an ad may have started during the build
     } catch (e) {
       // A failed build must not leave a half-built horizon for the frame loop
       // to update: dispose the partial world and return to the menu so the
@@ -776,11 +858,10 @@ class App {
   returnToHorizon() {
     const marker = this.raceCtx && this.raceCtx.marker;
     this.disposeRace();
-    this.paused = false;
     this.ui.hide();
     if (this.horizon) this.horizon.resume(marker);
     else { this.startHorizon(); return; }
-    platform.gameplayStart();
+    this._publishLive(this.horizon);   // W6-1: never unpause behind an ad
   }
 
   quitHorizon() {
@@ -821,10 +902,11 @@ class App {
     for (const k of ['KeyM', 'Tab']) this.input.pressed.delete(k);
     if (!this.horizon) return;
     this.horizon.requestMap = false;
+    this.ui.hide();
+    if (this._adActive) { this._publishLive(this.horizon); return; }   // W6-1: stay paused behind the ad
     this.paused = false;
     this.horizon.setPaused(false);
     platform.gameplayStart();
-    this.ui.hide();
   }
 
   setWaypoint(marker) { if (this.horizon) this.horizon.setWaypoint(marker); }
@@ -842,6 +924,10 @@ class App {
     // dispose the first mid-flight. Drop re-entrant starts.
     if (this._startingRace || this._adActive) return false;
     this._startingRace = true;
+    // W5-2/F12: gameplay entry retries failed preloads; remember whether a
+    // preload was already in flight, for the capped wait below.
+    const preloadInFlight = this._deferredPreloads;
+    this._ensureDeferredPreloads();
     const gen = this._raceStartGen || 0;   // navigating away during the wait cancels this start
     this._showPlayLoading('Building race…');
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -851,6 +937,17 @@ class App {
       // scenery is waited for (capped), the other cars/traffic swap in async.
       await this._mintReadySoon();
       if ((this._raceStartGen || 0) !== gen) return false;   // player left during the wait: do not yank them back
+      // F12 (caller side, bounded): AI/player cars built before their GLB
+      // lands stay procedural for the whole race. If a car preload was
+      // already in flight at entry and a field shape is still missing,
+      // give it up to 2 s (the player-car wait's cap) before building.
+      // A retry started by this entry is NOT waited on, so a permanently
+      // failing GLB cannot add 2 s to every race start.
+      const fieldShapes = [...(config.players || []), ...(config.ai || [])].map((e) => e.shape).filter(Boolean);
+      if (preloadInFlight && fieldShapes.some((s) => !glbReady(s))) {
+        await Promise.race([preloadGlbCars(), new Promise((r) => setTimeout(r, 2000))]).catch(() => {});
+        if ((this._raceStartGen || 0) !== gen) return false;
+      }
       this.disposeRace();
       // Store copies: Race/restart mutations must not rewrite the restart config.
       this.lastRaceConfig = {
@@ -863,8 +960,7 @@ class App {
       const { Race } = await _raceMod();
       if ((this._raceStartGen || 0) !== gen) return false;
       this.race = new Race({ renderer: this.renderer, config, input: this.input, audio: this.audio, onFinish: (results) => this.onRaceFinished(results) });
-      this.paused = false;
-      platform.gameplayStart();
+      this._publishLive(this.race);   // W6-1: an ad may have started during the build
       return true;
     } catch (e) {
       console.warn('[race] build failed', e);
@@ -1100,7 +1196,7 @@ try {
   // On CrazyGames its wording must match the portal: platform ads may run
   // between races, fullscreen comes from the site, and career progress syncs
   // to the player's account. The web text is left exactly as written.
-  if (platform.isCrazyGames) {
+  if (platform.isCrazyGames || platform.onCrazyGamesHost) {   // W6-2: portal wording even if the SDK failed
     const free = document.getElementById('about-free-answer');
     if (free) free.textContent = 'Yes. The whole game is free to play, with no in-app purchases and no account. On CrazyGames it may show short platform advertisements between races, which keep it free.';
     const fs = document.getElementById('about-fullscreen-note');

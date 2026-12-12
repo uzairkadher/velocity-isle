@@ -62,6 +62,24 @@ export function buildScenery(track, quality = 'high') {
 
   const farFromTrack = (x, z, margin) => track.nearestGlobal(x, z).dist > margin;
 
+  // Grandstand placement first (W10-2): the water flip is decided before
+  // vegetation and buildings, so both avoid the stand that will actually be
+  // built (the old building check used the pre-flip centre), and mint props
+  // get the same footprint exclusion below.
+  const s0 = track.samples[0];
+  let standSide = -1; // right side of the track
+  if (th.water != null && s0.p.z + s0.n.z * standSide * (s0.wall + 12) > b.maxZ + 60) standSide = 1;   // keep it out of the water (C26)
+  const standCx = s0.p.x + s0.n.x * standSide * (s0.wall + 12);
+  const standCz = s0.p.z + s0.n.z * standSide * (s0.wall + 12);
+  const standRot = s0.heading + Math.PI / 2 * standSide;
+  // Footprint in stand-local coords: base 60x26 centred z=5, roof 62 wide.
+  const inStand = (x, z) => {
+    const dx = x - standCx, dz = z - standCz;
+    const lx = dx * Math.cos(standRot) - dz * Math.sin(standRot);
+    const lz = dx * Math.sin(standRot) + dz * Math.cos(standRot);
+    return Math.abs(lx) <= 32 && lz >= -10 && lz <= 20;
+  };
+
   // Trees, bushes and boulders: scattered over the land, plus a band along the
   // roadside where they frame the view
   const vegCells = new Set();   // 20 m grid of planted positions, for building overlap checks (C26)
@@ -98,16 +116,17 @@ export function buildScenery(track, quality = 'high') {
         (tree ? roadside : under).push([x, z, (tree ? 0.85 : 0.8) + rand() * (tree ? 0.55 : 0.9), rand() * Math.PI * 2, hAt(x, z)]);
       }
     }
-    noteVeg(positions); noteVeg(roadside); noteVeg(under);
-    addVegetation(g, th.biome, positions.concat(roadside), highQ, 'trees');
-    addVegetation(g, th.biome, under, highQ, 'under');
+    // No trees through the grandstand (W10-2). Filtered after generation,
+    // so the seeded rand() stream (and everything built from it later) is
+    // unchanged; only the few plants inside the footprint are dropped.
+    const clearStand = (list) => list.filter(([x, z]) => !inStand(x, z));
+    const vegPos = clearStand(positions), vegRoad = clearStand(roadside), vegUnder = clearStand(under);
+    noteVeg(vegPos); noteVeg(vegRoad); noteVeg(vegUnder);
+    addVegetation(g, th.biome, vegPos.concat(vegRoad), highQ, 'trees');
+    addVegetation(g, th.biome, vegUnder, highQ, 'under');
   }
 
-  // Grandstand centre (built below) so buildings can avoid it (C26)
-  const s0pre = track.samples[0];
-  const standCx = s0pre.p.x + s0pre.n.x * -1 * (s0pre.wall + 12);
-  const standCz = s0pre.p.z + s0pre.n.z * -1 * (s0pre.wall + 12);
-  // Buildings for city theme
+  // Buildings for city theme (standCx/standCz computed above, post-flip)
   if (th.buildings) {
     const boxes = [];
     let tries = 0;
@@ -134,13 +153,10 @@ export function buildScenery(track, quality = 'high') {
     addStreetLights(g, track, highQ);
   }
 
-  // Grandstand near start line
-  const s0 = track.samples[0];
+  // Grandstand near start line (placement computed above, W10-2)
   const stand = buildGrandstand(th, rand);
-  let side = -1; // right side of the track
-  if (th.water != null && s0.p.z + s0.n.z * side * (s0.wall + 12) > b.maxZ + 60) side = 1;   // keep it out of the water (C26)
-  stand.position.set(s0.p.x + s0.n.x * side * (s0.wall + 12), s0.p.y - 0.3, s0.p.z + s0.n.z * side * (s0.wall + 12));
-  stand.rotation.y = s0.heading + Math.PI / 2 * side;
+  stand.position.set(standCx, s0.p.y - 0.3, standCz);
+  stand.rotation.y = standRot;
   g.add(stand);
 
   // Sponsor boards scattered along the outside. The 10 m width runs ALONG
@@ -156,16 +172,25 @@ export function buildScenery(track, quality = 'high') {
     if (th.water != null && bz > b.maxZ + 60) continue;
     const near = track.nearestGlobal(bx, bz);
     if (near.idx >= 0 && near.dist < (track.samples[near.idx]?.wall ?? track.wallOffset) + 2) continue;   // clear of other track parts
-    o.position.set(bx, s.p.y + 1.35, bz);
+    // Ground on the terrain where it rises past the road edge, so the board
+    // is never buried; where terrain falls away the board stays road-relative
+    // and the posts stretch down to the ground (W10-2).
+    const boardY = Math.max(s.p.y, hAt(bx, bz)) + 1.35;
+    o.position.set(bx, boardY, bz);
     o.rotation.set(0, s.heading + Math.PI / 2, 0);
+    o.scale.set(1, 1, 1);
     o.updateMatrix();
     boardGroups[(boardGroups[0].length + boardGroups[1].length + boardGroups[2].length) % 3].push(o.matrix.clone());
     for (const along of [-4, 4]) {
-      o.position.set(bx + s.t.x * along, s.p.y + 0.6, bz + s.t.z * along);
+      const px = bx + s.t.x * along, pz = bz + s.t.z * along;
+      const top = boardY - 0.5, bottom = Math.min(s.p.y, hAt(px, pz)) - 0.5;   // buried below terrain
+      o.position.set(px, (top + bottom) / 2, pz);
       o.rotation.set(0, 0, 0);
+      o.scale.set(1, Math.max(0.1, top - bottom) / 1.6, 1);   // post geometry is 1.6 m tall
       o.updateMatrix();
       postMats.push(o.matrix.clone());
     }
+    o.scale.set(1, 1, 1);
   }
   // three sponsor textures, one instanced draw call each, plus instanced posts
   boardGroups.forEach((boards) => {
@@ -187,7 +212,7 @@ export function buildScenery(track, quality = 'high') {
 
   // Mint CC0 scenery (palms, lamps, cones, fence, ...): instanced GLB props.
   // No-op until the templates preload; the race still works without them.
-  addMintSceneryForTrack(g, track, quality);
+  addMintSceneryForTrack(g, track, quality, inStand);   // no mint props through the grandstand (W10-2)
 
   return g;
 }
@@ -298,10 +323,19 @@ function addStreetLights(g, track, highQ) {
   const holder = new THREE.Group();
   const pools = [];
   const step = 16;
+  // Real point lights spread round the whole circuit at the same cap (<=8):
+  // the old pools.length<=32 gate clustered them all on the first segment
+  // of a long circuit (W10-12, C25 bounded subset; halo sprites unchanged).
+  const totalLamps = Math.ceil(track.count / step);
+  const lightEvery = Math.max(4, Math.ceil(totalLamps / 8));
   for (let i = 0; i < track.count; i += step) {
     const s = track.samples[i];
     const sd = (Math.floor(i / step) % 2) ? 1 : -1;
     const bx = s.p.x + s.n.x * sd * (s.wall + 1.2), bz = s.p.z + s.n.z * sd * (s.wall + 1.2), y = s.p.y;
+    // Pole clear of every track leg, not just its own (W10-2): at a hairpin
+    // the other leg can run through the pole spot.
+    const nearPole = track.nearestGlobal(bx, bz);
+    if (nearPole.dist < (track.samples[nearPole.idx]?.wall ?? s.wall) + 0.6) continue;
     const reach = Math.min(5, s.wall * 0.4);   // arm reaches out over the road
     const hx = bx - s.n.x * sd * reach, hz = bz - s.n.z * sd * reach;
     const baseY = Math.min(y, track.terrainHeight(bx, bz));   // pole reaches shoulder terrain, never floats (C25)
@@ -313,7 +347,7 @@ function addStreetLights(g, track, highQ) {
     head.position.set(hx, y + 7.75, hz); head.rotation.y = s.heading + Math.PI / 2; holder.add(head);
     const halo = new THREE.Sprite(haloMat); halo.position.set(hx, y + 7.6, hz); halo.scale.set(5, 5, 1); g.add(halo);
     pools.push([hx, y + 0.17, hz]);
-    if (highQ && (Math.floor(i / step) % 4 === 0) && pools.length <= 32) {   // cap real point lights (<=8)
+    if (highQ && (Math.floor(i / step) % lightEvery === 0)) {   // cap real point lights (<=8), spread round the circuit (W10-12)
       const pl = new THREE.PointLight(0xffc46b, 70, 40, 2);
       pl.position.set(hx, y + 7, hz);
       g.add(pl);

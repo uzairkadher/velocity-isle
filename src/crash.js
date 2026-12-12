@@ -64,11 +64,13 @@ export function restitution(vn) { return 0.08 + 0.37 * Math.exp(-Math.abs(vn) / 
 // must not allocate arrays/objects per call (only the result object).
 const _pts = new Float64Array(8), _ref = new Float64Array(8);
 function cornersInto(b, fx, fz, rx, rz, out) {
-  let i = 0;
-  for (const a of [1, -1]) for (const c of [1, -1]) {
-    out[i++] = b.x + fx * b.hl * a + rx * b.hw * c;
-    out[i++] = b.z + fz * b.hl * a + rz * b.hw * c;
-  }
+  // four explicit corners, same order as the old [1,-1]x[1,-1] loop, but
+  // no array literals per call (W1-6)
+  const fxh = fx * b.hl, fzh = fz * b.hl, rxw = rx * b.hw, rzw = rz * b.hw;
+  out[0] = b.x + fxh + rxw; out[1] = b.z + fzh + rzw;
+  out[2] = b.x + fxh - rxw; out[3] = b.z + fzh - rzw;
+  out[4] = b.x - fxh + rxw; out[5] = b.z - fzh + rzw;
+  out[6] = b.x - fxh - rxw; out[7] = b.z - fzh - rzw;
 }
 
 /**

@@ -385,6 +385,7 @@ export class PropKit {
  * copied, so `holder` itself is thrown away.
  */
 export function mergeByMaterial(group, holder, castShadow = false) {
+  if (holder.visible === false) return;   // an invisible root must not resurrect (W10-14, same as Batcher.absorb G4)
   const batches = new Map();
   holder.updateMatrixWorld(true);
   holder.traverse(m => {
@@ -431,24 +432,45 @@ export function mergeByMaterial(group, holder, castShadow = false) {
  * `surface` (null, or whether the fold group is physical) adds the surface attributes.
  */
 function mergeParts(parts, surface = null) {
+  // Plan each part's copied vertices first (W10-3 / G18 bounded subset): a
+  // part that references only a subset of its geometry (one material group
+  // of a multi-material box) copies just the referenced vertices, remapped
+  // through a per-part Map, instead of duplicating the whole geometry per
+  // group. A part covering the whole geometry keeps the direct copy path.
+  const plans = parts.map((p) => {
+    const P = p.geo.attributes.position, I = p.geo.index;
+    const refs = new Array(p.count);
+    for (let k = 0; k < p.count; k++) refs[k] = I ? I.getX(p.start + k) : p.start + k;
+    const remap = new Map();
+    for (const r of refs) if (!remap.has(r)) remap.set(r, remap.size);
+    const whole = remap.size >= P.count;
+    return { refs, remap, whole, copied: whole ? P.count : remap.size };
+  });
   let nv = 0, ni = 0;
-  for (const p of parts) { nv += p.geo.attributes.position.count; ni += p.count; }
+  parts.forEach((p, i) => { nv += plans[i].copied; ni += p.count; });
   const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), uv = new Float32Array(nv * 2), idx = new Uint32Array(ni);
   const surf = surface === null ? null : surfaceArrays(nv, surface);
   const v = new THREE.Vector3(), nm = new THREE.Matrix3();
   let vo = 0, io = 0;
-  for (const p of parts) {
-    const P = p.geo.attributes.position, N = p.geo.attributes.normal, U = p.geo.attributes.uv, I = p.geo.index;
+  parts.forEach((p, pi) => {
+    const plan = plans[pi];
+    const P = p.geo.attributes.position, N = p.geo.attributes.normal, U = p.geo.attributes.uv;
     nm.getNormalMatrix(p.matrix);
-    for (let k = 0; k < P.count; k++) {
-      v.fromBufferAttribute(P, k).applyMatrix4(p.matrix); pos.set([v.x, v.y, v.z], (vo + k) * 3);
-      if (N) { v.fromBufferAttribute(N, k).applyMatrix3(nm).normalize(); nor.set([v.x, v.y, v.z], (vo + k) * 3); }
-      if (U) uv.set([U.getX(k), U.getY(k)], (vo + k) * 2);
+    const copyVertex = (src, dst) => {
+      v.fromBufferAttribute(P, src).applyMatrix4(p.matrix); pos.set([v.x, v.y, v.z], dst * 3);
+      if (N) { v.fromBufferAttribute(N, src).applyMatrix3(nm).normalize(); nor.set([v.x, v.y, v.z], dst * 3); }
+      if (U) uv.set([U.getX(src), U.getY(src)], dst * 2);
+    };
+    if (plan.whole) {
+      for (let k = 0; k < P.count; k++) copyVertex(k, vo + k);
+      for (let k = 0; k < p.count; k++) idx[io + k] = plan.refs[k] + vo;
+    } else {
+      for (const [src, dst] of plan.remap) copyVertex(src, vo + dst);
+      for (let k = 0; k < p.count; k++) idx[io + k] = plan.remap.get(plan.refs[k]) + vo;
     }
-    for (let k = 0; k < p.count; k++) idx[io + k] = (I ? I.getX(p.start + k) : p.start + k) + vo;
-    if (surf) writeSurface(surf, vo, P.count, p.mat);
-    vo += P.count; io += p.count;
-  }
+    if (surf) writeSurface(surf, vo, plan.copied, p.mat);
+    vo += plan.copied; io += p.count;
+  });
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));

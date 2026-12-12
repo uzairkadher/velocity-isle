@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { THEMES } from './tracks.js';
-import { roadTextures, roadTexturesReady } from './roadtex.js';
+import { roadTextures, roadTexturesReady, onRoadTexturesReady } from './roadtex.js';
 import { speckleGrain } from './util.js';
 
 const SPACING = 2; // metres between samples along the centreline
@@ -24,17 +24,30 @@ export function sampleSpline(points, spacing = SPACING, open = false, straight =
   if (!Array.isArray(points)) throw new TypeError('sampleSpline: points must be an array');
   if (!Number.isFinite(spacing) || spacing <= 0) throw new RangeError('sampleSpline: spacing must be a positive finite number');
   const distinct = [];
+  // Caller index -> distinct index (-1 when deduped away), so `straight`
+  // segment indices (which refer to the caller's list) can be remapped
+  // through the dedupe instead of straightening the wrong segment (W9-14).
+  const indexMap = [];
   for (const pt of points) {
     if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) throw new TypeError('sampleSpline: every point must be [x, z] with finite numbers');
     const last = distinct[distinct.length - 1];
-    if (!last || Math.hypot(pt[0] - last[0], pt[1] - last[1]) > 1e-9) distinct.push(pt);
+    if (!last || Math.hypot(pt[0] - last[0], pt[1] - last[1]) > 1e-9) { indexMap.push(distinct.length); distinct.push(pt); }
+    else indexMap.push(-1);
   }
   if (!open && distinct.length > 1) {
     const first = distinct[0], last = distinct[distinct.length - 1];
-    if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= 1e-9) distinct.pop();
+    if (Math.hypot(first[0] - last[0], first[1] - last[1]) <= 1e-9) {
+      distinct.pop();
+      for (let i = 0; i < indexMap.length; i++) if (indexMap[i] === distinct.length) indexMap[i] = -1;
+    }
   }
   if (distinct.length < (open ? 2 : 3)) throw new RangeError(`sampleSpline: need at least ${open ? 2 : 3} distinct points`);
   points = distinct;
+  // A straight segment survives only if both its endpoints survived as
+  // consecutive distinct points; a deduped endpoint merges the segment away.
+  straight = (Array.isArray(straight) ? straight : [])
+    .filter(i => Number.isInteger(i) && indexMap[i] >= 0 && indexMap[i + 1] === indexMap[i] + 1)
+    .map(i => indexMap[i]);
   const n = points.length;
   const raw = [];
   if (open) {
@@ -193,9 +206,24 @@ export class Track {
   /** Height profile around the lap, one value per sample. */
   _elevationProfile(N) {
     let keys = this.def.elevation;
+    if (keys !== undefined && keys !== null) {
+      // Authored keys were the one unvalidated input (W9-8): [] threw an
+      // opaque undefined read, NaN heights poisoned every sample. Fail
+      // clearly, like sampleSpline does for points.
+      if (!Array.isArray(keys) || keys.length === 0) throw new TypeError('Track: elevation must be a non-empty array of [t, height] keys');
+      const seenT = new Set();
+      for (const k of keys) {
+        if (!Array.isArray(k) || !Number.isFinite(k[0]) || !Number.isFinite(k[1]) || k[0] < 0 || k[0] > 1) {
+          throw new TypeError('Track: elevation keys must be [t, height] with finite numbers and t in [0, 1]');
+        }
+        if (seenT.has(k[0])) throw new TypeError(`Track: duplicate elevation key at t=${k[0]}`);
+        seenT.add(k[0]);
+      }
+    }
     if (!keys) {
       // Seeded rolling profile for tracks without an authored one.
       const amp = this.def.elevationAmp ?? 6;
+      if (!Number.isFinite(amp)) throw new TypeError('Track: elevationAmp must be a finite number');
       let seed = 0;
       for (const ch of String(this.def.id || '')) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
       const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
@@ -317,7 +345,12 @@ export class Track {
     else {
       const road = this.samples[idx].p.y;
       const corridor = this.wallOffset + 3;
-      if (dist < corridor) h = road - 2.5;                       // trench hidden under the road
+      // Trench hidden under the road, blended out across the corridor edge:
+      // a hard switch at `corridor` left a 2.15 m cliff ring just outside
+      // the barrier on every circuit (W9-4). At corridor + 6 the blend
+      // reaches road - 0.35, exactly where the outer branch starts (its
+      // smoothstep is still 0 there: corridor + 6 < 30 on every track).
+      if (dist < corridor + 6) h = road - 2.5 + 2.15 * smoothstep(corridor - 6, corridor + 6, dist);
       else {
         const w = smoothstep(30, 90, dist);
         h = (road - 0.35) * (1 - w) + noise * w;
@@ -336,9 +369,15 @@ export class Track {
     // A NaN/Infinity hint (bad physics frame) must not index samples[NaN]:
     // fall back to the global search, which itself returns 0 for NaN pos.
     if (hint !== null && hint !== undefined && !Number.isFinite(hint)) hint = null;
-    else if (hint !== null && hint !== undefined) hint = Math.floor(hint);
+    else if (hint !== null && hint !== undefined) {
+      hint = Math.floor(hint);
+      // A finite hint far outside [0, N) must not defeat the window search
+      // (JS % keeps the sign, so hint < -4N made every index negative and
+      // the search fell back to 0 wherever the car was, W9-7).
+      hint = this.open ? Math.max(0, Math.min(N - 1, hint)) : ((hint % N) + N) % N;
+    }
     if (!Number.isFinite(window) || window < 0) window = 40;
-    window = Math.floor(window);
+    window = Math.min(Math.floor(window), N);   // a huge window must not loop billions of times
     let best = -1, bestD = Infinity;
     if (hint === null || hint === undefined) {
       for (let i = 0; i < N; i++) {
@@ -392,7 +431,11 @@ export class Track {
 
   /** Continuous progress along the track in sample units. */
   progressAt(pos, idx) {
-    const base = Number.isFinite(idx) ? idx : 0;
+    const N = this.samples.length;
+    let base = Number.isFinite(idx) ? idx : 0;
+    // Wrap/clamp like every other index entry point (W9-7): an out-of-range
+    // idx used to pass straight through into progress/ranking.
+    base = this.open ? Math.max(0, Math.min(N - 1, base)) : ((base % N) + N) % N;
     return base + Math.max(-0.5, Math.min(0.5, this._param(pos, base)));
   }
 
@@ -440,11 +483,31 @@ export class Track {
     const roadMat = new THREE.MeshStandardMaterial({ map: roadTex, roughness: 0.85, metalness: 0.02, color: 0xffffff });
     // Photo asphalt relief: the bump/rough maps share the road UVs (v repeats
     // every 12 m, same as the canvas texture), so they tile identically.
-    if (roadTexturesReady) {
+    // They are global textures shared by every race: flag them shared so
+    // disposeScene on race exit does not free them and force a re-upload
+    // hitch on the next race entry (W9-3).
+    const applyPhotoAsphalt = () => {
+      if (!roadTextures.bump || !roadTextures.rough) return;
+      roadTextures.bump.userData.shared = true;
+      roadTextures.rough.userData.shared = true;
       roadMat.bumpMap = roadTextures.bump;
       roadMat.bumpScale = 0.03;
       roadMat.roughnessMap = roadTextures.rough;
       roadMat.roughness = 1.0;
+      roadMat.needsUpdate = true;
+    };
+    if (roadTexturesReady) applyPhotoAsphalt();
+    else {
+      // Built before the asphalt photo landed (fast click into a race on a
+      // slow connection): redraw the road canvas in place and add the
+      // relief maps when they arrive, instead of staying flat all race
+      // (W9-2, the track.js half of B21; horizon roads already do this).
+      onRoadTexturesReady(() => {
+        if (!roadTextures.diff?.image) return;
+        drawRoadTexture(roadTex.image, th, lanes);
+        roadTex.needsUpdate = true;
+        applyPhotoAsphalt();
+      });
     }
     const roadMesh = new THREE.Mesh(road, roadMat);
     roadMesh.receiveShadow = true;
@@ -634,9 +697,19 @@ function lerpColor(a, b, t) {
  * centre divider is a solid yellow line instead.
  */
 function makeRoadTexture(theme, lanes = 3) {
-  const W = 512, H = 256;
   const c = document.createElement('canvas');
-  c.width = W; c.height = H;
+  c.width = 512; c.height = 256;
+  drawRoadTexture(c, theme, lanes);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 8;
+  return tex;
+}
+
+// Draw body split out so a track built before the asphalt photo lands can
+// redraw the same canvas in place when it arrives (W9-2).
+function drawRoadTexture(c, theme, lanes = 3) {
+  const W = c.width, H = c.height;
   const ctx = c.getContext('2d');
   if (roadTexturesReady && roadTextures.diff?.image) {
     // Photo asphalt base (Poly Haven asphalt_03, CC0, 512 px): drawn once per
@@ -671,10 +744,6 @@ function makeRoadTexture(theme, lanes = 3) {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(x, 0, line, dash);
   }
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = 8;
-  return tex;
 }
 
 export function makeCheckerTexture() {

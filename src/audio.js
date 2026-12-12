@@ -20,12 +20,22 @@ export class AudioSystem {
 
   init() {
     if (this.ctx) { if (this.ctx.state === 'suspended') { try { this.ctx.resume()?.catch(() => {}); } catch { /* next tap retries */ } } return; }
+    let ctx = null;
     try {
-      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-      this.master = this.ctx.createGain();
-      this.master.gain.value = this.enabled && !this.siteMuted ? this.volume : 0;
-      this.master.connect(this.ctx.destination);
-    } catch (e) { this.ctx = null; }
+      // Build into locals and assign only once connected: a partial failure
+      // must not leak an unclosed AudioContext (browsers cap concurrent
+      // contexts) or leave master pointing at the orphan (W10-9).
+      ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const master = ctx.createGain();
+      master.gain.value = this.enabled && !this.siteMuted ? this.volume : 0;
+      master.connect(ctx.destination);
+      this.ctx = ctx;
+      this.master = master;
+    } catch (e) {
+      if (ctx) { try { ctx.close()?.catch(() => {}); } catch { /* already closed */ } }
+      this.ctx = null;
+      this.master = null;
+    }
   }
 
   setVolume(v) { this.volume = isFinite(v) ? Math.min(1, Math.max(0, v)) : this.volume; if (this.master) this.master.gain.value = this.enabled && !this.siteMuted ? this.volume : 0; }
@@ -102,7 +112,7 @@ export class AudioSystem {
     if (!h || !this.ctx) return;
     const clamp01 = (x) => isFinite(x) ? Math.min(1, Math.max(0, x)) : 0;
     speedFrac = clamp01(speedFrac); throttle = clamp01(throttle);
-    distanceGain = isFinite(distanceGain) ? Math.max(0, distanceGain) : 0;
+    distanceGain = isFinite(distanceGain) ? Math.min(1.5, Math.max(0, distanceGain)) : 0;   // capped above too: a huge finite gain clipped hard (W10-15)
     if (!isFinite(h.rpm)) h.rpm = 0.12;
     if (!isFinite(h.detune) || h.detune <= 0) h.detune = 1;
     const t = this.ctx.currentTime;
@@ -134,7 +144,7 @@ export class AudioSystem {
    */
   updateRoad(h, speed, rough, gain = 1) {
     if (!h || !h.wind || !this.ctx) return;
-    if (!isFinite(gain)) gain = 0;
+    gain = isFinite(gain) ? Math.min(1.5, Math.max(0, gain)) : 0;   // negative gain phase-inverted the noise (W10-15)
     const t = this.ctx.currentTime, v = isFinite(speed) ? Math.max(0, speed) : 0;
     const w = Math.max(0, (v - 8) / 62);                                  // 0 at ~30 km/h, 1 at ~250 km/h
     h.wind.gain.gain.setTargetAtTime(Math.min(1.2, w * w) * 0.05 * gain, t, 0.15);
@@ -153,6 +163,7 @@ export class AudioSystem {
    */
   updateCrowd(cars, listener, gain = 1) {
     if (!this.ctx) return;
+    gain = isFinite(gain) ? Math.min(1.5, Math.max(0, gain)) : 0;   // W10-15
     const near = this._crowdNear; near.length = 0;
     for (const c of cars) {
       const dx = c.x - listener.x, dz = c.z - listener.z, d = Math.hypot(dx, dz);
@@ -178,7 +189,10 @@ export class AudioSystem {
       }
       const fade = 1 - d / CROWD_RANGE;   // loud alongside, a twelfth as loud by 50 m
       this.updateEngine(h, c.speedFrac, c.throttle, false, Math.pow(fade, 2.5) * 0.9 * gain);
-      if (h.panner) h.panner.pan.setTargetAtTime(Math.max(-0.85, Math.min(0.85, (dx * listener.rx + dz * listener.rz) / Math.max(4, d))), t, 0.05);
+      if (h.panner) {
+        const pan = (dx * listener.rx + dz * listener.rz) / Math.max(4, d);
+        h.panner.pan.setTargetAtTime(isFinite(pan) ? Math.max(-0.85, Math.min(0.85, pan)) : 0, t, 0.05);   // NaN pan throws in setTargetAtTime (W10-15)
+      }
     }
     for (const h of this.spare) h.gain.gain.setTargetAtTime(0, t, 0.08);   // spare voices fall silent
   }
@@ -224,7 +238,9 @@ export class AudioSystem {
     const c = this.ctx, t = c.currentTime;
     const o = c.createOscillator(); o.type = type; o.frequency.value = freq;
     const g = c.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    o.connect(g); g.connect(this.master); o.start(t); o.stop(t + dur + 0.02);
+    o.connect(g); g.connect(this.master);
+    o.onended = () => { o.disconnect(); g.disconnect(); };   // else silent nodes pile up in the graph (W10-8)
+    o.start(t); o.stop(t + dur + 0.02);
   }
 
   impact(strength = 1) {
@@ -237,7 +253,9 @@ export class AudioSystem {
     env.gain.setValueAtTime(1, t); env.gain.exponentialRampToValueAtTime(0.001, t + len);
     const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 500;
     const g = c.createGain(); g.gain.value = Math.min(0.6, Math.max(0, 0.15 + strength * 0.03));
-    src.connect(f); f.connect(env); env.connect(g); g.connect(this.master); src.start(t, Math.random() * 0.5); src.stop(t + len + 0.02);
+    src.connect(f); f.connect(env); env.connect(g); g.connect(this.master);
+    src.onended = () => { src.disconnect(); f.disconnect(); env.disconnect(); g.disconnect(); };   // W10-8
+    src.start(t, Math.random() * 0.5); src.stop(t + len + 0.02);
   }
 
   countdown(n) { this.beep(n === 0 ? 1320 : 660, n === 0 ? 0.5 : 0.18, 'square', 0.22); }

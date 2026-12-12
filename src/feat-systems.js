@@ -213,7 +213,7 @@ export class Systems {
     if (Number.isFinite(s.wanted)) this.wanted = clamp(Math.round(s.wanted), 0, 5);
     if (Number.isFinite(s.reputation)) this.reputation = clamp(s.reputation, 0, 100);
     const snow = { spring: 150, summer: 250, autumn: 180, winter: 100 };
-    if (snow[s.season] !== undefined) { this.season = s.season; this.snowline = snow[s.season]; }
+    if (Object.hasOwn(snow, s.season)) { this.season = s.season; this.snowline = snow[s.season]; } // '__proto__' is not a season (W1-9)
   }
   _syncPersisted() {
     const s = this._persistStore();
@@ -232,19 +232,26 @@ export class Systems {
    *  heli tracking, roadblock, spotted/evading and busted progress reset so
    *  evading can start at the destination. Units keep chasing from afar. */
   onTeleport(far = true) {
-    this._prevVf = 0; this._lastImpact = 0; this._pendingImpact = 0;
+    this._prevVf = 0; this._lastImpact = 0; this._lastImpactCar = 0; this._pendingImpact = 0;
     if (!far) return; // local reset/car-swap: pursuit tracking stands
     this._spotted = false; this._evadeT = 0; this._bustedT = 0; this._inCover = false;
+    // the jump also ends the witness window, the hit-and-run investigation
+    // of the old scene and the roadblock clock, or each re-spots/re-arms
+    // at the destination on the next frame (W1-1)
+    this._witnessT = -Infinity; this._hitRunT = 0; this._hitRunPos = null;
+    this._rbTimer = SYSTEMS_TUNING.roadblockFirstSecs;
     if (this.wanted > 0) this._pursuitState = 'evading';
     if (this._roadblock) this._despawnRoadblock();
     const h = this._policeHeli;
     if (h) {
       h.tracking = false; h.coverT = 0;
       if (this.car && this.car.pos) { h.lastKnown.x = this.car.pos.x; h.lastKnown.z = this.car.pos.z; }
-      // reposition near the destination if the jump left it far behind,
-      // so it can reacquire (260 m) instead of orbiting the old spot (A7)
+      // reposition near the destination if the jump left it far behind, so
+      // it can reacquire instead of orbiting the old spot (A7) — but OUTSIDE
+      // the 260 m reacquire radius (220,220 = 311 m), or _updatePoliceHeli
+      // re-tracks on the very next frame and evading never starts (W1-1)
       if (this.car && dist2(h.x, h.z, this.car.pos.x, this.car.pos.z) > 400) {
-        h.x = this.car.pos.x + 160; h.z = this.car.pos.z + 160;
+        h.x = this.car.pos.x + 220; h.z = this.car.pos.z + 220;
         h.y = this._groundY(h.x, h.z) + SYSTEMS_TUNING.heliAltitude;
         h.group.position.set(h.x, h.y, h.z);
       }
@@ -342,7 +349,7 @@ export class Systems {
   // ------------------------------------------------------------ 2. DAMAGE
   _initDamage() {
     this.damage = 0;
-    this._prevVf = 0; this._crashCd = 0; this._lastImpact = 0; this._pendingImpact = 0;
+    this._prevVf = 0; this._crashCd = 0; this._lastImpact = 0; this._lastImpactCar = 0; this._pendingImpact = 0;
   }
   getDamage() { return Math.round(this.damage * 10) / 10; }
   getLastImpact() { return this._lastImpact; }
@@ -363,6 +370,11 @@ export class Systems {
     if (impact > 0 && this._crashCd <= 0) {
       this._crashCd = 0.5;
       this._lastImpact = impact;
+      // source matters: only a carHit impact is a hit-and-run; a roadblock
+      // ram or wall hit beside traffic must not charge one (W1-4). Keep the
+      // carHit magnitude itself so a big wall hit + small car touch cannot
+      // borrow the wall's severity for the wanted gate.
+      this._lastImpactCar = car.carHit > 0.5 ? car.carHit : 0;
       const add = Math.min(SYSTEMS_TUNING.damagePerCrashCap, impact / 2);
       this.damage = Math.min(100, this.damage + add);
       this._onCrash(impact);
@@ -515,11 +527,16 @@ export class Systems {
       if (ok(s, false)) return s;
       const d = dist2(s.p.x, s.p.z, car.pos.x, car.pos.z);
       const idx = s.road !== undefined ? this.W.roads[s.road].i0 + s.li : -1;
-      const bad = (this.W.tunnelSamples && this.W.tunnelSamples.has(idx))
+      // the fallback candidate gets the same building test as ok() (W1-5):
+      // skipping it could spawn the unit inside a building footprint
+      let bad = (this.W.tunnelSamples && this.W.tunnelSamples.has(idx))
         || (this.W.spanSamples && this.W.spanSamples.has(idx)) || inWater(s.p.x, s.p.z);
-      if (!bad && d >= 150 && d > bestD) { best = s; bestD = d; }
+      if (!bad && this.W.buildings) for (const b of this.W.buildings) { const br = (b.r || 10) + 6; if (Math.abs(b.x - s.p.x) < br && Math.abs(b.z - s.p.z) < br && dist2(b.x, b.z, s.p.x, s.p.z) < br) { bad = true; break; } }
+      if (!bad && d >= 150 && d <= 520 && d > bestD) { best = s; bestD = d; }
     }
-    return best || S[car.trackIdx || 0];
+    // no valid spot: null, and the caller leaves the unit inactive and
+    // retries — never spawn on the player's own sample (W1-5)
+    return best;
   }
   /** Escalation: grow/shrink the active unit pool to the heat tier.
    *  Pool is capped at 6 meshes total (phone perf); extras despawn
@@ -527,7 +544,8 @@ export class Systems {
   _syncPoliceUnits() {
     const want = SYSTEMS_TUNING.policeUnitsByHeat[clamp(this.wanted, 0, 5)];
     let active = this._activePoliceCount();
-    while (active < want) {
+    // a failed spawn search retries at 1 Hz, not 180 seeded tries per frame
+    while (active < want && this.t >= (this._policeSpawnRetryAt || 0)) {
       let p = this._police.find(q => !q.active);
       if (!p) {
         if (this._police.length >= 6) break;
@@ -537,6 +555,7 @@ export class Systems {
         this._police.push(p);
       }
       const s = this._policeSpawnSpot();
+      if (!s) { this._policeSpawnRetryAt = this.t + 1; break; } // retry next second (W1-5)
       p.x = s.p.x; p.z = s.p.z; p.y = s.p.y; p.heading = s.heading; p.target = null; p.active = true;
       p.mesh.visible = true;
       p.mesh.position.set(p.x, s.p.y + 0.12, p.z);
@@ -865,7 +884,6 @@ export class Systems {
   }
   _updatePolice(dt) {
     const car = this.car;
-    const speed = Math.abs(car.vf);
     const speedLimit = SYSTEMS_TUNING.cameraSpeedLimit;
     // speed cameras: W.traps from world.js (the gantry cameras in horizon.js)
     const traps = this.W.traps || [];
@@ -904,15 +922,19 @@ export class Systems {
         }
       }
     }
-    // hitting a traffic car: same crash trigger as damage, only when a
-    // traffic car is within 6 m (traffic collision is what sets carHit).
-    // Consume _lastImpact here so one crash raises wanted at most once.
-    const li = this._lastImpact; this._lastImpact = 0;
+    // hitting a traffic car: only a carHit-sourced impact counts (W1-4 —
+    // a roadblock/wall impact beside traffic is not a hit-and-run), and
+    // the centre-distance gate scales with the traffic car's footprint:
+    // nose-to-tail with a bus (hl 5.5) centres sit ~8 m apart, outside a
+    // fixed 6 m gate (W1-3). Same level only, like the collision itself.
+    // Consume the impact here so one crash raises wanted at most once.
+    const li = this._lastImpactCar; this._lastImpact = 0; this._lastImpactCar = 0;
     if (li > 1.5 && this._crashCd > 0.4) {
       const tr = this.g.traffic;
       if (tr && tr.cars) {
         for (const tc of tr.cars) {
-          if (dist2(tc.pos.x, tc.pos.z, car.pos.x, car.pos.z) < 6) {
+          if (Math.abs(tc.pos.y - car.pos.y) < 3
+            && dist2(tc.pos.x, tc.pos.z, car.pos.x, car.pos.z) < 3.5 + (tc.crash ? tc.crash.hl : 2.3)) {
             this._raiseWanted(1, 'hit-traffic');
             this._hitRunT = 60; this._hitRunPos = { x: car.pos.x, z: car.pos.z };
             this.toast('HIT AND RUN — police converging on the area');
@@ -1080,6 +1102,7 @@ export class Systems {
     const m = this.missions.find(x => x.id === id);
     if (!m || this.activeMission) return false;
     m.state = 'active'; m.timeLeft = m.timeLimit;
+    this._missionHoldT = 0; // a previous mission's busted hold is not inherited (W1-10)
     this.activeMission = m;
     this.missions = this.missions.filter(x => x.id !== id);
     if (this._missionBeam) { this._disposeObject(this._missionBeam); this._missionBeam = null; }
@@ -1102,6 +1125,7 @@ export class Systems {
     if (!m) return false;
     if (this._missionBeam) { this._disposeObject(this._missionBeam); this._missionBeam = null; }
     this.activeMission = null;
+    this._missionHoldT = 0; // leftover busted hold dies with its mission (W1-10)
     if (success) {
       this.addCoins(m.reward);
       this.popup('MISSION COMPLETE', `+${m.reward} coins`);
@@ -1143,7 +1167,7 @@ export class Systems {
   _initWeather() {
     this.raining = false;
     this._rainT = 0; this._nextRainAt = 240 + this.rng() * 240; // first rain ~4-8 min in
-    this._floodT = 0; this.flooded = false; this._floodUntil = 0;
+    this.flooded = false; this._floodUntil = 0;
     this._rainPts = null; this._rainVel = null;
     this._baseFog = null;
     this._floodSpots = [];
@@ -1686,7 +1710,7 @@ export class Systems {
       }
       g.position.set(x, this._groundY(x, z), z);
       this._group.add(g);
-      this.deer.push({ mesh: g, x, z, heading: this.rng() * Math.PI * 2, fleeT: 0, grazeT: this.rng() * 4 });
+      this.deer.push({ mesh: g, x, z, hx: x, hz: z, heading: this.rng() * Math.PI * 2, fleeT: 0, grazeT: this.rng() * 4 });
     }
   }
   _updateWildlife(dt) {
@@ -1718,7 +1742,8 @@ export class Systems {
       if (d.hx === undefined) { d.hx = d.x; d.hz = d.z; }
       if (inWater(d.x, d.z) || dist2(d.x, d.z, d.hx, d.hz) > 1200) {
         d.heading = Math.atan2(d.hx - d.x, d.hz - d.z);
-        d.x += Math.sin(d.heading) * 2; d.z += Math.cos(d.heading) * 2;
+        const step = Math.min(2, 8 * dt); // per-second, not 2 m per frame (W1-8)
+        d.x += Math.sin(d.heading) * step; d.z += Math.cos(d.heading) * step;
       }
       d.mesh.position.set(d.x, this._groundY(d.x, d.z), d.z);
       d.mesh.rotation.y = d.heading;
@@ -1885,8 +1910,8 @@ export class Systems {
     // no game clock exists, so rush hour is elapsed driving time: 3 min of
     // rush every 15 min. The extra cars queue on the busy roads because the
     // traffic system already queues same-lane cars behind each other.
-    const phase = (this.t + SYSTEMS_TUNING.rushEverySecs - SYSTEMS_TUNING.rushDurationSecs) % SYSTEMS_TUNING.rushEverySecs; // first rush ~12 min in, not at spawn (L6)
-    const rush = phase < SYSTEMS_TUNING.rushDurationSecs;
+    const phase = this.t % SYSTEMS_TUNING.rushEverySecs;
+    const rush = phase >= SYSTEMS_TUNING.rushEverySecs - SYSTEMS_TUNING.rushDurationSecs; // first rush 12-15 min in, not at spawn (L6/W1-7)
     if (rush !== this.rushHour) {
       this.rushHour = rush;
       const tr = this.g.traffic;
@@ -2140,5 +2165,11 @@ export class Systems {
     this._spoiler = this._busShell = this._truckShell = null;
     this._roadblock = null; this._policeHeli = null; this._police = [];
     this._event = null; this._missionBeam = null; this.vehicleMode = 'car'; this.spoilerOn = false;
+    // getters must not report a live pursuit/mission after dispose (W1-13);
+    // _syncPersisted above already saved the real wanted value
+    this.wanted = 0; this._pursuitState = 'none'; this._peakHeat = 0;
+    this._pursuitStartT = null; this._spotted = false; this._evadeT = 0;
+    this._hitRunT = 0; this._hitRunPos = null; this._missionHoldT = 0;
+    this.activeMission = null; this.missions = [];
   }
 }

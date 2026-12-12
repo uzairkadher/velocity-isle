@@ -306,7 +306,7 @@ function scatter(rand, count, cx, cz, span, margin, farFromTrack, hAt, isWater) 
  * nearestGlobal). Returns the number of instances added (0 when the
  * templates are not loaded yet).
  */
-export function addMintSceneryForTrack(group, track, quality = 'high') {
+export function addMintSceneryForTrack(group, track, quality = 'high', exclude = null) {
   if (!TEMPLATES.size) return 0;
   const highQ = quality !== 'low';
   const k = highQ ? 1 : 0.5;
@@ -320,7 +320,9 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   const isWater = th.water != null ? (x, z) => z > b.maxZ + 60 : null;
   const wall = track.wallOffset;
   let n = 0;
-  const place = (key, list) => { n += addInstanced(group, key, list, { shadow: !!MINT_SCENERY[key].shadow }); };
+  // exclude (e.g. the grandstand footprint, W10-2) filters placements after
+  // their rand() draws, so the seeded stream is unchanged.
+  const place = (key, list) => { n += addInstanced(group, key, exclude ? list.filter((p) => !exclude(p.x, p.z)) : list, { shadow: !!MINT_SCENERY[key].shadow }); };
 
   // Scattered trees, bushes and rocks, by biome.
   const S = (key, count, margin) => place(key, scatter(rand, Math.round(count * k), cx, cz, extent + 400, margin, farFromTrack, hAt, isWater));
@@ -354,13 +356,22 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
     const s = track.samples[idx];
     return { x: s.p.x + s.n.x * side * (s.wall + off), z: s.p.z + s.n.z * side * (s.wall + off), s };
   };
+  // Clear of EVERY track leg, not just the origin sample: at a hairpin the
+  // other leg may be wider, so compare against the nearest sample's wall
+  // (W10-1, same shape as scenery.js vegetation/boards). Also keep roadside
+  // props out of the coastal water band, as scatter already does.
+  const roadsideClear = (x, z, s, margin) => {
+    if (isWater && isWater(x, z)) return false;
+    const near = track.nearestGlobal(x, z);
+    return near.dist >= (track.samples[near.idx]?.wall ?? s.wall) + margin;
+  };
   if (!th.buildings) {
     const lamps = [];
     // Start 52 m down-track: sample 0 already has a traffic light on each side.
     for (let i = 26; i < track.count && lamps.length < Math.round(16 * k); i += 26) {
       const side = (Math.floor(i / 26) % 2) ? 1 : -1;
       const { x, z, s } = roadside(i, side, 1.6);
-      if (track.nearestGlobal(x, z).dist < s.wall + 1) continue;
+      if (!roadsideClear(x, z, s, 1)) continue;
       lamps.push({ x, z, rot: rand() * Math.PI * 2, s: 1, y: hAt(x, z) });
     }
     place('lamp', lamps);
@@ -377,7 +388,7 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   const cones = [];
   for (let i = 4; i < Math.min(36, track.count) && cones.length < Math.round(8 * k); i += 4) {
     const { x, z, s } = roadside(i, 1, 1.2);
-    if (track.nearestGlobal(x, z).dist < s.wall + 0.6) continue;
+    if (!roadsideClear(x, z, s, 0.6)) continue;
     cones.push({ x, z, rot: rand() * Math.PI * 2, s: 1, y: hAt(x, z) });
   }
   place('cone', cones);
@@ -389,7 +400,7 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
     for (let i = 0; i < 24 && track.count && fence.length < Math.round(24 * k); i++) {
       const idx = track.wrap ? track.wrap(start + i) : (start + i) % track.count;
       const { x, z, s } = roadside(idx, -1, 2.2);
-      if (track.nearestGlobal(x, z).dist < s.wall + 1) continue;
+      if (!roadsideClear(x, z, s, 1)) continue;
       fence.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
     }
     place('fence', fence);
@@ -401,7 +412,7 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   for (let i = 0; i < Math.min(40, track.count) && rails.length < Math.round(40 * k); i += 2) {
     for (const side of [-1, 1]) {
       const { x, z, s } = roadside(i, side, 1.5);
-      if (track.nearestGlobal(x, z).dist < s.wall + 0.6) continue;
+      if (!roadsideClear(x, z, s, 0.6)) continue;
       rails.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
     }
   }
@@ -411,7 +422,7 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   for (let i = 8; i < Math.min(26, track.count) && barriers.length < Math.round(4 * k); i += 4) {
     const side = (Math.floor(i / 4) % 2) ? 1 : -1;
     const { x, z, s } = roadside(i, side, 2.0);
-    if (track.nearestGlobal(x, z).dist < s.wall + 0.6) continue;
+    if (!roadsideClear(x, z, s, 0.6)) continue;
     barriers.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
   }
   place('crashBarrier', barriers);
@@ -429,7 +440,7 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
     if (!track.count) break;
     const idx = Math.min(track.count - 1, Math.floor(track.count * frac));
     const { x, z, s } = roadside(idx, 1, 6);
-    if (track.nearestGlobal(x, z).dist < s.wall + 2) continue;
+    if (!roadsideClear(x, z, s, 2)) continue;
     boards.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
   }
   place('billboard', boards);
@@ -438,7 +449,7 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   for (let i = 48; i < track.count && signs.length < Math.round(8 * k); i += 48) {
     const side = (Math.floor(i / 48) % 2) ? 1 : -1;
     const { x, z, s } = roadside(i, side, 1.2);
-    if (track.nearestGlobal(x, z).dist < s.wall + 0.6) continue;
+    if (!roadsideClear(x, z, s, 0.6)) continue;
     signs.push({ x, z, rot: s.heading + Math.PI, s: 1, y: hAt(x, z) });
   }
   place('streetSign', signs);
@@ -549,14 +560,22 @@ export function addMintSceneryForWorld(group, world, city, quality = 'high') {
   for (const s of shopSpots) MINT_SHOP_PLACEMENTS.push({ x: s.x, z: s.z, rot: s.rot });
   place('shop', shopSpots);
 
-  // Roadside lamps along the roads, alternating sides.
+  // Roadside lamps along the roads, alternating sides. One slot per lamp
+  // spread over the whole sample range (W10-13: a fixed stride spent the
+  // whole cap on the first roads); within a slot, scan forward for the
+  // first clear spot. nearRoad keeps a lamp off a crossing road (W10-1).
   const lamps = [];
-  for (let i = 0; i < world.count && lamps.length < Math.round(18 * k); i += 40) {
-    const s = world.samples[i];
-    const side = (Math.floor(i / 40) % 2) ? 1 : -1;
-    const x = s.p.x + s.n.x * side * (s.hw + 1.6), z = s.p.z + s.n.z * side * (s.hw + 1.6);
-    if (inCity(x, z) || inWater(x, z, 2)) continue;   // never plant roadside props in a lake/river (bridge decks)
-    lamps.push({ x, z, rot: rand() * Math.PI * 2, s: 1, y: hAt(x, z) });
+  const lampCap = Math.round(18 * k);
+  for (let slot = 0; slot < lampCap && world.count; slot++) {
+    const from = Math.floor(slot * world.count / lampCap), to = Math.floor((slot + 1) * world.count / lampCap);
+    const side = (slot % 2) ? 1 : -1;
+    for (let i = from; i < to; i += 40) {
+      const s = world.samples[i];
+      const x = s.p.x + s.n.x * side * (s.hw + 1.6), z = s.p.z + s.n.z * side * (s.hw + 1.6);
+      if (inCity(x, z) || inWater(x, z, 2) || nearRoad(x, z, 0.5)) continue;   // never plant roadside props in a lake/river (bridge decks) or on another road
+      lamps.push({ x, z, rot: rand() * Math.PI * 2, s: 1, y: hAt(x, z) });
+      break;
+    }
   }
   place('lamp', lamps);
   // Cones and a fence run near the Festival hub (world.garages[0] is the HQ).
@@ -588,29 +607,39 @@ export function addMintSceneryForWorld(group, world, city, quality = 'high') {
     if (!road || road.kind !== 'highway') continue;
     const side = (Math.floor(i / 8) % 2) ? 1 : -1;
     const x = s.p.x + s.n.x * side * (s.hw + 1.8), z = s.p.z + s.n.z * side * (s.hw + 1.8);
-    if (inCity(x, z) || inWater(x, z, 2)) continue;
+    if (inCity(x, z) || inWater(x, z, 2) || nearRoad(x, z, 0.5)) continue;
     rails.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
   }
   place('guardrail', rails);
   // Billboards along the highways, faces toward the road.
   const boards = [];
-  for (let i = 0; i < world.count && boards.length < Math.round(6 * k); i += 400) {
-    const s = world.samples[i];
-    const road = world.roadOf(i);
-    if (!road || road.kind !== 'highway') continue;
-    const x = s.p.x + s.n.x * (s.hw + 8), z = s.p.z + s.n.z * (s.hw + 8);
-    if (inCity(x, z) || inWater(x, z, 2)) continue;
-    boards.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
+  const boardCap = Math.round(6 * k);
+  for (let slot = 0; slot < boardCap && world.count; slot++) {
+    const from = Math.floor(slot * world.count / boardCap), to = Math.floor((slot + 1) * world.count / boardCap);
+    for (let i = from; i < to; i += 40) {
+      const s = world.samples[i];
+      const road = world.roadOf(i);
+      if (!road || road.kind !== 'highway') continue;
+      const x = s.p.x + s.n.x * (s.hw + 8), z = s.p.z + s.n.z * (s.hw + 8);
+      if (inCity(x, z) || inWater(x, z, 2) || nearRoad(x, z, 0.5)) continue;
+      boards.push({ x, z, rot: s.heading - Math.PI / 2, s: 1, y: hAt(x, z) });
+      break;
+    }
   }
   place('billboard', boards);
   // Street signs along the roads, alternating sides.
   const signs = [];
-  for (let i = 0; i < world.count && signs.length < Math.round(24 * k); i += 150) {
-    const s = world.samples[i];
-    const side = (Math.floor(i / 150) % 2) ? 1 : -1;
-    const x = s.p.x + s.n.x * side * (s.hw + 1.2), z = s.p.z + s.n.z * side * (s.hw + 1.2);
-    if (inCity(x, z) || inWater(x, z, 2)) continue;
-    signs.push({ x, z, rot: s.heading + Math.PI, s: 1, y: hAt(x, z) });
+  const signCap = Math.round(24 * k);
+  for (let slot = 0; slot < signCap && world.count; slot++) {
+    const from = Math.floor(slot * world.count / signCap), to = Math.floor((slot + 1) * world.count / signCap);
+    const side = (slot % 2) ? 1 : -1;
+    for (let i = from; i < to; i += 50) {
+      const s = world.samples[i];
+      const x = s.p.x + s.n.x * side * (s.hw + 1.2), z = s.p.z + s.n.z * side * (s.hw + 1.2);
+      if (inCity(x, z) || inWater(x, z, 2) || nearRoad(x, z, 0.5)) continue;
+      signs.push({ x, z, rot: s.heading + Math.PI, s: 1, y: hAt(x, z) });
+      break;
+    }
   }
   place('streetSign', signs);
   return n;

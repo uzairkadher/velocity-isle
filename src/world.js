@@ -123,12 +123,17 @@ export function coastDist(x, z) {
   const c = x / r, s = z / r;
   const R = coastBase(c, s);
   const inland = R - r;
-  if (inland > 1400) return inland;       // well inland: skip the noise
-  // Fade the wobble out between 900 and 1400 m inland instead of dropping it
+  if (inland > 1900) return inland;       // well inland: skip the noise
+  // Fade the wobble out between 900 and 1900 m inland instead of dropping it
   // in one step at 900 (that was a jump of up to ~430 m in the returned
-  // distance, visible as a ring in anything shading by raw coastDist).
+  // distance, visible as a ring in anything shading by raw coastDist). The
+  // fade is wide enough that its slope never beats the inland term
+  // (smoothstep' peaks at 1.5/1000, so wobble up to ~660 m stays monotonic;
+  // the old 900-1400 fade went non-monotonic where wobble exceeded ~333 m).
+  // Placement thresholds are all < 900 m inland and baseHeight's sea factor
+  // is already 0 there, so only far-inland raw values change.
   const wob = coastWobble(Math.atan2(z, x));
-  return inland + (inland > 900 ? wob * (1 - smoothstep(900, 1400, inland)) : wob);
+  return inland + (inland > 900 ? wob * (1 - smoothstep(900, 1900, inland)) : wob);
 }
 /** True if (x, z) is in a lake, a pond or the river; margin widens the water. */
 export function inWater(x, z, margin = 0) {
@@ -152,10 +157,10 @@ export function inWater(x, z, margin = 0) {
 // point - 0.3). Forest/North ponds only hold ~0.4/~0.15 m, so capping drag
 // at a flat 2 m charged for water that is not there. Cached after first use;
 // baseHeight/regionWeights use no instance state, so a bare probe object works.
-let _visualDepths = null;
+let _visualDepths = null, _waterProbe = null;
 function visualDepths() {
   if (_visualDepths) return _visualDepths;
-  const probe = { _regionWeightsInto: World.prototype._regionWeightsInto, baseHeight: World.prototype.baseHeight };
+  const probe = _waterProbe = { _regionWeightsInto: World.prototype._regionWeightsInto, baseHeight: World.prototype.baseHeight };
   _visualDepths = ALL_BODIES.map((L) => {
     const floorY = probe.baseHeight(L.x, L.z);
     let rimMin = Infinity;
@@ -163,18 +168,29 @@ function visualDepths() {
       const th = a * Math.PI / 4;
       rimMin = Math.min(rimMin, probe.baseHeight(L.x + Math.cos(th) * L.r, L.z + Math.sin(th) * L.r));
     }
-    return Math.max(0, Math.min(floorY + 2, rimMin - 0.3) - floorY);
+    const waterY = Math.min(floorY + 2, rimMin - 0.3);
+    return { vis: Math.max(0, waterY - floorY), waterY };
   });
   return _visualDepths;
 }
 export function waterDepth(x, z) {
   let depth = 0;
   const vis = visualDepths();
-  ALL_BODIES.forEach((L, i) => {
+  for (let i = 0; i < ALL_BODIES.length; i++) {
+    const L = ALL_BODIES[i];
     const d = Math.hypot(x - L.x, z - L.z), discR = L.r * 0.9;   // feat-water disc radius cap
-    if (d < discR) depth = Math.max(depth, Math.min(L.depth, vis[i]) * (1 - d / discR));
-  });
-  const rd = distToPolyline(x, z, RIVER.points), rw = RIVER.width / 2;
+    if (d >= discR) continue;
+    // Depth from actual submergence, not a radial cone: the shoreline discs
+    // end where the ground rises to water level, well inside 0.9r on the
+    // uphill side, and the cone charged up to ~1.3 m of drag on that dry
+    // bank. The cone factor stays as the disc-edge taper (continuous where
+    // the shore runs past the cap); on dry ground submergence is 0.
+    const submerged = Math.max(0, vis[i].waterY - _waterProbe.baseHeight(x, z));
+    depth = Math.max(depth, Math.min(L.depth, vis[i].vis, submerged) * (1 - d / discR));
+  }
+  // River: charge only inside the rendered ribbon (half-width 7 m in
+  // feat-water), not out to the 9 m channel half-width on the dry bank.
+  const rd = distToPolyline(x, z, RIVER.points), rw = 7;
   if (rd < rw) depth = Math.max(depth, Math.min(RIVER.depth, 1.2) * (1 - rd / rw));
   return depth;
 }
@@ -276,7 +292,7 @@ export class World {
    * in it. Returns null outside every zone, and the HUD falls back to regionAt.
    */
   zoneAt(x, z) {
-    const near = this.nearestGlobal(x, z, 2);
+    const near = this.nearestGlobal(x, z, 2, this._nearScratch || (this._nearScratch = { idx: -1, dist: Infinity }));
     if (near.idx >= 0) {
       const s = this.samples[near.idx];
       if (this.roads[s.road].kind === 'highway' && near.dist < s.hw + 3 && Math.abs((x - s.p.x) * s.n.x + (z - s.p.z) * s.n.z) < s.hw + 3) return { id: 'highway', name: 'Highway Network' };
@@ -351,7 +367,7 @@ export class World {
    * back to the natural ground), natural elsewhere.
    */
   /** Road-hug height for one candidate sample: flat shoulder, then blend to base. */
-  _hugHeight(idx, dist, x, z, base) {
+  _hugHeight(idx, dist, x, z, base, ryIn) {
     const s = this.samples[idx];
     // flat out to 8 m past the edge: the terrain mesh is a 10 m grid, so a hillside
     // vertex any closer would slope up through the asphalt between grid points.
@@ -361,72 +377,152 @@ export class World {
     const inTunnel = this.tunnelSamples && this.tunnelSamples.has(idx);
     const edge = inTunnel ? s.hw + 1 : s.hw + 8;
     const blend = inTunnel ? 20 : 45;
-    const ry = s.yl === undefined ? s.p.y : this.surfaceAt(s, (x - s.p.x) * s.n.x + (z - s.p.z) * s.n.z);
+    const ry = ryIn !== undefined ? ryIn
+      : s.yl === undefined ? s.p.y : this.surfaceAt(s, (x - s.p.x) * s.n.x + (z - s.p.z) * s.n.z);
     if (dist <= edge) return ry - 0.12;
     const k = smoothstep(edge, edge + blend, dist);
     return (ry - 0.12) * (1 - k) + base * k;
   }
 
-  /** Nearest samples on the two nearest other roads than `roadIdx`. Two, not
-   * one: blending only the second road re-created the cliff where the
-   * second-nearest road identity switched (rampsw y~16 to velocityhwy y~8
-   * at equal distance). With both in the blend the switch is continuous. */
-  _otherRoads(x, z, roadIdx) {
+  /** Nearest sample per (road, class) within hug range, class 0 = plain,
+   * 1 = tunnel, 2 = bridge/flyover span. Every road in range is a blend
+   * candidate, not just the nearest two: keeping only the top two other
+   * roads swapped the second road's hug height in at full weight when a
+   * third road evicted it at equal distance, and keying the span
+   * exemption on the single nearest sample cliffed where that identity
+   * switched between a bridge deck and its own approach. Keeping the
+   * nearest plain AND span sample of the same road lets the approach
+   * embankment persist beside the deck while the deck itself stays open
+   * underneath. Scratch array, reused; count in this._candCount. */
+  _roadCandidates(x, z) {
     const cx = Math.floor(x / this.cell), cz = Math.floor(z / this.cell);
-    const out = this._otherScratch || (this._otherScratch = [{ idx: -1, dist: Infinity }, { idx: -1, dist: Infinity }]);
-    out[0].idx = -1; out[0].dist = Infinity; out[1].idx = -1; out[1].dist = Infinity;
+    const out = this._candScratch || (this._candScratch = []);
+    // (road, class) -> entry index via generation-stamped arrays
+    const idxArr = this._candIdx || (this._candIdx = new Int16Array(this.roads.length * 3));
+    const stamp = this._candStamp || (this._candStamp = new Int32Array(this.roads.length * 3));
+    const gen = this._candGen = (this._candGen || 0) + 1;
+    let n = 0;
+    const maxD2 = 63 * 63;   // widest hw (10) + 53 m hug range
     for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+      // skip cells entirely beyond hug range (the corners, usually)
+      const cellX = (cx + dx) * this.cell, cellZ = (cz + dz) * this.cell;
+      const gx = Math.max(cellX - x, 0, x - cellX - this.cell);
+      const gz = Math.max(cellZ - z, 0, z - cellZ - this.cell);
+      if (gx * gx + gz * gz > maxD2) continue;
       const list = this.grid.get(this._cellKey(cx + dx, cz + dz));
       if (!list) continue;
       for (const i of list) {
         const sm = this.samples[i];
-        if (sm.road === roadIdx) continue;
-        const d = Math.hypot(sm.p.x - x, sm.p.z - z);
-        if (out[0].idx >= 0 && this.samples[out[0].idx].road === sm.road) { if (d < out[0].dist) { out[0].idx = i; out[0].dist = d; } }
-        else if (out[1].idx >= 0 && this.samples[out[1].idx].road === sm.road) { if (d < out[1].dist) { out[1].idx = i; out[1].dist = d; } }
-        else if (d < out[0].dist) { out[1].idx = out[0].idx; out[1].dist = out[0].dist; out[0].idx = i; out[0].dist = d; }
-        else if (d < out[1].dist) { out[1].idx = i; out[1].dist = d; }
-        if (out[1].dist < out[0].dist) { const t = out[0]; out[0] = out[1]; out[1] = t; }
+        const ddx = sm.p.x - x, ddz = sm.p.z - z, d2 = ddx * ddx + ddz * ddz;
+        if (d2 > maxD2) continue;
+        if (sm._cls === undefined && this.spanSamples && this.tunnelSamples) {
+          sm._cls = this.spanSamples.has(i) ? 2 : this.tunnelSamples.has(i) ? 1 : 0;
+        }
+        const cls = sm._cls || 0;
+        const key = sm.road * 3 + cls;
+        if (stamp[key] === gen) {
+          const e = out[idxArr[key]];
+          if (d2 < e.d2) { e.idx = i; e.d2 = d2; }
+        } else {
+          const e = out[n] || (out[n] = {});
+          e.key = key; e.road = sm.road; e.cls = cls; e.idx = i; e.d2 = d2;
+          stamp[key] = gen; idxArr[key] = n;
+          n++;
+        }
       }
     }
+    this._candCount = n;
     return out;
   }
 
   terrainHeight(x, z) {
     const base = this.baseHeight(x, z);
-    const near = this.nearestGlobal(x, z, 2);
+    const near = this.nearestGlobal(x, z, 2, this._nearScratch || (this._nearScratch = { idx: -1, dist: Infinity }));
     if (near.idx < 0) return this._onPads(x, z, base);
     const s = this.samples[near.idx];
-    const ry = s.yl === undefined ? s.p.y : this.surfaceAt(s, (x - s.p.x) * s.n.x + (z - s.p.z) * s.n.z);
-    // On a bridge/flyover deck the ground below stays open (the river, the
-    // canyon, or the road underneath) instead of being flattened up to the
-    // deck -- but only when the natural ground really is below the deck.
-    // The Velocity Highway flyover crosses in a cutting (natural ground
-    // 1.8-7.6 m ABOVE its deck): leaving that ground open buried the
-    // carriageway under terrain triangles while the car drove the deck
-    // height through the hill. There the terrain must hug the deck like a
-    // normal road, so fall through to the hug blend.
-    if (this.spanSamples && this.spanSamples.has(near.idx) && base <= ry - 0.12) return this._onPads(x, z, base);
-    let h = this._hugHeight(near.idx, near.dist, x, z, base);
-    // Where two roads at different heights run within blend range (the
-    // interchange ramps), hugging only the nearest made the terrain cliff
-    // along the equidistant line when the nearest road switched. Blend the
-    // two nearest roads' hug heights by inverse fourth power of distance:
-    // equal at the equidistant line (continuous), negligible pull from the
-    // far road while on/near the near one. A span sample whose deck is
-    // above the natural ground does not hug (open underneath), so it is
-    // excluded as the second road.
-    if (near.dist > s.hw + 4 && near.dist < s.hw + 53) {
-      let wSum = 1 / (near.dist ** 4 + 16), hSum = h * wSum;
-      for (const other of this._otherRoads(x, z, s.road)) {
-        if (other.idx < 0 || other.dist >= this.samples[other.idx].hw + 53) continue;
-        const so = this.samples[other.idx];
-        const ryo = so.yl === undefined ? so.p.y : this.surfaceAt(so, (x - so.p.x) * so.n.x + (z - so.p.z) * so.n.z);
-        if (this.spanSamples && this.spanSamples.has(other.idx) && base <= ryo - 0.12) continue;
-        const w = 1 / (other.dist ** 4 + 16);
-        hSum += this._hugHeight(other.idx, other.dist, x, z, base) * w;
-        wSum += w;
+    // Blend the hug heights of EVERY road in range by inverse fourth power
+    // of distance, with each weight faded out over hw+43..hw+53 (where its
+    // hug height has already blended back to base). No on/off gate: the old
+    // blend switched on in one step at hw+4 and off at hw+53 (epsilon jumps
+    // up to 5.5 m / 8.2 m), and inside hw+4 of both roads the equidistant
+    // cliff it was built to remove still stood (11.9 m per 0.5 m at the
+    // interchange). A base anchor comparable to a candidate weight at fade
+    // range keeps the blend defined where every candidate weight is zero
+    // (under an open deck); every weight fade below ALSO mixes that
+    // candidate's hug height toward base by the same factor, because a
+    // weight fading to zero against a tiny anchor otherwise holds the
+    // full hug height until the last centimetre of the fade, then drops.
+    let h = base, cap = Infinity, minVerge = near.dist - s.hw;
+    if (near.dist <= 70) {
+      const cands = this._roadCandidates(x, z), n = this._candCount;
+      let wSum = 1 / (60 ** 4 + 16), hSum = base * wSum;
+      for (let j = 0; j < n; j++) {
+        const c = cands[j], sc = this.samples[c.idx];
+        c.lat = (x - sc.p.x) * sc.n.x + (z - sc.p.z) * sc.n.z;
+        c.along = (x - sc.p.x) * sc.t.x + (z - sc.p.z) * sc.t.z;
+        // Interpolate the surface height along the road toward the
+        // neighbouring sample, and measure distance to the centreline
+        // segment, not the sample point: a single sample's ry quantizes
+        // the hug height, stepping by the sample-to-sample grade (up to
+        // ~0.5 m on the ramps) where the nearest identity switches.
+        const f = Math.max(-1, Math.min(1, c.along / SPACING));
+        const nb = this.samples[this.roadWrap(this.roads[c.road], c.idx + (f >= 0 ? 1 : -1), true)];
+        const af = Math.abs(f);
+        const yl = (sc.yl === undefined ? sc.p.y : sc.yl) * (1 - af) + (nb.yl === undefined ? nb.p.y : nb.yl) * af;
+        const yr = (sc.yr === undefined ? sc.p.y : sc.yr) * (1 - af) + (nb.yr === undefined ? nb.p.y : nb.yr) * af;
+        const t = Math.max(-1, Math.min(1, c.lat / sc.hw));
+        c.ry = yr + (yl - yr) * (t + 1) / 2;
+        const alongExcess = Math.max(0, Math.abs(c.along) - SPACING / 2);
+        c.dist = Math.sqrt(c.lat * c.lat + alongExcess * alongExcess);
+        c.hug = this._hugHeight(c.idx, c.dist, x, z, base, c.ry);
+        const fade = 1 - smoothstep(sc.hw + 43, sc.hw + 53, c.dist);
+        c.hug = base + (c.hug - base) * fade;
+        c.w = fade / (c.dist ** 4 + 16);
+        // On a bridge/flyover deck the ground below stays open (the river,
+        // the canyon, or the road underneath) instead of being flattened up
+        // to the deck -- but only when the natural ground really is below
+        // the deck. The Velocity Highway flyover crosses in a cutting
+        // (natural ground 1.8-7.6 m ABOVE its deck): leaving that ground
+        // open buried the carriageway under terrain triangles while the car
+        // drove the deck height through the hill, so there the deck hugs
+        // like a normal road. Fade the deck's weight out as the ground
+        // drops below it (over 2 m, where hug and base still agree), so
+        // the exemption itself never switches in one step.
+        c.kSpan = c.cls === 2 ? 1 - smoothstep(0, 2, (c.ry - 0.12) - base) : 1;
+        if (c.cls === 2) { c.w *= c.kSpan; c.hug = base + (c.hug - base) * c.kSpan; }
+        // Terrain must never rise over any carriageway in range, not just
+        // the nearest one (the flyover hug buried the ring verge under it
+        // by ~10.8 m): cap at ry-0.12 inside the verge, relaxing on a
+        // slope that steepens with distance so the cap is inert beyond
+        // ~15 m past the edge and never switches off in a step.
+        const d1 = Math.max(0, c.dist - (sc.hw + 4));
+        cap = Math.min(cap, c.ry - 0.12 + d1 + d1 * d1 / 8);
+        minVerge = Math.min(minVerge, c.dist - sc.hw);
       }
+      for (let j = 0; j < n; j++) {
+        const c = cands[j];
+        if (c.cls !== 0) continue;
+        // Under an open deck the same road's approach embankment must not
+        // fill the span: fade the plain candidate out where the point is
+        // under the deck footprint (small lateral AND along-road offset
+        // from the nearest deck sample). Beside the approach the lateral
+        // term keeps the embankment; on the approach the along term does.
+        let under = 0;
+        // Fade width scales with the embankment height: a fixed 8 m fade
+        // beside the mesa viaduct (approach hug ~142 m over the canyon
+        // floor) made a ~20:1 terrain wall. Wider fades there spread the
+        // abutment slope; small bridges keep the tight fade.
+        const underW = Math.max(8, Math.min(40, (c.hug - base) / 4));
+        for (let m = 0; m < n; m++) {
+          const sp = cands[m];
+          if (sp.cls !== 2 || sp.road !== c.road) continue;
+          under = Math.max(under, (1 - sp.kSpan)
+            * (1 - smoothstep(this.samples[sp.idx].hw + 2, this.samples[sp.idx].hw + 2 + underW, Math.abs(sp.lat)))
+            * (1 - smoothstep(2, 2 + Math.max(10, underW), Math.abs(sp.along))));
+        }
+        if (under > 0) { c.w *= 1 - under; c.hug = base + (c.hug - base) * (1 - under); }
+      }
+      for (let j = 0; j < n; j++) { const c = cands[j]; hSum += c.hug * c.w; wSum += c.w; }
       h = hSum / wSum;
     }
     const hug = h;
@@ -441,11 +537,13 @@ export class World {
       // 1:1 slope: full pad deviation is reached within ~40 m of the verge,
       // inside the range where nearestGlobal's distance is exact (its ring
       // search truncates beyond ~80 m, and a shallower cap jumped there)
-      const maxDev = Math.max(0, near.dist - (s.hw + 4)) * 1.0;
+      // min verge distance over all candidates, not the nearest sample's:
+      // keying on the nearest jumped where its identity (and hw) switched
+      const maxDev = Math.max(0, minVerge - 4) * 1.0;
       h = Math.min(hug + maxDev, Math.max(hug - maxDev, h));
     }
     // a levelled pad beside a road must never lift the ground over the road or its verge
-    if (near.dist <= s.hw + 4) h = Math.min(h, ry - 0.12);
+    if (h > cap) h = cap;
     return h;
   }
 
@@ -1037,11 +1135,15 @@ export class World {
     return { y, idx: best };
   }
 
-  /** A sample's surface height at lateral offset `lat` (tilted inside junctions). */
+  /** A sample's surface height at lateral offset `lat` (tilted inside junctions).
+   * Linear yr -> yl across the width: the rendered strip has only the two
+   * edge vertices, so its centre is (yl + yr) / 2, never p.y (up to 0.435 m
+   * off). Interpolating via p.y made terrain hug and traffic tilt disagree
+   * with the mesh at junction centres. */
   surfaceAt(s, lat) {
     if (s.yl === undefined) return s.p.y;
     const t = Math.max(-1, Math.min(1, lat / s.hw));
-    return t >= 0 ? s.p.y + (s.yl - s.p.y) * t : s.p.y + (s.yr - s.p.y) * -t;
+    return s.yr + (s.yl - s.yr) * (t + 1) / 2;
   }
 
   _finishSamples() {
@@ -1061,9 +1163,10 @@ export class World {
     }
     this.count = this.samples.length;
     // Junction pins can force grades past the 10% limit where two major
-    // surfaces meet (known worst: rampse ~2.09 m/sample). Record the built
-    // worst step and warn only past the known envelope, so a regression
-    // that makes it worse is visible instead of silent.
+    // surfaces meet (known worst: rampse 2.01 m/sample). Record the built
+    // worst step and warn just past the known envelope, so a regression
+    // that makes it worse is visible instead of silent (the old 2.5 m
+    // threshold would have passed a regression to 2.4 m/sample).
     let maxDy = 0, maxDyRoad = '';
     for (const road of this.roads) {
       for (let k = 0; k < road.n - (road.closed ? 0 : 1); k++) {
@@ -1072,7 +1175,7 @@ export class World {
       }
     }
     this.maxSampleDy = maxDy;
-    if (maxDy > 2.5) console.warn(`[world] worst adjacent-sample step ${maxDy.toFixed(2)} m on ${maxDyRoad} (known envelope ~2.09 m, rampse)`);
+    if (maxDy > 2.1) console.warn(`[world] worst adjacent-sample step ${maxDy.toFixed(2)} m on ${maxDyRoad} (known envelope 2.01 m, rampse)`);
   }
 
   /** Index wrap within a road: loops wrap, open roads clamp (or return -1 when `clamp` is false). */
@@ -1119,8 +1222,9 @@ export class World {
   sample(i) { return this.samples[this.wrap(i)]; }
 
   // ------------------------------------------------------------ Queries
-  /** Nearest sample to any world point using the grid. */
-  nearestGlobal(x, z, maxRing = 4) {
+  /** Nearest sample to any world point using the grid. Optional `out`
+   * scratch for hot internal paths (terrainHeight/zoneAt per frame). */
+  nearestGlobal(x, z, maxRing = 4, out) {
     const cx = Math.floor(x / this.cell), cz = Math.floor(z / this.cell);
     let best = -1, bestD = Infinity;
     for (let ring = 0; ring <= maxRing; ring++) {
@@ -1136,6 +1240,7 @@ export class World {
       }
       if (best >= 0 && Math.sqrt(bestD) < ring * this.cell) break;
     }
+    if (out) { out.idx = best; out.dist = best >= 0 ? Math.sqrt(bestD) : Infinity; return out; }
     return { idx: best, dist: best >= 0 ? Math.sqrt(bestD) : Infinity };
   }
 

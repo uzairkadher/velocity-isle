@@ -3,7 +3,7 @@
 // turn at junctions, and are recycled as the player moves on.
 import * as THREE from 'three';
 import { buildCarLOD, setBrakeLights, disposeCarMesh } from './carmodels.js';
-import { trafficReady, trafficSpeedFactor } from './glbcars.js';
+import { trafficReady, trafficSpeedFactor, TRAFFIC_CARS } from './glbcars.js';
 import { mulberry32 } from './world.js';
 import { specOf, contact, resolve, applyToCar, carBody } from './crash.js';
 
@@ -29,7 +29,6 @@ export class Traffic {
     this.pool = [];
     this.nearMissCd = 0;
     this.knocks = 0;
-    this.tmp = new THREE.Vector3();
   }
 
   /** Right-hand lane offset (metres along the left normal) for a road and travel direction. */
@@ -56,7 +55,7 @@ export class Traffic {
       car.road = road; car.dir = dir; car.s = s.li; car.slot = multiLane(road) && this.rand() < 0.4 ? 1 : 0;
       car.lane = this.laneFor(road, dir, car.slot); car.lat = car.lane;
       car.speed = KIND_SPEED[road.kind] * (0.8 + this.rand() * 0.2) * car.speedFactor; car.cruise = KIND_SPEED[road.kind] * (0.85 + this.rand() * 0.25) * car.speedFactor;
-      car.brake = false; car.heading = s.heading + (dir < 0 ? Math.PI : 0); car.lastJunction = -1; car.knock = null;
+      car.brake = false; car.heading = s.heading + (dir < 0 ? Math.PI : 0); car.lastJunction = -1; car.lastJunctionRoad = null; car.lastJunctionOther = -1; car.knock = null;
       car.mesh.visible = true;
       this._placeMesh(car);
       this.cars.push(car);
@@ -91,9 +90,12 @@ export class Traffic {
       }
     }
     this.group.add(mesh);
-    // traffic carries a driver and a passenger or two
+    // id is read by horizon.js as the crowd-audio voice key ('tr'+id) —
+    // not dead, despite W1-12's grep; front/steer were and are gone.
     this.nextId = (this.nextId || 0) + 1;
-    return { id: this.nextId, mesh, pos: new THREE.Vector3(), wheels: mesh.userData.wheels, front: mesh.userData.frontWheels, brakeLights: mesh.userData.brakeLights, spin: 0, steer: 0, crash: specOf(shape, 150), knock: null, speedFactor: trafficSpeedFactor(shape) };
+    // wheelR per shape (bus 0.5, truck 0.45, cars 0.34; procedural 0.36):
+    // a fixed 0.36 spun bus wheels ~39% too fast (W1-13)
+    return { id: this.nextId, mesh, pos: new THREE.Vector3(), wheels: mesh.userData.wheels, brakeLights: mesh.userData.brakeLights, spin: 0, crash: specOf(shape, 150), knock: null, speedFactor: trafficSpeedFactor(shape), wheelR: TRAFFIC_CARS[shape]?.wheelR ?? 0.36 };
   }
 
   _recycle(car) {
@@ -203,25 +205,35 @@ export class Traffic {
       const prevS = car.s;
       car.s += (car.dir * car.speed * dt) / sp;
       // Forget the last junction once well past it, or a declined turn on a
-      // closed road suppresses that junction on every later lap.
-      if (car.lastJunction >= 0) {
+      // closed road suppresses that junction on every later lap. The memory
+      // is road-qualified (W1-11): a bare li also suppressed an unrelated
+      // junction on the new road that happened to share the li.
+      if (car.lastJunction >= 0 && car.lastJunctionRoad === road) {
         let dj = Math.abs(((car.s % N) + N) % N - car.lastJunction);
         if (road.closed) dj = Math.min(dj, N - dj);
-        if (dj > 20) car.lastJunction = -1;
+        if (dj > 20) { car.lastJunction = -1; car.lastJunctionRoad = null; car.lastJunctionOther = -1; }
       }
       // junctions: maybe turn onto the crossing road
       for (const j of W.roadJunctions[W.samples[road.i0].road]) {
         // Wrap-aware crossing on closed roads: a junction at li=0 is crossed
-        // from s=N-eps to N+eps, which prevS < 0 could never satisfy.
+        // from s=N-eps to N+eps, which prevS < 0 could never satisfy. A car
+        // spawned/rejoined exactly ON the junction (off 0, no junction
+        // memory) counts as passing it on its first moving frame (W1-11).
         let passed;
         if (road.closed) {
           const prevN = ((prevS % N) + N) % N;
           const travelled = Math.abs(car.s - prevS);
           const off = car.dir > 0 ? ((j.li - prevN) % N + N) % N : ((prevN - j.li) % N + N) % N;
-          passed = off > 0 && off <= travelled;
-        } else passed = car.dir > 0 ? (prevS < j.li && car.s >= j.li) : (prevS > j.li && car.s <= j.li);
-        if (!passed || car.lastJunction === j.li) continue;
-        car.lastJunction = j.li;
+          passed = travelled > 0 && off <= travelled && (off > 0 || car.lastJunction < 0 || car.lastJunction === j.li);
+        } else {
+          const exactStart = prevS === j.li && (car.lastJunction < 0 || car.lastJunction === j.li);
+          passed = car.dir > 0 ? ((prevS < j.li && car.s >= j.li) || (exactStart && car.s > j.li))
+            : ((prevS > j.li && car.s <= j.li) || (exactStart && car.s < j.li));
+        }
+        if (!passed) continue;
+        if (car.lastJunction === j.li && car.lastJunctionRoad === road && car.lastJunctionOther === j.other) continue;
+        car.lastJunction = j.li; car.lastJunctionRoad = road; car.lastJunctionOther = j.other;
+        let turned = false;
         if (this.rand() < 0.4) {
           const other = W.samples[j.other], oroad = W.roadOf(j.other);
           if (oroad.closed || (other.li > 25 && other.li < oroad.n - 25)) {
@@ -230,10 +242,17 @@ export class Traffic {
             car.lane = this.laneFor(oroad, car.dir, car.slot); car.lat = car.lat * 0.5 + car.lane * 0.5;
             car.cruise = KIND_SPEED[oroad.kind] * (0.85 + this.rand() * 0.25) * car.speedFactor;
             car.speed = Math.min(car.speed, 9);
-            car.lastJunction = other.li;
+            // remember the crossing on the NEW road so it does not turn
+            // straight back; `other` names the sample we came from
+            car.lastJunction = other.li; car.lastJunctionRoad = oroad; car.lastJunctionOther = road.i0 + j.li;
+            turned = true;
           }
         }
-        break;
+        // turned: the junction list belongs to the old road, stop. Declined:
+        // keep scanning — a second junction at the same/adjacent li (multi-
+        // road crossing) is still in reach this frame and behind prevS the
+        // next (W1-11); the memory above stops re-rolling this one.
+        if (turned) break;
       }
       // On a closed road the position wraps in _placeMesh but car.s itself
       // never did: after the first lap car.s > N and the junction test above
@@ -248,7 +267,7 @@ export class Traffic {
       if (!cur.closed && (car.s < 2 || car.s > cur.n - 3)) { this._recycle(car); this.cars.splice(i, 1); continue; }
       this._placeMesh(car, dt);
       // wheels & lights
-      car.spin += (car.speed / 0.36) * dt;
+      car.spin += (car.speed / (car.wheelR || 0.36)) * dt;
       for (const w of car.wheels) w.rotation.x = car.spin;
       setBrakeLights(car.brakeLights, car.brake);
     }
@@ -262,6 +281,7 @@ export class Traffic {
       if (!a.knock) continue;
       for (const b of this.cars) {
         if (b === a || (b.knock && b.knockId < a.knockId)) continue;
+        if (Math.abs(a.pos.y - b.pos.y) >= 3) continue; // different level: no crash through a deck (W1-2)
         const A = this._body(a, this._bodyA || (this._bodyA = {})), B = this._body(b, this._bodyB || (this._bodyB = {}));
         const hit = contact(A, B);
         if (!hit) continue;
@@ -285,6 +305,7 @@ export class Traffic {
     this.nearMissCd -= dt;
     const P = carBody(player, this._bodyP || (this._bodyP = {})); // resolve() keeps it in step with the player
     for (const c of this.cars) {
+      if (Math.abs(player.pos.y - c.pos.y) >= 3) continue; // flyover deck between us: no contact, no near-miss (W1-2)
       const dx = player.pos.x - c.pos.x, dz = player.pos.z - c.pos.z;
       // Gate on the bodies' reach, not a fixed 6 m: a bus (hl 5.5) touches a
       // long player car at ~8.3 m centre distance, long before 6 m.
@@ -366,7 +387,7 @@ export class Traffic {
     car.pos.y = W.heightAtPos(car.pos, k.idx) + (kRoad ? kRoad.yOff : 0) + 0.02;
     car.mesh.position.copy(car.pos);
     car.mesh.rotation.set(0, car.heading, 0, 'YXZ');
-    car.spin += (vf / 0.36) * dt;
+    car.spin += (vf / (car.wheelR || 0.36)) * dt;
     for (const w of car.wheels) w.rotation.x = car.spin;
     const still = Math.hypot(k.vx, k.vz) < 0.4 && Math.abs(k.w) < 0.15;
     k.rest = still ? k.rest + dt : 0;
@@ -378,7 +399,7 @@ export class Traffic {
     car.lane = this.laneFor(road, dir, 0);
     car.lat = Math.max(-s.hw - 2, Math.min(s.hw + 2, W.lateral(car.pos, k.idx)));
     car.cruise = KIND_SPEED[road.kind] * (0.85 + this.rand() * 0.25) * car.speedFactor;
-    car.lastJunction = -1; car.speed = 0; car.knock = null;
+    car.lastJunction = -1; car.lastJunctionRoad = null; car.lastJunctionOther = -1; car.speed = 0; car.knock = null;
     if (!road.closed && (s.li < 4 || s.li > road.n - 5)) { car.s = Math.max(4, Math.min(road.n - 5, s.li)); }
   }
 }

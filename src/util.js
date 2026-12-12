@@ -22,9 +22,10 @@ export function escapeHtml(s) {
  *  random low alpha; `amount` is the old peak brightness shift in /255
  *  (roads ~3, tracks ~2.5, dirt ~20). */
 export function speckleGrain(ctx, w, h, amount) {
-  if (!isFinite(w) || !isFinite(h) || w <= 0 || h <= 0) return;
-  const dots = Math.min(250000, Math.round((w * h) / 8));   // bounded cost on a huge canvas (G21)
+  if (!ctx || !isFinite(w) || !isFinite(h) || w <= 0 || h <= 0) return;
   const maxA = Math.min(0.6, Math.max(0, (isFinite(amount) ? amount : 0) / 255) * 4);
+  if (!(maxA > 0)) return;   // amount <= 0 / NaN: every dot would be invisible, don't draw 250k of them
+  const dots = Math.min(250000, Math.round((w * h) / 8));   // bounded cost on a huge canvas (G21)
   const styles = [];   // precomputed alpha steps instead of a string per dot
   for (const v of [0, 255]) for (let k = 0; k < 16; k++) styles.push(`rgba(${v},${v},${v},${(maxA * k / 15).toFixed(3)})`);
   for (let i = 0; i < dots; i++) {

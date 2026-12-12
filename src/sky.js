@@ -144,6 +144,19 @@ function makeClouds(cover, seed) {
   return { n, c, p };
 }
 
+/** Remove a previous sky/backdrop mesh of the same name from a reused
+ * scene, disposing its geometry/material unless shared (W10-10: two domes
+ * at far-plane depth z-fight; two backdrops double-draw). */
+function removeNamed(scene, name) {
+  for (const child of [...scene.children]) {
+    if (child.name !== name) continue;
+    scene.remove(child);
+    if (child.userData?.shared) continue;
+    if (child.geometry && !child.geometry.userData?.shared) child.geometry.dispose();
+    for (const m of [].concat(child.material || [])) if (m && !m.userData?.shared) m.dispose();
+  }
+}
+
 /** Sky dome for a theme. Sets the scene fog colour to the sky's horizon. */
 export function buildSky(scene, th, seed = 99) {
   const clouds = makeClouds(th.night ? 0 : (th.clouds ?? 0), seed);
@@ -170,6 +183,7 @@ export function buildSky(scene, th, seed = 99) {
   dome.frustumCulled = false;
   dome.renderOrder = -1000;
   dome.name = 'sky';
+  removeNamed(scene, 'sky');   // reused scene: replace, never duplicate (W10-10)
   scene.add(dome);
   // The dome replaces any background; free a replaced texture unless it is
   // shared with another scene (userData.shared, the disposeScene convention).
@@ -332,7 +346,7 @@ function skyline(rb, rand, o) {
  */
 export function buildBackdrop(scene, th, o = {}) {
   const kind = th.backdrop;
-  if (!kind) return null;
+  if (!kind) { removeNamed(scene, 'backdrop'); return null; }   // rebuild with no backdrop clears the old one (W10-10)
   const rand = mulberry32(o.seed ?? 1234);
   const rb = new RingBuilder(th.fog);
   const base = -80;
@@ -363,12 +377,13 @@ export function buildBackdrop(scene, th, o = {}) {
   } else if (kind === 'city') {
     mountains(rb, rand, { r: 2250, base, count: 28, hMin: 200, hMax: 380, wMin: 0.1, wMax: 0.2, color: 0x2a1a52, haze: 0.21 });
     skyline(rb, rand, { r: 1850, base, color: 0x1c1640, haze: 0.05 });
-  } else return null;   // unknown backdrop kind: no empty mesh for callers to trip over
+  } else { removeNamed(scene, 'backdrop'); return null; }   // unknown backdrop kind: no empty mesh for callers to trip over
   const mat = new THREE.ShaderMaterial({ vertexShader: RIDGE_VERT, fragmentShader: RIDGE_FRAG, vertexColors: true, fog: false, side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(rb.build(), mat);
   mesh.frustumCulled = false;
   mesh.renderOrder = -999;
   mesh.name = 'backdrop';
+  removeNamed(scene, 'backdrop');   // reused scene: replace, never duplicate (W10-10)
   scene.add(mesh);
   return mesh;
 }

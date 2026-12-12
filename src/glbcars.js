@@ -131,17 +131,38 @@ const IN_FLIGHT = new Map();
 const FAILED = new Set();   // per-build calls never refetch a failed shape; an explicit preloadGlbCars() may retry once (see there)
 
 /** Reject templates that would render wrong or crash paint later: no meshes,
- * material arrays, skinned or morph-target meshes. Throwing here makes the
+ * material arrays, skinned or morph-target meshes, empty/NaN geometry,
+ * out-of-range indices, or nothing visible. Throwing here makes the
  * preload fail and the car stays procedural, instead of an invisible car or
  * a throw during race/garage setup. */
 function validateGlbMeshes(allMeshes) {
   if (!allMeshes.length) throw new Error('GLB has no meshes');
+  let anyVisible = false;
   for (const node of allMeshes) {
     if (!node.material || Array.isArray(node.material)) throw new Error(`GLB mesh ${node.name || ''} has no single material`);
     if (node.isSkinnedMesh) throw new Error(`GLB mesh ${node.name || ''} is skinned`);
     if (node.geometry?.morphAttributes && Object.keys(node.geometry.morphAttributes).length) throw new Error(`GLB mesh ${node.name || ''} has morph targets`);
-    if (!node.geometry?.attributes?.position) throw new Error(`GLB mesh ${node.name || ''} has no positions`);
+    const pos = node.geometry?.attributes?.position;
+    if (!pos || !(pos.count > 0)) throw new Error(`GLB mesh ${node.name || ''} has no positions`);
+    // NaN/Infinity vertices poison measured bounds/hues silently (every
+    // comparison just falls through), so scan once at preload.
+    for (let i = 0; i < pos.count; i++) {
+      if (!Number.isFinite(pos.getX(i)) || !Number.isFinite(pos.getY(i)) || !Number.isFinite(pos.getZ(i))) {
+        throw new Error(`GLB mesh ${node.name || ''} has non-finite positions`);
+      }
+    }
+    const idx = node.geometry.index;
+    if (idx) {
+      for (let i = 0; i < idx.count; i++) {
+        const v = idx.getX(i);
+        if (!Number.isInteger(v) || v < 0 || v >= pos.count) throw new Error(`GLB mesh ${node.name || ''} has out-of-range indices`);
+      }
+    }
+    let visible = true;
+    for (let n = node; n; n = n.parent) if (n.visible === false) { visible = false; break; }
+    if (visible) anyVisible = true;
   }
+  if (!anyVisible) throw new Error('GLB has no visible meshes');
 }
 
 /** Single-mesh Mint and Kenney placement keeps only world position, so a
@@ -274,8 +295,9 @@ function buildTemplate(scene, cfg, isStatic = false) {
 /**
  * Load one roster car's GLB and build its template. AUD4-MED-03: the menu
  * demo needs only the selected car, so boot loads just that one and the rest
- * load lazily on first gameplay. Safe to call many times: a finished, failed
- * or in-flight shape is never fetched twice.
+ * load lazily on first gameplay. Safe to call many times: a finished or
+ * in-flight shape is never fetched twice, and a failed shape is only
+ * refetched by an explicit preloadGlbCars() retry (which clears FAILED).
  */
 export function preloadGlbCar(shape) {
   const cfg = Object.prototype.hasOwnProperty.call(GLB_CARS, shape) ? GLB_CARS[shape]
@@ -379,7 +401,15 @@ function getTexelData(mat) {
     const cx = cv.getContext('2d', { willReadFrequently: true });
     cx.drawImage(img, 0, 0);
     const data = cx.getImageData(0, 0, w, h).data;
-    const out = { data, w, h, wrapS: mat.map.wrapS, wrapT: mat.map.wrapT };
+    // Snapshot how the shader samples this map (KHR_texture_transform via
+    // offset/repeat/rotation, UV channel, flipY) so classification reads the
+    // texels the fragment actually shows, not raw TEXCOORD_0.
+    mat.map.updateMatrix();
+    const out = {
+      data, w, h, wrapS: mat.map.wrapS, wrapT: mat.map.wrapT,
+      matrix: mat.map.matrix.elements.slice(), channel: mat.map.channel || 0,
+      flipY: !!mat.map.flipY,
+    };
     TEXEL_CACHE.set(mat, out);
     return out;
   } catch (e) {
@@ -389,15 +419,64 @@ function getTexelData(mat) {
   }
 }
 function texelAt(td, u, v) {
-  // glTF UVs have v=0 at the top of the image (GLTFLoader keeps flipY=false).
-  // Honour the texture's wrap mode instead of always clamping to edge texels.
+  // Apply the map's UV transform first (identity for shipped assets), then
+  // honour the wrap mode instead of always clamping to edge texels.
+  // glTF UVs have v=0 at the top of the image (GLTFLoader keeps flipY=false);
+  // a flipY map shows the image's top row at v=1.
+  const e = td.matrix;
+  if (e) { const uu = e[0] * u + e[3] * v + e[6], vv = e[1] * u + e[4] * v + e[7]; u = uu; v = vv; }
+  if (td.flipY) v = 1 - v;
   const wrap = (t, mode) => mode === THREE.RepeatWrapping ? t - Math.floor(t)
     : mode === THREE.MirroredRepeatWrapping ? 1 - Math.abs(1 - ((t % 2) + 2) % 2)
     : Math.min(1, Math.max(0, t));
   const x = Math.min(td.w - 1, Math.floor(wrap(u, td.wrapS) * td.w));
   const y = Math.min(td.h - 1, Math.floor(wrap(v, td.wrapT) * td.h));
   const i = (y * td.w + x) * 4;
-  return [td.data[i], td.data[i + 1], td.data[i + 2]];
+  return [td.data[i], td.data[i + 1], td.data[i + 2], td.data[i + 3]];
+}
+
+/** The UV attribute the material's map actually samples (map.channel).
+ * GLTFLoader renames TEXCOORD_0/1 to uv/uv1; accept both spellings. */
+function uvAttribute(geometry, td) {
+  const channel = td?.channel || 0;
+  return geometry.attributes[channel === 0 ? 'uv' : `uv${channel}`]
+    || geometry.attributes[`TEXCOORD_${channel}`] || null;
+}
+
+/** Area-weighted body-colour stats from triangle-centroid texels. */
+function newColourStats() {
+  return { hueBins: new Float32Array(24), satArea: 0, totalArea: 0, lightArea: 0 };
+}
+function addColourSample(st, area, r, g, b, a = 255) {
+  st.totalArea += area;
+  if (a < 128) return;   // transparent texel: its RGB is never shown
+  const lum = srgbLum(r, g, b), sat = srgbSat(r, g, b);
+  if (sat > 0.3 && lum > 20) {
+    const h = srgbHue(r, g, b);
+    if (h >= 0) { st.hueBins[Math.floor(h / 15) % 24] += area; st.satArea += area; }
+  } else if (sat < 0.2) {
+    if (lum >= 115) st.lightArea += area;
+  }
+}
+/**
+ * Decide the body colour family. Saturated body: dominant hue. Achromatic
+ * bodies split dark (black vintage: dark texels paint) from light
+ * (white/silver: light texels paint) — conflating them left white cars
+ * unpainted. A light body with saturated stripes/livery over the 5% hue
+ * threshold is still a light body when the light area dominates the
+ * saturated area, so the stripes keep their colour instead of repainting.
+ */
+function finishColourStats(st) {
+  let bodyHue = null;
+  if (st.satArea > 0.05 * st.totalArea) {
+    let best = 0;
+    for (let i = 1; i < 24; i++) if (st.hueBins[i] > st.hueBins[best]) best = i;
+    bodyHue = best * 15 + 7.5;
+  }
+  const bodyIsLight = st.lightArea > 0.2 * st.totalArea
+    && st.lightArea > 2 * st.satArea;
+  if (bodyIsLight) bodyHue = null;
+  return { bodyHue, bodyIsDark: bodyHue === null && !bodyIsLight, bodyIsLight };
 }
 
 /**
@@ -408,7 +487,7 @@ function texelAt(td, u, v) {
  */
 function measureMesh(geometry, td, isMint) {
   const pos = geometry.attributes.position;
-  const uv = geometry.attributes.TEXCOORD_0 || geometry.attributes.uv;
+  const uv = uvAttribute(geometry, td);
   const idx = geometry.index;
   const n = idx ? idx.count : pos.count;
   let hx = 0, hy = 0, hz = 0;
@@ -417,8 +496,7 @@ function measureMesh(geometry, td, isMint) {
     hy = Math.max(hy, Math.abs(pos.getY(i)));
     hz = Math.max(hz, Math.abs(pos.getZ(i)));
   }
-  const hueBins = new Float32Array(24);   // 15-degree bins
-  let satArea = 0, totalArea = 0;
+  const colour = newColourStats();
   const quad = { '1,1': [], '1,-1': [], '-1,1': [], '-1,-1': [] };
   const tri = (a, b, c) => {
     const ax = pos.getX(a), ay = pos.getY(a), az = pos.getZ(a);
@@ -433,17 +511,12 @@ function measureMesh(geometry, td, isMint) {
     const a = idx ? idx.getX(t) : t, b = idx ? idx.getX(t + 1) : t + 1, c = idx ? idx.getX(t + 2) : t + 2;
     const area = tri(a, b, c);
     if (area <= 0) continue;
-    totalArea += area;
     if (td && uv) {
       const mu = (uv.getX(a) + uv.getX(b) + uv.getX(c)) / 3;
       const mv = (uv.getY(a) + uv.getY(b) + uv.getY(c)) / 3;
-      const [r, g, bl] = texelAt(td, mu, mv);
-      const sat = srgbSat(r, g, bl);
-      if (sat > 0.3 && srgbLum(r, g, bl) > 20) {
-        const h = srgbHue(r, g, bl);
-        if (h >= 0) { hueBins[Math.floor(h / 15) % 24] += area; satArea += area; }
-      }
-    }
+      const [r, g, bl, al] = texelAt(td, mu, mv);
+      addColourSample(colour, area, r, g, bl, al);
+    } else colour.totalArea += area;
     if (isMint) {
       const cy = (pos.getY(a) + pos.getY(b) + pos.getY(c)) / 3;
       const cz = (pos.getZ(a) + pos.getZ(b) + pos.getZ(c)) / 3;
@@ -452,12 +525,6 @@ function measureMesh(geometry, td, isMint) {
         quad[`${Math.sign(cx)},${Math.sign(cz)}`].push([cy, cz]);
       }
     }
-  }
-  let bodyHue = null;
-  if (satArea > 0.05 * totalArea) {
-    let best = 0;
-    for (let i = 1; i < 24; i++) if (hueBins[i] > hueBins[best]) best = i;
-    bodyHue = best * 15 + 7.5;
   }
   const axles = [];
   const med = (arr) => { const s = [...arr].sort((a, b) => a - b); return s[Math.floor(s.length / 2)]; };
@@ -518,40 +585,69 @@ function measureMesh(geometry, td, isMint) {
       }
     }
   }
-  return { hx, hy, hz, bodyHue, bodyIsDark: bodyHue === null, axles };
+  return { hx, hy, hz, ...finishColourStats(colour), axles };
 }
 
 /** Union measurement for a multi-mesh Mint car: one proxy geometry holding
- * every part's vertices in union (world) space, measured as a single mesh.
- * Body hue samples the first part's texels; per-vertex classification still
- * uses each part's own material/UVs. */
+ * every part's vertices in union (world) space, measured as a single mesh
+ * for bounds/axles. Body colour is measured per part against that part's
+ * own material/UVs (parts may not share one atlas, and the first part in
+ * traverse order may be a wheel), area-weighted in union space. */
 function measureUnionMint(allMeshes) {
-  const pos = [], uv = [], idx = [];
+  const pos = [], idx = [];
   const v = new THREE.Vector3();
+  const colour = newColourStats();
   for (const node of allMeshes) {
     const P = node.geometry.attributes.position;
-    const U = node.geometry.attributes.TEXCOORD_0 || node.geometry.attributes.uv;
+    const td = getTexelData(node.material);
+    const U = td ? uvAttribute(node.geometry, td) : null;
     const base = pos.length / 3;
     for (let i = 0; i < P.count; i++) {
       v.fromBufferAttribute(P, i).applyMatrix4(node.matrixWorld);
       pos.push(v.x, v.y, v.z);
-      uv.push(U ? U.getX(i) : 0, U ? U.getY(i) : 0);
     }
     const I = node.geometry.index;
-    if (I) for (let t = 0; t < I.count; t++) idx.push(base + I.getX(t));
-    else for (let t = 0; t < P.count; t++) idx.push(base + t);
+    const n = I ? I.count : P.count;
+    for (let t = 0; t + 2 < n; t += 3) {
+      const a = I ? I.getX(t) : t, b = I ? I.getX(t + 1) : t + 1, c = I ? I.getX(t + 2) : t + 2;
+      idx.push(base + a, base + b, base + c);
+      // Triangle area in union space, texel from this part's own material.
+      const ax = pos[(base + a) * 3], ay = pos[(base + a) * 3 + 1], az = pos[(base + a) * 3 + 2];
+      const ux = pos[(base + b) * 3] - ax, uy = pos[(base + b) * 3 + 1] - ay, uz = pos[(base + b) * 3 + 2] - az;
+      const wx = pos[(base + c) * 3] - ax, wy = pos[(base + c) * 3 + 1] - ay, wz = pos[(base + c) * 3 + 2] - az;
+      const area = 0.5 * Math.hypot(uy * wz - uz * wy, uz * wx - ux * wz, ux * wy - uy * wx);
+      if (area <= 0) continue;
+      if (td && U) {
+        const [r, g, bl, al] = texelAt(td,
+          (U.getX(a) + U.getX(b) + U.getX(c)) / 3, (U.getY(a) + U.getY(b) + U.getY(c)) / 3);
+        addColourSample(colour, area, r, g, bl, al);
+      } else colour.totalArea += area;
+    }
   }
   const proxy = new THREE.BufferGeometry();
   proxy.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  proxy.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   proxy.setIndex(idx);
-  const m = measureMesh(proxy, getTexelData(allMeshes[0].material), true);
+  const m = measureMesh(proxy, null, true);
+  Object.assign(m, finishColourStats(colour));
+  // Half-extents from the union range, not max |coordinate|: a multi-mesh
+  // car need not be centred on the origin (the holder recentres it later).
+  // classifyBodyVertex measures x/z thresholds from cx/cz; axle centres stay
+  // in union space for the fragment rim disc.
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0; i < pos.length; i += 3) {
+    minX = Math.min(minX, pos[i]); maxX = Math.max(maxX, pos[i]);
+    minZ = Math.min(minZ, pos[i + 2]); maxZ = Math.max(maxZ, pos[i + 2]);
+  }
+  m.cx = (minX + maxX) / 2; m.cz = (minZ + maxZ) / 2;
+  m.hx = (maxX - minX) / 2; m.hz = (maxZ - minZ) / 2;
   m.isMint = true;
   return m;
 }
 
 /** Classify one vertex of a body mesh (Kenney body/spoiler, or a Mint single mesh). */
-function classifyBodyVertex(r, g, b, x, y, z, nx, ny, nz, m) {
+function classifyBodyVertex(r, g, b, x, y, z, nx, ny, nz, m, alpha = 255) {
+  if (alpha < 128) return 3;   // transparent texel: keep, its RGB is not shown
+  const xc = x - (m.cx || 0), zc = z - (m.cz || 0);   // union centre (0 for single meshes)
   const lum = srgbLum(r, g, b);
   const sat = srgbSat(r, g, b);
   const hue = srgbHue(r, g, b);
@@ -576,7 +672,7 @@ function classifyBodyVertex(r, g, b, x, y, z, nx, ny, nz, m) {
   if (m.axles.length) {
     for (const a of m.axles) {
       const d = Math.hypot(y - a.ay, z - a.az);
-      if (d < 0.98 * a.R && Math.abs(x) > 0.45 * m.hx) {
+      if (d < 0.98 * a.R && Math.abs(xc) > 0.45 * m.hx) {
         // Above the arch lip: fender on fendered cars, tyre/rim top on open
         // wheels. The fender hides the top of the wheel, so anything above
         // the lip on a fendered car is fender, not wheel: skip the wheel
@@ -602,18 +698,20 @@ function classifyBodyVertex(r, g, b, x, y, z, nx, ny, nz, m) {
   //    to rule 7, which paints them. Kenney windows are near-white on the
   //    sides: they fall through to rule 8 and keep their white texel, so
   //    they still render white.
-  if (lum > 190 && sat < 0.2 && (z > 0.7 * m.hz || lum > 245)) return 2;
+  // On an achromatic-light body the front panels are near-white too: only
+  // the brightest texels (lamps/plates) stay white there, the rest paint.
+  if (lum > 190 && sat < 0.2 && ((zc > 0.7 * m.hz && !m.bodyIsLight) || lum > 245)) return 2;
   // 3. Bright warm-yellow front indicators -> white. Restricted to the front
   //    face and to hues away from the body colour: on the yellow kaze the
   //    light-yellow body texels matched this rule and turned half the car
   //    white (49%). Its indicators share the body hue, so they are painted
   //    with the body instead — a tiny area, not half the car.
   if (lum > 170 && hue >= 38 && hue <= 58 && sat > 0.5
-      && z > 0.75 * m.hz && hueDiff(hue, m.bodyHue) > 25) return 2;
+      && zc > 0.75 * m.hz && hueDiff(hue, m.bodyHue) > 25) return 2;
   // 4. Red/orange lamp texels at the extreme front/rear faces, on cars whose
   //    body is not red — taillights on red cars stay red (same texel as body).
   if (hue >= 0 && hue <= 38 && sat > 0.45 && lum >= 60 && lum <= 200
-      && Math.abs(z) > 0.8 * m.hz && hueDiff(hue, m.bodyHue) > 40) return 2;
+      && Math.abs(zc) > 0.8 * m.hz && hueDiff(hue, m.bodyHue) > 40) return 2;
   // 5. Light-blue glass (vintage/kaze windows). Excluded when the texel is
   //    the body hue itself (blue cars: groupb, race-future).
   if (b - r > 35 && lum > 100 && (m.bodyIsDark || hueDiff(hue, m.bodyHue) > 40)) return 4;
@@ -622,7 +720,7 @@ function classifyBodyVertex(r, g, b, x, y, z, nx, ny, nz, m) {
   //    for Kenney cars, whose windows are near-white (rule 2). The roof
   //    (up-facing) is never glass.
   if (m.isMint && !m.bodyIsDark && lum < 95 && sat < 0.18
-      && y > 0.15 * m.hy && Math.abs(x) < 0.85 * m.hx && Math.abs(z) < 0.75 * m.hz && ny < 0.75) return 4;
+      && y > 0.15 * m.hy && Math.abs(xc) < 0.85 * m.hx && Math.abs(zc) < 0.75 * m.hz && ny < 0.75) return 4;
   // 7. Body paint: texels in the body-hue family; or, for achromatic bodies
   //    (black vintage), any dark texel outside the wheel cylinders. No
   //    saturation test here: the black paint's shading in the AI texture is
@@ -632,9 +730,17 @@ function classifyBodyVertex(r, g, b, x, y, z, nx, ny, nz, m) {
   //    Mint cars only: near-white texels away from the front face are white
   //    body panels (groupb flares/rear panel), not lights — paint them.
   //    Kenney cars are excluded: their near-white side texels are windows.
+  // Achromatic-light body: near-white cabin texels are windows (Kenney
+  // windows are near-white; Mint glass is caught by rules 5/6), not panels.
+  if (m.bodyIsLight && lum > 170 && sat < 0.2
+      && y > 0.15 * m.hy && Math.abs(xc) < 0.85 * m.hx && Math.abs(zc) < 0.75 * m.hz && ny < 0.75) return 3;
   if (!m.bodyIsDark) {
     if (sat > 0.2 && hueDiff(hue, m.bodyHue) < 40) return 0;
-    if (m.isMint && lum > 190 && sat < 0.2 && z <= 0.7 * m.hz) return 0;
+    if (m.isMint && lum > 190 && sat < 0.2 && zc <= 0.7 * m.hz) return 0;
+    // White/silver body panels paint like dark-body panels do (mirror of
+    // the lum < 115 rule below); saturated stripes keep their colour
+    // because they fail the saturation test.
+    if (m.bodyIsLight && sat < 0.2 && lum >= 100) return 0;
   } else if (lum < 115) {
     return 0;
   }
@@ -643,7 +749,8 @@ function classifyBodyVertex(r, g, b, x, y, z, nx, ny, nz, m) {
 }
 
 /** Classify one vertex of a Kenney wheel mesh: light strip = rim, dark = tyre. */
-function classifyWheelVertex(r, g, b) {
+function classifyWheelVertex(r, g, b, alpha = 255) {
+  if (alpha < 128) return 3;
   return srgbLum(r, g, b) > 120 ? 2 : 1;
 }
 
@@ -658,7 +765,7 @@ function classifyGlbParts(geometry, mat, kind, opts = {}) {
   const td = getTexelData(mat);
   const pos = geometry.attributes.position;
   const nor = geometry.attributes.normal;
-  const uv = geometry.attributes.TEXCOORD_0 || geometry.attributes.uv;
+  const uv = td ? uvAttribute(geometry, td) : null;
   if (!td || !pos || !uv) return false;
   const isMint = kind === 'mint';
   const m = opts.measure || measureMesh(geometry, td, isMint);
@@ -669,28 +776,31 @@ function classifyGlbParts(geometry, mat, kind, opts = {}) {
   // centre (ay, az), tyre radius R, recessed rim plane rimX, outer face
   // faceX, open-wheel flag, and the mesh half-width hx. Plain numbers only:
   // Material.clone() deep-copies userData, so the painted per-car clone
-  // keeps them. Also recorded per geometry; multi-mesh parts sharing one
-  // material must not overwrite each other's material copy (opts.storeAxles).
+  // keeps them. Multi-mesh parts sharing one material must not overwrite
+  // each other's material copy (opts.storeAxles); there is deliberately no
+  // per-geometry copy: paintMaterial reads the material's, and for
+  // non-identity parts the union-space axles would not match the geometry's
+  // local positions the shader tests, so those parts use the vertex
+  // classification fallback instead.
   if (isMint && m.axles.length) {
     const wax = {
       hx: m.hx,
       axles: m.axles.map((a) => ({ ay: a.ay, az: a.az, R: a.R, rimX: a.rimX || 0, faceX: a.faceX || 0, openWheel: !!a.openWheel })),
     };
-    geometry.userData.wheelAxles = wax;
     if (opts.storeAxles !== false) mat.userData.wheelAxles = wax;
   }
   const parts = new Float32Array(pos.count);
   const v = new THREE.Vector3(), nv = new THREE.Vector3();
   const nm = opts.matrix ? new THREE.Matrix3().getNormalMatrix(opts.matrix) : null;
   for (let i = 0; i < pos.count; i++) {
-    const [r, g, b] = texelAt(td, uv.getX(i), uv.getY(i));
+    const [r, g, b, al] = texelAt(td, uv.getX(i), uv.getY(i));
     if (kind === 'wheel') {
-      parts[i] = classifyWheelVertex(r, g, b);
+      parts[i] = classifyWheelVertex(r, g, b, al);
     } else {
       v.set(pos.getX(i), pos.getY(i), pos.getZ(i));
       nv.set(nor ? nor.getX(i) : 0, nor ? nor.getY(i) : 0, nor ? nor.getZ(i) : 0);
       if (opts.matrix) { v.applyMatrix4(opts.matrix); nv.applyMatrix3(nm).normalize(); }
-      parts[i] = classifyBodyVertex(r, g, b, v.x, v.y, v.z, nv.x, nv.y, nv.z, m);
+      parts[i] = classifyBodyVertex(r, g, b, v.x, v.y, v.z, nv.x, nv.y, nv.z, m, al);
     }
   }
   geometry.setAttribute('aPart', new THREE.BufferAttribute(parts, 1));
@@ -856,6 +966,9 @@ function applyGlbPaint(root, color) {
  * (the caller falls back to the procedural car). `color` is the paint
  * (0xRRGGBB): the body is re-tinted to it, see paintMaterial(). Clones share
  * geometry with the template; body materials are cloned per car for paint.
+ * Do not clone() a built car: userData holds object references (wheels,
+ * body) and three JSON-copies userData on clone, which throws on the
+ * circular graph. Build a fresh car instead.
  */
 export function buildGlbCarMesh(shape, color) {
   const template = TEMPLATES.get(shape);
@@ -871,7 +984,7 @@ export function buildGlbCarMesh(shape, color) {
   });
   applyGlbPaint(g, color);
   g.userData = { wheels, frontWheels, body, brakeLights: [] };
-  attachExhausts(g, shape);
+  attachExhausts(g, shape, 'glb');
   return g;
 }
 
@@ -910,12 +1023,19 @@ function exhaustAssets() {
  * are cylinders along Z with a wider tip, their rear ends just past the
  * rearmost point, and the tip positions are stored on userData.exhaustTips
  * for the flame fx. Call after the group's userData is set: it extends it,
- * never replaces it.
+ * never replaces it. `variant` ('glb', 'proc:high', 'proc:low') keys the
+ * placement cache: placement is deterministic per shape+variant and
+ * colour-independent, so the vertex scan runs once, not per spawn. Callers
+ * that cannot name their variant get the uncached scan.
  */
-export function attachExhausts(group, shape) {
+const EXHAUST_CACHE = new Map();
+export function attachExhausts(group, shape, variant = '') {
   if (group.userData.exhaustTips) return group.userData.exhaustTips;   // never duplicate pipes
   const count = Object.prototype.hasOwnProperty.call(EXHAUST_COUNT, shape) ? EXHAUST_COUNT[shape] : 2;
   const { pipe, tip, mat, tipMat } = exhaustAssets();
+  const cacheKey = variant ? `${String(shape)}|${variant}` : null;   // String(): Symbol shapes must not throw
+  const cached = cacheKey ? EXHAUST_CACHE.get(cacheKey) : null;
+  if (cached) return placeExhausts(group, pipe, tip, mat, tipMat, cached.xs, cached.y, cached.minZ);
   const body = group.userData.body || null;
   group.updateMatrixWorld(true);
   const skip = (o) => o.userData.shadowProxy || o.userData.exhaust || o.material?.userData?.role === 'glow';
@@ -955,6 +1075,11 @@ export function attachExhausts(group, shape) {
     }
   });
   const minZ = isFinite(rearZ) ? rearZ : groupBox.min.z;   // bumper plane (fallback: rearmost point)
+  if (cacheKey) EXHAUST_CACHE.set(cacheKey, { xs: [...xs], y, minZ });
+  return placeExhausts(group, pipe, tip, mat, tipMat, xs, y, minZ);
+}
+
+function placeExhausts(group, pipe, tip, mat, tipMat, xs, y, minZ) {
   const tips = [];
   for (const x of xs) {
     const p = new THREE.Mesh(pipe, mat);
@@ -1061,6 +1186,11 @@ function buildTrafficTemplate(scene, cfg) {
   scene.traverse((o) => { if (o.isMesh) meshes.push(o); });
   const wheels = meshes.filter(isWheelMesh);
   const bodies = meshes.filter((m) => !isWheelMesh(m));
+  // Same armour as the roster path: material arrays, skinned/morph meshes,
+  // empty/NaN geometry and out-of-range indices stay out of the pool
+  // instead of building a NaN/flipped template.
+  try { validateGlbMeshes(meshes); } catch { return null; }
+  if (!bodies.length) return null;
 
   // Body size in true metres, from the world-space bounds of the body meshes.
   const bodyBox = new THREE.Box3();
@@ -1068,9 +1198,47 @@ function buildTrafficTemplate(scene, cfg) {
   if (bodyBox.isEmpty()) return null;
   const bodySize = new THREE.Vector3();
   bodyBox.getSize(bodySize);
+  // Zero/flat body or a model at/below ground would divide to Infinity or
+  // a negative scale below.
+  if (![bodySize.x, bodySize.z, bodyBox.max.y].every((v) => Number.isFinite(v) && v > 1e-6)) return null;
   const sx = cfg.target.W / bodySize.x;
   const sy = cfg.target.H / bodyBox.max.y;   // height above ground, not bbox height (bus floor sits at 0.34 m)
   const sz = cfg.target.L / bodySize.z;
+  if (![sx, sy, sz].every((v) => Number.isFinite(v) && v > 0)) return null;
+
+  // Measure and validate every wheel before mutating anything. The builder
+  // resets wheel rotation to identity, so a wheel whose orientation lives
+  // in its node transform would render sideways: reject it. Identity and
+  // 180-degree axis flips are allowed (the shipped left wheels carry a
+  // 180-degree Y flip, which the reset already handles as shipped).
+  const wheelData = new Map();
+  for (const m of wheels) {
+    const axle = new THREE.Vector3();
+    m.getWorldPosition(axle);
+    const wq = new THREE.Quaternion();
+    m.getWorldQuaternion(wq);
+    const flip = Math.abs(wq.w) < 1e-3
+      && [wq.x, wq.y, wq.z].filter((v) => Math.abs(v) > 0.9999).length === 1;
+    if (Math.abs(wq.w) < 0.9999 && !flip) return null;
+    const wbox = new THREE.Box3().setFromObject(m);
+    const wsize = new THREE.Vector3();
+    wbox.getSize(wsize);
+    const rTrue = Math.max(wsize.y, wsize.z) / 2;
+    const wTrue = wsize.x;
+    if (![axle.x, axle.z, rTrue, wTrue].every((v) => Number.isFinite(v)) || rTrue <= 1e-6 || wTrue <= 1e-6) return null;
+    const ls = new THREE.Vector3();
+    m.matrix.decompose(new THREE.Vector3(), new THREE.Quaternion(), ls);
+    if (![ls.x, ls.y, ls.z].every((v) => Number.isFinite(v) && Math.abs(v) > 1e-9)) return null;
+    const rLocal = rTrue / Math.max(Math.abs(ls.y), Math.abs(ls.z));
+    const wLocal = wTrue / Math.abs(ls.x);
+    m.geometry.computeBoundingBox();
+    const c = new THREE.Vector3();
+    m.geometry.boundingBox.getCenter(c);
+    if (![rLocal, wLocal, c.x, c.y, c.z].every((v) => Number.isFinite(v)) || rLocal <= 1e-9 || wLocal <= 1e-9) return null;
+    const wsx = WHEEL_W / wLocal, wsy = cfg.wheelR / rLocal, wsz = cfg.wheelR / rLocal;
+    if (![wsx, wsy, wsz].every((v) => Number.isFinite(v) && v > 0)) return null;
+    wheelData.set(m, { axle, c, wsx, wsy, wsz });
+  }
 
   const root = new THREE.Group();
   const body = new THREE.Group();
@@ -1102,24 +1270,7 @@ function buildTrafficTemplate(scene, cfg) {
   // own bounds are in its (possibly normalized) local space, so the node
   // scale from the mesh's local matrix converts between the two.
   for (const m of wheels) {
-    const axle = new THREE.Vector3();
-    m.getWorldPosition(axle);
-    const wbox = new THREE.Box3().setFromObject(m);
-    const wsize = new THREE.Vector3();
-    wbox.getSize(wsize);
-    const rTrue = Math.max(wsize.y, wsize.z) / 2;
-    const wTrue = wsize.x;
-    const ls = new THREE.Vector3();
-    m.matrix.decompose(new THREE.Vector3(), new THREE.Quaternion(), ls);
-    const rLocal = rTrue / Math.max(Math.abs(ls.y), Math.abs(ls.z), 1e-6);
-    const wLocal = wTrue / Math.max(Math.abs(ls.x), 1e-6);
-    m.geometry.computeBoundingBox();
-    const gb = m.geometry.boundingBox;
-    const c = new THREE.Vector3();
-    gb.getCenter(c);
-    const wsx = WHEEL_W / Math.max(wLocal, 1e-6);
-    const wsy = cfg.wheelR / Math.max(rLocal, 1e-6);
-    const wsz = cfg.wheelR / Math.max(rLocal, 1e-6);
+    const { axle, c, wsx, wsy, wsz } = wheelData.get(m);
     const sign = axle.x >= 0 ? 1 : -1;   // side from the measured axle, not the name (Polyfork mirrors Kenney)
     const pivot = new THREE.Group();
     pivot.position.set(sign * (cfg.target.W / 2 - WHEEL_W / 2 + 0.02), cfg.wheelR, axle.z * sz);
@@ -1161,7 +1312,7 @@ export function preloadTrafficCars() {
         const gltf = await loader.loadAsync(`./assets/traffic/${cfg.file}`);
         const t = buildTrafficTemplate(gltf.scene, cfg);
         if (t) TRAFFIC_TEMPLATES.set(shape, t);
-        else console.warn(`[glbcars] ${cfg.file}: no body meshes, ${shape} stays out of traffic`);
+        else console.warn(`[glbcars] ${cfg.file}: invalid or no body meshes, ${shape} stays out of traffic`);
       } catch (e) {
         console.warn(`[glbcars] ${cfg.file} failed to load, ${shape} stays out of traffic:`, e);
       }

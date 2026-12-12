@@ -98,7 +98,7 @@ export class HUD {
   }
 
   showCountdown(text, go = false) {
-    this.center.innerHTML = `<div class="count ${go ? 'go' : ''}">${text}</div>`;
+    this.center.innerHTML = `<div class="count ${go ? 'go' : ''}">${escapeHtml(text)}</div>`;   // hardening (W4-9): callers pass '1'..'GO!' today
     clearTimeout(this._cdTimer);
     this._cdTimer = setTimeout(() => { this.center.innerHTML = ''; }, go ? 900 : 1000);
   }

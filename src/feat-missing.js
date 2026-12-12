@@ -20,11 +20,20 @@ export const TREASURE_SPOTS = [
 
 let rng = mulberry32(20261210);
 const builtGroups = new WeakMap();   // scene -> its missing-places group, replaced on rebuild (G17)
+// Footprints of the build in progress; findSpot checks against these, and
+// they replace MISSING_FOOTPRINTS only when the build succeeds (W9-11b).
+let activeFootprints = MISSING_FOOTPRINTS;
+let pendingGroup = null;   // group under construction, disposed if the build throws
 
 function disposeGroup(group) {
+  // Cached geometries/materials/sign textures are shared by many meshes:
+  // dispose each once, not once per mesh (W9-12). (Merging the static
+  // meshes themselves still needs draw-call measurement, left as-is.)
+  const seen = new Set();
+  const once = (r) => { if (r && !seen.has(r)) { seen.add(r); r.dispose(); } };
   group.traverse((o) => {
-    if (o.geometry) o.geometry.dispose();
-    for (const m of [].concat(o.material || [])) { if (m.map) m.map.dispose(); m.dispose(); }
+    once(o.geometry);
+    for (const m of [].concat(o.material || [])) { once(m.map); once(m); }
   });
 }
 
@@ -86,16 +95,32 @@ function makeHelpers(THREE) {
 // garages and the places module's landmarks. The coordinates in this file were
 // probed clear before writing, so this is a safety net (it returns the spot
 // unchanged when it is already clear).
+function clearAt(W, cx, cz, needRoad = 12, needBldg = 12, ownR = 0) {
+  const near = W.nearestGlobal(cx, cz, 3);
+  if (near.idx >= 0 && near.dist - W.samples[near.idx].hw < needRoad + ownR) return false;
+  for (const b of W.buildings) if (Math.hypot(b.x - cx, b.z - cz) < Math.max(b.w, b.d) / 2 + needBldg + ownR) return false;
+  for (const g of W.garages) if (Math.hypot(g.x - cx, g.z - cz) < 25 + ownR) return false;
+  for (const f of PLACES_FOOTPRINTS) if (Math.hypot(f.x - cx, f.z - cz) < (f.r || 15) + needBldg + ownR) return false;
+  for (const f of activeFootprints) if (Math.hypot(f.x - cx, f.z - cz) < (f.r || 15) + ownR) return false;
+  // Slope (W9-11a): flat pads/buildings sit at the centre height, so a spot
+  // whose pad corners roll more than ~1 m would float at one edge and bury
+  // at the other. Sample the pad corners (ownR ~ pad half-width, depth
+  // ~0.7x that on every pad here) and reject rolling spots; the spiral
+  // search then finds flatter ground nearby or the place is skipped.
+  if (ownR > 0 && W.terrainHeight) {
+    let lo = Infinity, hi = -Infinity;
+    for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+      const h = W.terrainHeight(cx + sx * ownR, cz + sz * ownR * 0.7);
+      if (h < lo) lo = h;
+      if (h > hi) hi = h;
+    }
+    if (hi - lo > 1) return false;
+  }
+  return true;
+}
+
 function findSpot(W, x, z, needRoad = 12, needBldg = 12, ownR = 0) {
-  const clear = (cx, cz) => {
-    const near = W.nearestGlobal(cx, cz, 3);
-    if (near.idx >= 0 && near.dist - W.samples[near.idx].hw < needRoad + ownR) return false;
-    for (const b of W.buildings) if (Math.hypot(b.x - cx, b.z - cz) < Math.max(b.w, b.d) / 2 + needBldg + ownR) return false;
-    for (const g of W.garages) if (Math.hypot(g.x - cx, g.z - cz) < 25 + ownR) return false;
-    for (const f of PLACES_FOOTPRINTS) if (Math.hypot(f.x - cx, f.z - cz) < (f.r || 15) + needBldg + ownR) return false;
-    for (const f of MISSING_FOOTPRINTS) if (Math.hypot(f.x - cx, f.z - cz) < (f.r || 15) + ownR) return false;
-    return true;
-  };
+  const clear = (cx, cz) => clearAt(W, cx, cz, needRoad, needBldg, ownR);
   if (clear(x, z)) return { x, z, moved: 0 };
   for (let r = 10; r <= 200; r += 10) for (let a = 0; a < 12; a++) {
     const cx = Math.round(x + Math.cos(a / 12 * Math.PI * 2) * r), cz = Math.round(z + Math.sin(a / 12 * Math.PI * 2) * r);
@@ -105,13 +130,29 @@ function findSpot(W, x, z, needRoad = 12, needBldg = 12, ownR = 0) {
 }
 
 export function buildMissing(scene, W, THREE) {
-  MISSING_FOOTPRINTS.length = 0;   // rebuild must not duplicate footprints
+  // Build into a local footprint list and swap it in only on success
+  // (W9-11b): a throw mid-build used to leave MISSING_FOOTPRINTS cleared/
+  // partial while the previous group was still in the scene, so footprint
+  // consumers and visuals disagreed until the next successful build.
+  const footprints = [];
+  activeFootprints = footprints;
+  try {
+    return buildMissingInner(scene, W, THREE, footprints);
+  } catch (e) {
+    activeFootprints = MISSING_FOOTPRINTS;
+    if (pendingGroup) { disposeGroup(pendingGroup); pendingGroup = null; }
+    throw e;
+  }
+}
+
+function buildMissingInner(scene, W, THREE, footprints) {
   rng = mulberry32(20261210);      // deterministic rotations on every build
   const { mat, box, cyl, sign, put } = makeHelpers(THREE);
   const group = new THREE.Group();
   group.name = 'missing-places';
+  pendingGroup = group;
   const gy = (x, z) => W.terrainHeight(x, z);
-  const fp = (label, x, z, r) => MISSING_FOOTPRINTS.push({ label, x, z, r });
+  const fp = (label, x, z, r) => footprints.push({ label, x, z, r });
 
   // ------------------------------------------------------------ Airport (-700, 2500)
   // International-style: terminal + control tower + a flat 600 m runway on
@@ -166,7 +207,9 @@ export function buildMissing(scene, W, THREE) {
     put(group, cyl(2, 2.8, 22, 0x6b7a68, 10), tx, tyy + 11, tz);
     put(group, cyl(4.5, 3.8, 4, 0x2e3a2e, 10), tx, tyy + 24, tz);
     // 3 parked jets (static): fuselage + swept wings + tail, olive drab,
-    // on the apron west of the runway, noses pointing east
+    // on the apron west of the runway, noses pointing south (+z, the nose
+    // cone's local direction at rotation.y = 0; east would put the tails
+    // into the hangars/tower behind them)
     for (const jz of [-1300, -1200, -1100]) {
       const jy = gy(2755, jz) + 0.9;
       const jet = new THREE.Group();
@@ -215,7 +258,9 @@ export function buildMissing(scene, W, THREE) {
     put(group, box(14, 0.6, 10, 0xff6b1a), s.x, y + 5.3, s.z); // canopy
     for (const px of [-3, 3]) { put(group, box(1, 1.6, 0.8, 0xd8d3c8), s.x + px, y + 0.8, s.z); put(group, box(1.1, 0.5, 0.9, 0xff6b1a), s.x + px, y + 1.85, s.z); }
     const sg = sign('PETROL', 8, 1.4, 3.4);
-    sg.position.set(s.x, gy(s.x, s.z + 12), s.z + 12); group.add(sg);
+    // Offset signs get their own clearance check (W9-11a): the pad spot
+    // being clear does not make the sign spot clear.
+    if (clearAt(W, s.x, s.z + 12, 2, 2, 4)) { sg.position.set(s.x, gy(s.x, s.z + 12), s.z + 12); group.add(sg); }
     fp(label, s.x, s.z, 18);
     return s;
   };
@@ -239,7 +284,7 @@ export function buildMissing(scene, W, THREE) {
     }
     put(group, box(10, 4, 6, 0xc8b89a), s.x + 16, y + 2, s.z + 8); // rest building
     const sg = sign('TRUCK STOP', 10, 1.5, 3.4);
-    sg.position.set(s.x, gy(s.x, s.z + 19), s.z + 19); group.add(sg);
+    if (clearAt(W, s.x, s.z + 19, 2, 2, 5)) { sg.position.set(s.x, gy(s.x, s.z + 19), s.z + 19); group.add(sg); }
     fp('truck-stop', s.x, s.z, 28);
     }
   }
@@ -254,7 +299,7 @@ export function buildMissing(scene, W, THREE) {
     put(group, box(16.5, 0.7, 10.5, 0x6a7a6a), s.x, y + 6.3, s.z - 4);
     put(group, box(8, 4.5, 0.5, 0x3a4a5a), s.x, y + 2.25, s.z + 1.2); // roller door
     const sg = sign('WORKSHOP', 9, 1.5, 3.4);
-    sg.position.set(s.x, gy(s.x, s.z + 12), s.z + 12); group.add(sg);
+    if (clearAt(W, s.x, s.z + 12, 2, 2, 4.5)) { sg.position.set(s.x, gy(s.x, s.z + 12), s.z + 12); group.add(sg); }
     fp('workshop', s.x, s.z, 16);
     }
   }
@@ -271,15 +316,18 @@ export function buildMissing(scene, W, THREE) {
     // scaffolding poles + platform on one side
     for (let i = 0; i < 5; i++) put(group, cyl(0.08, 0.08, 10, 0xc8a03a, 6), s.x - 8 + i * 4, y + 5, s.z + 6);
     put(group, box(16, 0.3, 1.2, 0xc8a03a), s.x, y + 8, s.z + 6);
-    // crane: mast + jib + counter-jib + hook line
+    // crane: mast + jib + counter-jib + hook line. The mast offset gets
+    // its own clearance check (W9-11a); no clear mast spot, no crane.
     const kx = s.x + 12, kz = s.z - 8, ky = gy(kx, kz);
-    put(group, box(1.2, 26, 1.2, 0xffc94d), kx, ky + 13, kz);
-    put(group, box(16, 0.8, 0.8, 0xffc94d), kx - 4, ky + 26, kz);
-    put(group, box(6, 0.8, 0.8, 0xffc94d), kx + 6, ky + 26, kz);
-    put(group, box(0.1, 8, 0.1, 0x333333), kx - 10, ky + 22, kz);
-    put(group, box(1, 1, 1, 0x333333), kx - 10, ky + 17.5, kz);
+    if (clearAt(W, kx, kz, 4, 4, 3)) {
+      put(group, box(1.2, 26, 1.2, 0xffc94d), kx, ky + 13, kz);
+      put(group, box(16, 0.8, 0.8, 0xffc94d), kx - 4, ky + 26, kz);
+      put(group, box(6, 0.8, 0.8, 0xffc94d), kx + 6, ky + 26, kz);
+      put(group, box(0.1, 8, 0.1, 0x333333), kx - 10, ky + 22, kz);
+      put(group, box(1, 1, 1, 0x333333), kx - 10, ky + 17.5, kz);
+    }
     const sg = sign('CONSTRUCTION', 10, 1.5, 3.2);
-    sg.position.set(s.x, gy(s.x, s.z + 14), s.z + 14); group.add(sg);
+    if (clearAt(W, s.x, s.z + 14, 2, 2, 5)) { sg.position.set(s.x, gy(s.x, s.z + 14), s.z + 14); group.add(sg); }
     fp(label, s.x, s.z, 20);
   };
   construction(1577, 1890, 'construction-1');
@@ -341,5 +389,10 @@ export function buildMissing(scene, W, THREE) {
   if (prev && prev !== group) { scene.remove(prev); disposeGroup(prev); }   // rebuild replaces, never duplicates (G17)
   builtGroups.set(scene, group);
   scene.add(group);
+  // Success: swap the new footprints in atomically (W9-11b).
+  MISSING_FOOTPRINTS.length = 0;
+  MISSING_FOOTPRINTS.push(...footprints);
+  activeFootprints = MISSING_FOOTPRINTS;
+  pendingGroup = null;
   return group;
 }

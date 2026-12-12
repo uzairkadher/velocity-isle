@@ -6,6 +6,14 @@ import * as THREE from 'three';
 const clamp = THREE.MathUtils.clamp;
 const ROAD_LIFT = 0.12; // the road surface sits this far above the centreline samples (see Track._buildMeshes)
 
+// Upload only slots [lo, hi] of a pooled attribute, not the whole ring (W4-8,
+// same addUpdateRange pattern the skid segments already use, G14).
+function uploadSpan(attr, lo, hi) {
+  if (lo > hi) return;
+  attr.addUpdateRange(lo * attr.itemSize, (hi - lo + 1) * attr.itemSize);
+  attr.needsUpdate = true;
+}
+
 const SKID_VERT = /* glsl */`
   attribute float aAlpha;
   varying float vAlpha;
@@ -134,6 +142,7 @@ export class DriftFx {
     this.puffs = []; // { vx, vy, vz, life, age, a0, s0, s1 } per slot; life <= 0 = free
     for (let i = 0; i < n; i++) this.puffs.push({ vx: 0, vy: 0, vz: 0, life: 0, age: 0, a0: 0, s0: 0, s1: 0 });
     this.puffHead = 0;
+    this._puffColorLo = Infinity; this._puffColorHi = -Infinity;   // colour slots spawned since last upload (W4-8)
     const pg = new THREE.BufferGeometry();
     pg.setAttribute('position', this.puffPos);
     pg.setAttribute('aSize', this.puffSize);
@@ -264,16 +273,18 @@ export class DriftFx {
     this.puffColor.setXYZ(i, c.r, c.g, c.b);
     this.puffSize.setX(i, p.s0);
     this.puffAlpha.setX(i, p.a0);
-    this.puffColor.needsUpdate = true;
+    if (i < this._puffColorLo) this._puffColorLo = i;
+    if (i > this._puffColorHi) this._puffColorHi = i;
   }
 
   _updatePuffs(dt) {
     const pos = this.puffPos.array, S = this.puffSize.array, A = this.puffAlpha.array;
-    let any = false;
+    let lo = Infinity, hi = -Infinity;   // first/last live slot: the upload span (W4-8)
     for (let i = 0; i < this.maxPuffs; i++) {
       const p = this.puffs[i];
       if (p.life <= 0) continue;
-      any = true;
+      if (i < lo) lo = i;
+      hi = i;
       p.age += dt;
       if (p.age >= p.life) { p.life = 0; A[i] = 0; continue; }
       const t = p.age / p.life;
@@ -283,7 +294,11 @@ export class DriftFx {
       S[i] = p.s0 + (p.s1 - p.s0) * Math.sqrt(t);
       A[i] = p.a0 * (1 - t) * (1 - t);
     }
-    if (any) { this.puffPos.needsUpdate = true; this.puffSize.needsUpdate = true; this.puffAlpha.needsUpdate = true; }
+    // Spawned slots are live, so the live span covers their pos/size/alpha too;
+    // colour only changes at spawn, so it uploads its own (usually tiny) span.
+    uploadSpan(this.puffPos, lo, hi); uploadSpan(this.puffSize, lo, hi); uploadSpan(this.puffAlpha, lo, hi);
+    uploadSpan(this.puffColor, this._puffColorLo, this._puffColorHi);
+    this._puffColorLo = Infinity; this._puffColorHi = -Infinity;
   }
 
   dispose() {
@@ -314,6 +329,7 @@ export class FlameFx {
     this.flames = []; // { vx, vy, vz, life, age, a0, s0, s1 } per slot; life <= 0 = free
     for (let i = 0; i < n; i++) this.flames.push({ vx: 0, vy: 0, vz: 0, life: 0, age: 0, a0: 0, s0: 0, s1: 0 });
     this.flameHead = 0;
+    this._flameColorLo = Infinity; this._flameColorHi = -Infinity;   // colour slots spawned since last upload (W4-8)
     this.acc = 0;
     this.flameCount = 0;   // live flames right now (for tests / tuning)
     const fg = new THREE.BufferGeometry();
@@ -387,16 +403,18 @@ export class FlameFx {
     this.flameColor.setXYZ(i, 1.0, 0.9 - 0.35 * t, 0.3 - 0.15 * t);
     this.flameSize.setX(i, f.s0);
     this.flameAlpha.setX(i, f.a0);
-    this.flameColor.needsUpdate = true;
+    if (i < this._flameColorLo) this._flameColorLo = i;
+    if (i > this._flameColorHi) this._flameColorHi = i;
   }
 
   _updateFlames(dt) {
     const pos = this.flamePos.array, S = this.flameSize.array, A = this.flameAlpha.array;
-    let any = false;
+    let lo = Infinity, hi = -Infinity;   // first/last live slot: the upload span (W4-8)
     for (let i = 0; i < this.maxFlames; i++) {
       const f = this.flames[i];
       if (f.life <= 0) continue;
-      any = true;
+      if (i < lo) lo = i;
+      hi = i;
       f.age += dt;
       if (f.age >= f.life) { f.life = 0; A[i] = 0; continue; }
       const t = f.age / f.life;
@@ -406,7 +424,9 @@ export class FlameFx {
       S[i] = f.s0 + (f.s1 - f.s0) * t;
       A[i] = f.a0 * (1 - t) * (1 - t);
     }
-    if (any) { this.flamePos.needsUpdate = true; this.flameSize.needsUpdate = true; this.flameAlpha.needsUpdate = true; }
+    uploadSpan(this.flamePos, lo, hi); uploadSpan(this.flameSize, lo, hi); uploadSpan(this.flameAlpha, lo, hi);
+    uploadSpan(this.flameColor, this._flameColorLo, this._flameColorHi);
+    this._flameColorLo = Infinity; this._flameColorHi = -Infinity;
   }
 
   dispose() {

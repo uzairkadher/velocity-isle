@@ -66,6 +66,7 @@ export class Horizon {
     this.zone = null;     // active speed zone run
     this.saveTimer = 0;
     this.toasts = [];
+    this._ownedTexs = [];   // shared-flagged textures this instance created and must free itself (W4-5)
   }
 
   /**
@@ -125,7 +126,7 @@ export class Horizon {
     if (['new', 'moved', 'event'].includes(this.prog.guide)) this._guideStep(this.prog.guide);
     this.resize();
     await step('Growing the world around you…', () => { this._streamChunks(true); this._cullProps(true); });
-    snapChaseCamera(this.camera, this.car, this.tmp2);
+    this._snapCamera();
     await step('Tuning the engine…', () => this._setupAudio());
     this.input.setTouchVisible(true, 'roam');
   }
@@ -142,6 +143,7 @@ export class Horizon {
     const W = this.world;
     const major = ['hospital', 'police station', 'fire station', 'city hall', 'stadium', 'shopping mall', 'university'];
     for (const f of PLACES_FOOTPRINTS) {
+      if (f.failed || f.skipped) continue; // no marker for a landmark that never built (W3-11)
       const label = (f.label || '').toLowerCase();
       if (!major.some(k => label.includes(k))) continue;
       const id = 'lm-' + f.label.toLowerCase().replace(/[^a-z0-9]+/g, '-');
@@ -209,7 +211,7 @@ export class Horizon {
       sys._baseGrip = this.car.stats.grip;
       sys.onTeleport(false); // same spot: pursuit stands
     }
-    snapChaseCamera(this.camera, this.car, this.tmp2);
+    this._snapCamera();
   }
 
   /** The guide banner for the current step (null hides it). */
@@ -250,16 +252,49 @@ export class Horizon {
 
   _setupAudio() { if (this.engine) this.audio.stopEngines(); this.audio.init(); this.engine = this.audio.createEngine({ road: true }); } // no stacked engines (M14)
 
-  /** Put the car on the road at a sample index, stopped and facing along it. */
-  placeAt(idx, back = 0) {
+  /** Put the car on the road at a sample index, stopped and facing along it.
+   * `farOverride` forces the onTeleport far flag: R-reset passes false, it is a
+   * respawn not fast travel, however far off-road the car was (W4-2). */
+  placeAt(idx, back = 0, farOverride) {
     const wrapped = this.world.roadWrap(this.world.roadOf(idx), idx - back, true);
     const s = this.world.samples[wrapped];
-    const far = Math.hypot(s.p.x - this.car.pos.x, s.p.z - this.car.pos.z) > 200;
+    const far = farOverride !== undefined ? farOverride
+      : Math.hypot(s.p.x - this.car.pos.x, s.p.z - this.car.pos.z) > 200;
+    this._bizFrame = -1;   // nearest-business cache is for the old spot (W4-7)
     this.car.trackIdx = wrapped; // the sample actually used (A14)
     this.car.place(s.p.x, s.p.z, s.heading, s.p.y);
     this.car.slide = 0;
     this.prompt = null;
     if (this.systems) this.systems.onTeleport(far); // vf drop is not a crash (H4); far jump resets tracking (A1)
+  }
+
+  /** Lift the chase camera above the ground at its own position and re-aim it
+   * at the car, so the lift does not slide the car down-frame (W4-6). */
+  _clampCamera() {
+    const cam = this.camera, car = this.car;
+    const ground = this.world.terrainHeight(cam.position.x, cam.position.z) + 0.6;
+    if (cam.position.y >= ground) return;
+    cam.position.y = ground;
+    const look = this.tmp2.copy(car.pos).addScaledVector(car.forward, 6);
+    look.y = (cam.userData.lookY ?? car.pos.y) + 0.9;   // same look target updateChaseCamera used
+    cam.lookAt(look);
+  }
+
+  /** Snap to the car with the ground clamp applied now, not next frame (W4-6). */
+  _snapCamera() {
+    snapChaseCamera(this.camera, this.car, this.tmp2);   // also clears shake
+    this._clampCamera();
+  }
+
+  /** systems.nearestBusiness(), computed at most once per update() frame:
+   * the KeyE hook and _updateMarkers share the result (W4-7). Invalidated by
+   * placeAt and by a systems teleport, the two ways the car jumps mid-frame. */
+  _nearestBusiness() {
+    if (!this._frame || this._bizFrame !== this._frame) {   // no frame stamp yet: never serve stale
+      this._bizFrame = this._frame;
+      this._bizCache = this.systems ? this.systems.nearestBusiness() : null;
+    }
+    return this._bizCache;
   }
 
   resize() {
@@ -275,10 +310,12 @@ export class Horizon {
     const pieces = [];   // every strip, merged below into one mesh per material per map tile
     const add = (geo, mat) => pieces.push([geo, mat]);
     const texByKind = {}, matByKind = {}, shMats = {};
-    const padTex = makeWorldRoadTexture('pad', 0);
+    const alive = () => !this._disposed;   // B21 redraw must not re-upload after dispose (W4-5)
+    const padTex = makeWorldRoadTexture('pad', 0, alive);
+    this._ownedTexs.push(padTex);
     const padMat = new THREE.MeshStandardMaterial({ map: padTex, roughness: 0.9, metalness: 0.02 });
     for (const road of this.world.roads) {
-      if (!texByKind[road.kind]) texByKind[road.kind] = makeWorldRoadTexture(road.kind, road.width);
+      if (!texByKind[road.kind]) { texByKind[road.kind] = makeWorldRoadTexture(road.kind, road.width, alive); this._ownedTexs.push(texByKind[road.kind]); }
       const tex = texByKind[road.kind];
       const yo = road.yOff;
       const reps = road.closed ? Math.max(1, Math.round(road.length / 14)) : road.length / 14;
@@ -551,6 +588,7 @@ export class Horizon {
     }
     // Bonus boards
     const boardTex = makeBoardTexture();
+    this._ownedTexs.push(boardTex);   // shared by every board, freed once in dispose (W4-5)
     for (const b of W.boards) {
       if (this.prog.boards.includes(b.id)) continue;
       const bm = new THREE.Group();
@@ -772,6 +810,7 @@ export class Horizon {
       const facade = mats[Math.floor(b.mat * mats.length)];
       const m = new THREE.Mesh(geo, [facade, facade, this.roofMat, this.roofMat, facade, facade]);
       const gy = W.terrainHeight(b.x, b.z);
+      b.baseY = gy;   // collision level guard reuses this instead of re-sampling per substep (W4-4)
       m.position.set(b.x, gy + h / 2 - 0.4, b.z);
       m.rotation.y = b.rot;
       holder.add(m);
@@ -813,7 +852,7 @@ export class Horizon {
     this.car.input.throttle = 0; this.car.input.brake = 0;
     this.hud.show();
     this._streamChunks(true); this._cullProps(true);
-    snapChaseCamera(this.camera, this.car, this.tmp2);
+    this._snapCamera();
     this._setupAudio();
     this.input.setTouchVisible(true, 'roam');
     this.prompt = null; this.promptCooldown = 2;
@@ -825,14 +864,14 @@ export class Horizon {
     this._updateRoute();
     this.endDrift(true); this.zone = null;
     this._streamChunks(true); this._cullProps(true);
-    snapChaseCamera(this.camera, this.car, this.tmp2);
+    this._snapCamera();
     this.promptCooldown = 2;
     this.hud.popup(marker.name.toUpperCase(), 'fast travel');
   }
 
   resetCar() {
     const idx = this.world.nearestGlobal(this.car.pos.x, this.car.pos.z).idx;
-    if (idx >= 0) this.placeAt(idx);
+    if (idx >= 0) this.placeAt(idx, 0, false);   // respawn, not fast travel: pursuit tracking stands (W4-2)
     this.endDrift(true); this.zone = null;
     if (idx >= 0 && this.systems) this.systems.onReset(); // refuel only on an actual reset (A30)
   }
@@ -842,6 +881,7 @@ export class Horizon {
     if (!Number.isFinite(dt) || dt <= 0) return; // NaN/negative dt guard (L13)
     dt = Math.min(dt, 1 / 20);
     this.time += dt;
+    this._frame = (this._frame || 0) + 1;   // per-frame cache stamp (W4-7)
     const car = this.car;
     const p = this.profile;
     const ctl = getControl(p.settings.p1Control);
@@ -858,7 +898,7 @@ export class Horizon {
     if (this.input.justPressed('KeyB') && this.systems) this.systems.handleKey('KeyB');
     if (this.input.justPressed('KeyP') && this.systems) this.systems.handleKey('KeyP');
     if (this.input.justPressed('KeyE') && !this.prompt && this.systems) {
-      const b = this.systems.nearestBusiness();
+      const b = this._nearestBusiness();
       if (b && !b.owned) { const res = this.systems.buyBusiness(b.id); if (!res.ok) this.hud.toast(res.reason); } // never silent (M7)
       else if (b && b.owned && !b.upgraded) { const res = this.systems.upgradeBusiness(b.id); if (!res.ok) this.hud.toast(res.reason); } // upgrade reachable (L13)
       else this.systems.handleKey('KeyE');
@@ -894,9 +934,16 @@ export class Horizon {
     // a systems teleport (busted) is not driving (H3): exclude the jump from
     // distance and rebase the zone index instead of crossing everything between
     if ((this.systems && this.systems._teleported) || moved > 50) {
+      const jump = moved;
       moved = 0;
       if (this.systems) this.systems._teleported = false;
       this.endDrift(true); this.zone = null;
+      this._bizFrame = -1;   // nearest-business cache is for the old spot (W4-7)
+      // A far systems teleport (busted: car placed at the prison) gets the same
+      // arrival handling as fast travel, not 2-chunks-a-frame streaming with
+      // terrain holes and a camera easing from the arrest site (W4-3). The
+      // synchronous stream-all hitch is what teleportTo already accepts.
+      if (jump > 200) { this._streamChunks(true); this._cullProps(true); this._snapCamera(); }
       this._updateZones(car, car.trackIdx, dt);
     } else this._updateZones(car, prevIdx, dt);
     this.prog.stats.distance = (this.prog.stats.distance || 0) + moved / 1000;
@@ -907,10 +954,12 @@ export class Horizon {
     if (this.waypoint && this.routeTimer <= 0) { this.routeTimer = 0.4; this._updateRoute(); }
 
     // Effects, camera, sound
+    const fxCars = this._fxCars || (this._fxCars = [car]);   // reused, car object swaps at the garage (W4-7)
+    fxCars[0] = car;
     this.fx.setViewport(this.viewport.h, this.camera.fov);
-    this.fx.update([car], dt);
+    this.fx.update(fxCars, dt);
     this.flames.setViewport(this.viewport.h, this.camera.fov);
-    this.flames.update([car], dt);
+    this.flames.update(fxCars, dt);
     // World-expansion module animations (waterfalls, ferris wheel, blinking
     // tower lights, moving gondolas/funicular).
     if (this.waterGroup) updateWater(dt, this.time, this.waterGroup);
@@ -922,10 +971,9 @@ export class Horizon {
     updateChaseCamera(this.camera, car, dt, this.tmp2);
     // Never let the chase camera bury itself in a hillside: on steep
     // switchbacks the heading lag swings it into the slope behind the car.
-    // Lift it just above the ground at its own position (in tunnels and on
-    // flat roads the ground there is road level, so this never bites).
-    const camGround = this.world.terrainHeight(this.camera.position.x, this.camera.position.z) + 0.6;
-    if (this.camera.position.y < camGround) this.camera.position.y = camGround;
+    // Lift it just above the ground at its own position and re-aim (in tunnels
+    // and on flat roads the ground there is road level, so this never bites).
+    this._clampCamera();
     aimSun(this.sun, this.tmp2.copy(car.pos));
     if (this.engine) this.audio.updateEngine(this.engine, clamp(car.speed / car.stats.maxSpeed, 0, 1), car.input.throttle, car.drifting || (car.input.handbrake && car.speed > 5), 1);
     if (this.engine) {
@@ -945,7 +993,8 @@ export class Horizon {
       camPos.x = this.camera.position.x; camPos.z = this.camera.position.z; camPos.rx = e[0] / rl; camPos.rz = e[2] / rl;
       this.audio.updateCrowd(crowd, camPos);
     }
-    for (const ring of this.eventRings) ring.material.opacity = 0.45 + 0.3 * Math.sin(this.time * 3);
+    const ringOpacity = 0.45 + 0.3 * Math.sin(this.time * 3);
+    for (const ring of this.eventRings) if (ring.visible) ring.material.opacity = ringOpacity;   // culled rings need no write (W4-7)
 
     this._streamChunks(false, dt);
     this._cullProps();
@@ -1000,14 +1049,14 @@ export class Horizon {
       const c = this.chunks.get(this._chunkKey(ccx + dx, ccz + dz));
       if (!c || !c.buildings.length) continue;
       for (const b of c.buildings) {
+        const ox = car.pos.x - b.x, oz = car.pos.z - b.z;
+        if (ox * ox + oz * oz > (b.r + 3) * (b.r + 3)) continue;   // distance cull first (W4-4)
         // different level (A16): above the roof (flyover over a building)
         // or well below its base (tunnel under it) does not collide
         if (b.h) {
-          const baseY = this.world.terrainHeight(b.x, b.z);
+          const baseY = b.baseY ?? this.world.terrainHeight(b.x, b.z);   // cached at chunk build (W4-4)
           if (car.pos.y > baseY + b.h - 0.4 || car.pos.y < baseY - 6) continue;
         }
-        const ox = car.pos.x - b.x, oz = car.pos.z - b.z;
-        if (ox * ox + oz * oz > (b.r + 3) * (b.r + 3)) continue;
         const cs = Math.cos(b.rot), sn = Math.sin(b.rot);
         const lx = ox * cs - oz * sn, lz = ox * sn + oz * cs;     // car in the building's own frame
         const px = b.hw + 1.1 - Math.abs(lx), pz = b.hd + 1.1 - Math.abs(lz);
@@ -1175,11 +1224,18 @@ export class Horizon {
     const W = this.world;
     this.prompt = null;
     let promptD2 = Infinity; // nearest marker wins, not last in range (M12)
+    // discovered as a Set, rebuilt only when the saved array changes (W4-7;
+    // same sync pattern as the radar's _discSet in horizonhud.js)
+    if (!this._discSet || this._discSrc !== this.prog.discovered || this._discLen !== this.prog.discovered.length) {
+      this._discSrc = this.prog.discovered; this._discLen = this.prog.discovered.length;
+      this._discSet = new Set(this.prog.discovered);
+    }
     for (const m of W.markers) {
       const dx = car.pos.x - m.x, dz = car.pos.z - m.z;
       const d2 = dx * dx + dz * dz;
-      if (d2 < 130 * 130 && !this.prog.discovered.includes(m.id)) {
+      if (d2 < 130 * 130 && !this._discSet.has(m.id)) {
         this.prog.discovered.push(m.id);
+        this._discSet.add(m.id); this._discLen = this.prog.discovered.length;
         this.hud.toast(`Discovered ${m.name}`);
         this.addXp(100);
       }
@@ -1207,7 +1263,7 @@ export class Horizon {
     // own yet shows the buy hint (E buys it — see the KeyE hook in update).
     // Throttled to one toast every 5 s so it never floods the toast area.
     if (this.systems) {
-      const b = this.systems.nearestBusiness();
+      const b = this._nearestBusiness();
       if (b && (!b.owned || !b.upgraded)) {
         this._bizToastIn = (this._bizToastIn || 0) - dt;
         if (this._bizToastIn <= 0) {
@@ -1293,13 +1349,14 @@ export class Horizon {
   routeGuide() {
     const r = this.route, W = this.world, car = this.car;
     if (!r || !r.legs.length) return null;
+    const out = this._routeGuideOut || (this._routeGuideOut = { text: '', dist: 0, turn: 'ahead' });   // reused: sole caller consumes it immediately (W4-7)
     const legs = r.legs, l0 = legs[0], road0 = W.roads[l0.road];
     // driving the wrong way along the first leg?
     const s0 = W.samples[W.roadWrap(road0, road0.i0 + l0.from, true)];
     const fx = Math.sin(car.heading), fz = Math.cos(car.heading);
     const along = (s0.t.x * fx + s0.t.z * fz) * l0.dir;
-    if (along < -0.3 && r.length > 60) return { text: 'Turn around', dist: 0, turn: 'back' };
-    if (legs.length === 1) return { text: r.length < 120 ? 'Arriving' : `Follow ${road0.name}`, dist: r.length, turn: r.length < 120 ? 'arrive' : 'ahead' };
+    if (along < -0.3 && r.length > 60) { out.text = 'Turn around'; out.dist = 0; out.turn = 'back'; return out; }
+    if (legs.length === 1) { out.text = r.length < 120 ? 'Arriving' : `Follow ${road0.name}`; out.dist = r.length; out.turn = r.length < 120 ? 'arrive' : 'ahead'; return out; }
     const l1 = legs[1], road1 = W.roads[l1.road];
     const hAt = (road, li, dir) => { const s = W.samples[W.roadWrap(road, road.i0 + li, true)]; return s.heading + (dir < 0 ? Math.PI : 0); };
     const h0 = hAt(road0, l0.from + l0.dir * Math.max(0, l0.len - 6), l0.dir);
@@ -1308,8 +1365,9 @@ export class Horizon {
     while (d > Math.PI) d -= Math.PI * 2;
     while (d < -Math.PI) d += Math.PI * 2;
     const turn = Math.abs(d) < 0.35 ? 'ahead' : d < 0 ? 'right' : 'left';
-    const text = turn === 'ahead' ? `Continue onto ${road1.name}` : `Turn ${turn} onto ${road1.name}`;
-    return { text, dist: l0.len * W.spacing, turn };
+    out.text = turn === 'ahead' ? `Continue onto ${road1.name}` : `Turn ${turn} onto ${road1.name}`;
+    out.dist = l0.len * W.spacing; out.turn = turn;
+    return out;
   }
 
   render() {
@@ -1337,6 +1395,10 @@ export class Horizon {
     for (const m of [...(this.facadeMats || []), ...(this.warehouseMats || []), ...(this.shopMats || []), this.roofMat]) {
       if (m) { m.map?.dispose(); m.dispose(); }
     }
+    // Shared-flagged road/board textures: disposeScene skips shared textures by
+    // design and no material owns these, so free them here (W4-5).
+    for (const t of this._ownedTexs || []) t.dispose();
+    this._ownedTexs = [];
     if (this.renderer) releaseShadowTextures(this.renderer);
   }
 }
@@ -1469,7 +1531,7 @@ function groundColor(W, x, z, h, out) {
   out.multiplyScalar(0.92 + n * 0.16);
 }
 
-function makeWorldRoadTexture(kind, width) {
+function makeWorldRoadTexture(kind, width, isAlive) {
   const c = document.createElement('canvas');
   c.width = 256; c.height = 256;
   const ctx = c.getContext('2d');
@@ -1513,7 +1575,7 @@ function makeWorldRoadTexture(kind, width) {
   // Built before the asphalt photo landed: redraw the same canvas in place
   // when it does, so early-built roads do not stay flat all session (B21).
   if (kind !== 'dirt' && kind !== 'pad' && !roadTexturesReady) {
-    onRoadTexturesReady((t) => { if (t.diff?.image) { draw(); tex.needsUpdate = true; } });
+    onRoadTexturesReady((t) => { if (t.diff?.image && (!isAlive || isAlive())) { draw(); tex.needsUpdate = true; } });
   }
   return tex;
 }

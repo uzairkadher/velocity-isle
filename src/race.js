@@ -24,47 +24,63 @@ export class Race {
    * @param {function} o.onFinish(results)
    */
   constructor(o) {
+    // Validate before building anything (W9-9): a bad config must fail
+    // cleanly, not part-way through scene/HUD/audio construction.
+    if (!o || !o.config || !Array.isArray(o.config.players) || o.config.players.length === 0) {
+      throw new TypeError('Race: config.players must be a non-empty array');
+    }
+    if (o.config.ai !== undefined && !Array.isArray(o.config.ai)) throw new TypeError('Race: config.ai must be an array');
     this.renderer = o.renderer;
     this.config = o.config;
+    if (!this.config.ai) this.config.ai = [];
     this.attract = !!o.config.attract;
     this.input = o.input;
     this.audio = o.audio;
     this.onFinish = o.onFinish;
     this.quality = o.config.quality || 'high';
+    this.disposed = false;
+    this._pendingFlashes = [];
 
-    this.scene = new THREE.Scene();
-    this.track = new Track(o.config.track, this.quality);
-    this.theme = this.track.theme;
-    this.scene.fog = new THREE.Fog(this.theme.fog, this.theme.night ? 140 : 180, this.theme.night ? 950 : 1400);
-    buildSky(this.scene, this.theme);
-    // the coastal sea lies off the +z side of the track: keep the backdrop low there
-    buildBackdrop(this.scene, this.theme, { seed: this.track.def.id.length * 131 + 7, seaDir: this.theme.water !== null ? Math.PI / 2 : null });
-    this.scene.add(this.track.group);
-    this.scene.add(buildScenery(this.track, this.quality));
-    this._lights();
-    this._environment();
+    try {
+      this.scene = new THREE.Scene();
+      this.track = new Track(o.config.track, this.quality);
+      this.theme = this.track.theme;
+      this.scene.fog = new THREE.Fog(this.theme.fog, this.theme.night ? 140 : 180, this.theme.night ? 950 : 1400);
+      buildSky(this.scene, this.theme);
+      // the coastal sea lies off the +z side of the track: keep the backdrop low there
+      buildBackdrop(this.scene, this.theme, { seed: String(this.track.def.id || '').length * 131 + 7, seaDir: this.theme.water !== null ? Math.PI / 2 : null });
+      this.scene.add(this.track.group);
+      this.scene.add(buildScenery(this.track, this.quality));
+      this._lights();
+      this._environment();
 
-    this.cars = [];
-    this.players = [];
-    this.time = 0;
-    this.state = 'countdown';
-    this.countdown = 3.9;
-    this.lastCount = -1;
-    this.finishDelay = 0;
-    this.paused = false;
-    this.elapsed = 0;
+      this.cars = [];
+      this.players = [];
+      this.time = 0;
+      this.state = 'countdown';
+      this.countdown = 3.9;
+      this.lastCount = -1;
+      this.finishDelay = 0;
+      this.paused = false;
+      this.elapsed = 0;
 
-    this.tmp = new THREE.Vector3();
-    this.tmp2 = new THREE.Vector3();
-    this._setupCars();
-    this.fx = new DriftFx(this.scene, this.track, this.quality);
-    this.flames = new FlameFx(this.scene, this.quality);
-    this.hud = new HUD(this.players.length, this.track, this.cars, this.config);
-    this._setupCameras();
-    this._setupAudio();
-    this.input.setTouchVisible(this.players.length === 1);
-    this.track.setStartLights(0, false);
-    this._setupGhost();
+      this.tmp = new THREE.Vector3();
+      this.tmp2 = new THREE.Vector3();
+      this._setupCars();
+      this.fx = new DriftFx(this.scene, this.track, this.quality);
+      this.flames = new FlameFx(this.scene, this.quality);
+      this.hud = new HUD(this.players.length, this.track, this.cars, this.config);
+      this._setupCameras();
+      this._setupAudio();
+      this.input.setTouchVisible(this.players.length === 1);
+      this.track.setStartLights(0, false);
+      this._setupGhost();
+    } catch (e) {
+      // A part-built race must not leak its scene/HUD/engine voices: the
+      // caller only ever sees the throw, never the partial object (W9-9).
+      try { this.dispose(); } catch { /* disposal must not mask the real error */ }
+      throw e;
+    }
   }
 
   _lights() {
@@ -208,20 +224,40 @@ export class Race {
 
   /** Move a player car back onto the track facing the right way. */
   resetCar(car) {
-    const s = this.track.samples[car.trackIdx];
     const prevProgress = car.progress;
+    // Place the car at the sample matching its pre-reset progress, not at
+    // trackIdx (W9-5): trackIdx is a nearest-index window and on
+    // self-approaching layouts can sit on a later parallel leg, so the old
+    // placement physically teleported the car up to a window (~80 m) of
+    // progress forward and the jump landed in progress/rank a frame later.
+    // Progress is the authoritative position; floor so the placed sample
+    // never sits ahead of it. Corrupt progress/trackIdx fall back through
+    // wrap() instead of indexing samples[NaN].
+    let idx;
+    if (Number.isFinite(prevProgress)) {
+      idx = this.track.open
+        ? Math.max(0, Math.min(this.track.count - 1, Math.floor(prevProgress)))
+        : this.track.wrap(Math.floor(prevProgress - (car.lap - 1) * this.track.count));
+    } else {
+      idx = this.track.wrap(car.trackIdx);
+    }
+    const s = this.track.samples[idx];
+    car.trackIdx = idx;
     car.place(s.p.x, s.p.z, s.heading, s.p.y);
     car.wrongWay = false;
-    // trackIdx is a nearest-index window: on self-approaching layouts it can
-    // sit on a later part of the circuit. A reset must not ratify that jump:
-    // clamp the armed sector to the sector actually occupied (never ahead),
-    // and never let progress move forward from the reset itself.
+    // A reset must not ratify a sector jump either: clamp the armed sector
+    // to the sector actually occupied (never ahead), and never let progress
+    // move forward from the reset itself.
     if (!this.track.open) {
-      const sector = this.track.sectorOf(car.trackIdx);
+      const sector = this.track.sectorOf(idx);
       car.nextSector = Math.min(car.nextSector, Math.min(this.track.sectorCount, sector + 1));
-      car.progress = Math.min(prevProgress, (car.lap - 1) * this.track.count + this.track.progressAt(car.pos, car.trackIdx));
+      car.progress = Number.isFinite(prevProgress)
+        ? Math.min(prevProgress, (car.lap - 1) * this.track.count + this.track.progressAt(car.pos, idx))
+        : (car.lap - 1) * this.track.count + this.track.progressAt(car.pos, idx);
     } else {
-      car.progress = Math.min(prevProgress, this.track.progressAt(car.pos, car.trackIdx));
+      car.progress = Number.isFinite(prevProgress)
+        ? Math.min(prevProgress, this.track.progressAt(car.pos, idx))
+        : this.track.progressAt(car.pos, idx);
     }
   }
 
@@ -231,7 +267,9 @@ export class Race {
     // effects, cameras, HUD and engine/crowd audio all stop behind the results
     // screen; the final result and ghost data are already recorded by then.
     if (this.state === 'finished') return;
-    dt = Math.min(dt, 1 / 20);
+    // NaN dt wedged the race (countdown/physics NaN), negative dt ran it
+    // backwards (W9-10); guard like fx.js already does.
+    dt = Number.isFinite(dt) ? Math.max(0, Math.min(dt, 1 / 20)) : 0;
     this.elapsed += dt;
 
     // Countdown
@@ -261,8 +299,12 @@ export class Race {
       else { car.input.throttle = r.throttle; car.input.brake = r.brake; car.input.steer = r.steer; car.input.handbrake = r.handbrake; car.input.nitro = r.nitro; }
       if (r.reset && live && !car.finished) this.resetCar(car);
     });
+    // A finished player on a closed track autopilots and keeps lapping, so
+    // its progress wraps down every line crossing (W9-6): once another
+    // player is still racing, the finished one no longer sets the lead.
+    const leadPool = this.players.some(p => !p.finished) ? this.players.filter(p => !p.finished) : this.players;
     let bestPlayerProgress = null;
-    for (const p of this.players) if (bestPlayerProgress === null || p.progress > bestPlayerProgress) bestPlayerProgress = p.progress;
+    for (const p of leadPool) if (bestPlayerProgress === null || p.progress > bestPlayerProgress) bestPlayerProgress = p.progress;
     const ctx = this._ctx || (this._ctx = { track: this.track, cars: this.cars, live, bestPlayerProgress, time: this.time, dynamic: this.dynamic });
     ctx.live = live; ctx.bestPlayerProgress = bestPlayerProgress; ctx.time = this.time;
     for (const car of this.cars) {
@@ -284,6 +326,13 @@ export class Race {
     // at GO, the lap count would not).
     if (live) for (const car of this.cars) this._lapLogic(car);
     this._rank();
+    // Finish flashes are deferred to here (W9-15): flashing inside
+    // _lapLogic used last frame's rank, so a photo-finish overtake on the
+    // crossing frame could flash the wrong P-position.
+    if (this._pendingFlashes.length) {
+      for (const f of this._pendingFlashes) this.hud.flash(f.car.playerIndex, f.text, f.sub === null ? `P${f.car.rank}` : f.sub);
+      this._pendingFlashes.length = 0;
+    }
     this._updateDynamic(dt);
 
     // Skid marks and tyre smoke
@@ -373,14 +422,14 @@ export class Race {
         car.lapTimes.push(t); car.bestLap = t;
         car.finished = true; car.finishTime = this.time;
         if (car.isPlayer) {
-          let sub = `P${car.rank}`;
+          let sub = null;   // null = P-position, filled in after _rank() (W9-15)
           if (this.ghost && car.playerIndex === 0) {
             const ref = this.ghostData ? this.ghostData.lapTime : null;
             if (ref) { const d = t - ref; sub = `${d <= 0 ? '' : '+'}${d.toFixed(3)} vs ghost`; }
             if (this.recording) { this.recording.lapTime = t; this.bestRecording = this.recording; this.recording = null; }
           }
           if (!this.attract) this.audio.lap();
-          this.hud.flash(car.playerIndex, `FINISH · ${fmtTime(t)}`, sub);
+          (this._pendingFlashes ||= []).push({ car, text: `FINISH · ${fmtTime(t)}`, sub });
         }
       }
       car.progress = tr.progressAt(car.pos, car.trackIdx);
@@ -421,7 +470,7 @@ export class Race {
       if (car.lap > this.config.laps) {
         car.finished = true;
         car.finishTime = this.time;
-        if (car.isPlayer) this.hud.flash(car.playerIndex, 'FINISH!', `P${car.rank}`);
+        if (car.isPlayer) (this._pendingFlashes ||= []).push({ car, text: 'FINISH!', sub: null });   // rank filled after _rank() (W9-15)
       }
       if (car.isPlayer && car.lap === this.config.laps && !car.finished) this.hud.flash(car.playerIndex, 'FINAL LAP', '');
     }
@@ -447,10 +496,17 @@ export class Race {
    */
   _updateDynamic(dt) {
     if (!this.dynamic || this.state === 'countdown') return;
+    // Exclude finished players while another is still racing (W9-6): a
+    // finished autopilot's progress wraps down each lap, which switched
+    // the lead player and made the timeline pop loop erase the pace
+    // history, jumping every AI gap.
+    const pool = this.players.some(q => !q.finished) ? this.players.filter(q => !q.finished) : this.players;
     let p = null;
-    for (const q of this.players) if (!p || q.progress > p.progress) p = q;
+    for (const q of pool) if (!p || q.progress > p.progress) p = q;
     if (!p) return;
     this.timeline = this.timeline || [];
+    if (this._dynLead && this._dynLead !== p && this._dynLead.finished && !p.finished) this.timeline.length = 0;
+    this._dynLead = p;
     if (this.timeline.length === 0 || this.time - this.timeline[this.timeline.length - 1][0] >= 0.2) {
       // Keep progress monotonic for the binary search: reversing/resetting
       // drops progress, so drop entries at/after it (the latest time the
@@ -516,16 +572,22 @@ export class Race {
     r.setScissorTest(false);
   }
 
-  setPaused(p) { if (p === this.paused) return; this.paused = p; if (p) this.audio.stopEngines(); else if (!this.attract) this._setupAudio(); } // idempotent: a double resume must not stack engine voices
+  setPaused(p) {
+    if (this.disposed || p === this.paused) return;   // never recreate engine voices on a dead race (W9-9)
+    this.paused = p;
+    if (p) this.audio.stopEngines(); else if (!this.attract) this._setupAudio();
+  } // idempotent: a double resume must not stack engine voices
 
   dispose() {
-    this.audio.stopEngines();
-    this.hud.dispose();
-    this.fx.dispose();
-    disposeEnvironment(this.envTex);
-    this.input.setTouchVisible(false);
-    disposeScene(this.scene);
-    releaseShadowTextures(this.renderer);
+    if (this.disposed) return;   // idempotent, and safe on a part-built race (W9-9)
+    this.disposed = true;
+    this.audio?.stopEngines();
+    this.hud?.dispose();
+    this.fx?.dispose();
+    if (this.envTex) disposeEnvironment(this.envTex);
+    this.input?.setTouchVisible(false);
+    if (this.scene) disposeScene(this.scene);
+    if (this.renderer) releaseShadowTextures(this.renderer);
   }
 }
 

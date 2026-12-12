@@ -37,9 +37,13 @@ function settleReady() {
 /** Start loading the asphalt set. Safe to call many times. */
 export function preloadRoadTextures() {
   if (promise) return promise;
-  const loader = new THREE.TextureLoader();
-  const load = (file) => loader.loadAsync(`./assets/textures/${file}`);
+  // A fresh attempt after a failed settle: registrants during the retry
+  // must queue and fire on success, not fire at once with diff:null (W10-7).
+  if (!roadTextures.diff) roadTexturesReady = false;
   promise = (async () => {
+    try {
+    const loader = new THREE.TextureLoader();
+    const load = (file) => loader.loadAsync(`./assets/textures/${file}`);
     // Retry transient failures here: the only caller preloads once and
     // ignores the promise, so clearing it for a later call was dead code.
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -86,6 +90,15 @@ export function preloadRoadTextures() {
     promise = null;   // a later preload call may still retry from scratch
     settleReady();   // settled either way (see the flag's contract above)
     return roadTextures;
+    } catch (e) {
+    // A synchronous throw (loader construction, loadAsync) must not wedge
+    // the loader with a permanently rejected promise and callbacks that
+    // never fire: route it to the same settle path (W10-7).
+    console.warn('[roadtex] asphalt textures failed to load, roads stay flat:', e);
+    promise = null;
+    settleReady();
+    return roadTextures;
+    }
   })();
   return promise;
 }

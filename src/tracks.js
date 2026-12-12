@@ -235,6 +235,27 @@ export const TRACKS = [
       [2514, -497], [2549, -559], [2643, -540], [2760, -516], [2858, -496],
     ],
   },
+  // Dirt rally events (worlddef EVENTS farmrally/bikerally): the control
+  // points are the existing Farm Road / Dirt Bike Loop road points from
+  // worlddef.js, translated to the origin: same shape, no new geometry.
+  // Farm Road is an open road, so it races as a point-to-point stage; the
+  // Dirt Bike Loop is a closed road, so it races as a one-lap circuit.
+  {
+    id: 'farmrally', name: 'Farm Road Rally', theme: 'grass', difficulty: 2, kind: 'stage', open: true, lengthKm: 1.7,
+    desc: 'A short point-to-point run along Farm Road, from the village toward the coast.',
+    width: 10, elevationAmp: 4,
+    points: [
+      [0, 0], [-300, 300], [-600, 700], [-800, 1100], [-900, 1395],
+    ],
+  },
+  {
+    id: 'bikerally', name: 'Dirt Bike Loop Rally', theme: 'grass', difficulty: 3, kind: 'original',
+    desc: 'One tight lap of the Dirt Bike Loop: short straights and constant direction changes.',
+    width: 8, elevationAmp: 3,
+    points: [
+      [0, 0], [100, 100], [150, 0], [100, -100], [0, -150], [-100, -100], [-150, 0], [-100, 100],
+    ],
+  },
 ];
 
 export const THEMES = {
@@ -246,4 +267,13 @@ export const THEMES = {
   city:    { sky: 0x2a1f6e, fog: 0x3b1f6e, skyTop: 0x0a0a30, skyGlow: 0xff4fa8, skyGlowAmt: 0.85, moon: true, sunElev: 26, sunSize: 1.7, sunColor: 0xd6deff, backdrop: 'city', biome: null, ground: 0x1c1d2a, groundAlt: 0x17181f, sun: 0.45, ambient: 0.42, night: true, water: null, buildings: true, road: 0x3a3c52, hills: 2 },
 };
 
-export function getTrack(id) { return TRACKS.find(t => t.id === id) || TRACKS[0]; }
+const _warnedTrackIds = new Set();
+export function getTrack(id) {
+  const track = TRACKS.find(t => t.id === id);
+  if (track) return track;
+  // The silent fallback hid the missing farmrally/bikerally definitions for
+  // two inspection passes (both markers raced Sunrise Speedway): warn once
+  // per unknown id so the next typo is loud, then degrade as before.
+  if (!_warnedTrackIds.has(id)) { _warnedTrackIds.add(id); console.warn(`[tracks] unknown track id ${JSON.stringify(id)}, falling back to ${TRACKS[0].id}`); }
+  return TRACKS[0];
+}

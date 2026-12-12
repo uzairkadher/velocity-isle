@@ -57,7 +57,8 @@ export function loadProfile() {
     if (typeof p.selected !== 'string') p.selected = d.selected;
     p.colorIndex = paintIdx(p.colorIndex) ?? 0;
     p.paint = {};
-    for (const [id, v] of Object.entries(obj(parsed.paint))) { const i = paintIdx(v); if (i !== null && CARS.some(c => c.id === id)) p.paint[id] = i; }
+    // Retired ids kept too: migrateCars transfers their paint to the replacement (like upgrades).
+    for (const [id, v] of Object.entries(obj(parsed.paint))) { const i = paintIdx(v); if (i !== null && (CARS.some(c => c.id === id) || RETIRED_CARS[id])) p.paint[id] = i; }
     p.upgrades = {};
     for (const [id, lv] of Object.entries(obj(parsed.upgrades))) {
       if (!CARS.some(c => c.id === id) && !RETIRED_CARS[id]) continue; // retired kept: migrateCars transfers them
@@ -67,10 +68,16 @@ export function loadProfile() {
     }
     p.series = {};
     for (const [id, st] of Object.entries(obj(parsed.series))) {
+      const series = SERIES.find(s => s.id === id);
+      if (!series) continue; // unknown series: phantom state that re-saves forever
       const o = obj(st), points = Object.create(null); // null-proto: a '__proto__' row stays a row
-      for (const [name, v] of Object.entries(obj(o.points))) if (Number.isFinite(v) && name.length <= 40) points[name] = Math.max(0, Math.min(10000, v));
+      let nPoints = 0;
+      for (const [name, v] of Object.entries(obj(o.points))) if (Number.isFinite(v) && name.length <= 40 && nPoints < 1000) { points[name] = Math.max(0, Math.min(10000, v)); nPoints++; }
+      // event past the end left the series stuck: neither playable nor complete.
+      const rawEvent = Math.floor(nonNeg(o.event));
       p.series[id] = {
-        event: Math.floor(nonNeg(o.event)), points, complete: !!o.complete,
+        event: Math.min(rawEvent, series.events.length), points,
+        complete: !!o.complete || rawEvent >= series.events.length,
         // 0/-5/1.5 would satisfy seriesLock's finalRank <= requireRank and unlock everything
         finalRank: Number.isInteger(o.finalRank) && o.finalRank >= 1 && o.finalRank <= 12 ? o.finalRank : null,
         results: Array.isArray(o.results) ? o.results.filter(r => r && typeof r === 'object' && !Array.isArray(r)).slice(0, 64)
@@ -78,7 +85,8 @@ export function loadProfile() {
       };
     }
     p.bestLaps = {};
-    for (const [k, v] of Object.entries(obj(parsed.bestLaps))) if (Number.isFinite(v) && v > 0) p.bestLaps[k] = v;
+    let nBest = 0;
+    for (const [k, v] of Object.entries(obj(parsed.bestLaps))) if (Number.isFinite(v) && v > 0 && k.length <= 64 && nBest < 1000) { p.bestLaps[k] = v; nBest++; }
     const st = obj(p.stats);
     p.stats = { races: nonNeg(st.races), wins: nonNeg(st.wins), podiums: nonNeg(st.podiums), earned: nonNeg(st.earned) };
     const setIn = obj(p.settings);
@@ -97,7 +105,8 @@ export function loadProfile() {
     hz.xp = nonNeg(hzIn.xp);
     for (const k of ['traps', 'drifts', 'zones', 'events']) {
       hz[k] = {};
-      for (const [id, v] of Object.entries(obj(hzIn[k]))) if (Number.isFinite(v) && id.length <= 64) hz[k][id] = Math.max(0, Math.min(1e6, v));
+      let n = 0;
+      for (const [id, v] of Object.entries(obj(hzIn[k]))) if (Number.isFinite(v) && id.length <= 64 && n < 1000) { hz[k][id] = Math.max(0, Math.min(1e6, v)); n++; }
     }
     for (const k of ['boards', 'discovered', 'treasure']) hz[k] = Array.isArray(hzIn[k])
       ? [...new Set(hzIn[k].filter(v => typeof v === 'string' && v.length <= 64))].slice(0, 1000) : [];
@@ -111,19 +120,50 @@ export function loadProfile() {
 
 /**
  * Swap cars that left the roster for their replacements: the replacement takes over the
- * retired car's upgrades and selection; if the save already has it, the retired car's
- * price is refunded instead.
+ * retired car's upgrades, paint and selection; if the save already has it, the retired
+ * car's price is refunded instead.
  */
 function migrateCars(p) {
   const owned = [];
+  const carsIn = p.cars || [];
+  // Two retired cars can map to one replacement (proto + hyper -> fiamma):
+  // the cheaper converts and the dearer refunds, whichever order the save
+  // lists them in, so the same garage is always worth the same coins.
+  // Upgrades/paint come from the converting car, or a refunded sibling if
+  // the converting car has none, so progress is not lost either way.
+  const byTarget = new Map(); // replacement id -> [retired ids present, deduped]
+  for (const id of carsIn) {
+    const r = RETIRED_CARS[id];
+    if (!r) continue;
+    if (!byTarget.has(r.to)) byTarget.set(r.to, []);
+    if (!byTarget.get(r.to).includes(id)) byTarget.get(r.to).push(id);
+  }
+  const converter = new Map(); // replacement id -> retired id that becomes it (absent: all refund)
+  const carry = new Map();     // replacement id -> { upgrades, paint } to transfer
+  for (const [to, ids] of byTarget) {
+    if (carsIn.includes(to)) continue; // already owns the replacement: every retired car refunds
+    const conv = ids.reduce((a, b) => (RETIRED_CARS[b].price < RETIRED_CARS[a].price ? b : a));
+    converter.set(to, conv);
+    const upSrc = [conv, ...ids].find(id => p.upgrades && p.upgrades[id]);
+    const paintSrc = [conv, ...ids].find(id => p.paint && p.paint[id] !== undefined);
+    carry.set(to, {
+      upgrades: upSrc ? p.upgrades[upSrc] : null,
+      paint: paintSrc ? p.paint[paintSrc] : undefined,
+    });
+  }
   const seenRetired = new Set(); // a duplicated retired id must not refund twice
-  for (const id of p.cars || []) {
+  for (const id of carsIn) {
     if (RETIRED_CARS[id]) { if (seenRetired.has(id)) continue; seenRetired.add(id); }
     const r = RETIRED_CARS[id];
     if (!r) { if (!owned.includes(id) && CARS.some(c => c.id === id)) owned.push(id); continue; }
-    if (owned.includes(r.to) || (p.cars || []).includes(r.to)) p.money += r.price;
-    else { owned.push(r.to); if (p.upgrades && p.upgrades[id] && !p.upgrades[r.to]) p.upgrades[r.to] = p.upgrades[id]; }
+    if (converter.get(r.to) === id) {
+      owned.push(r.to);
+      const c = carry.get(r.to);
+      if (c.upgrades && !(p.upgrades && p.upgrades[r.to])) { p.upgrades = p.upgrades || {}; p.upgrades[r.to] = c.upgrades; }
+      if (c.paint !== undefined && !(p.paint && p.paint[r.to] !== undefined)) { p.paint = p.paint || {}; p.paint[r.to] = c.paint; }
+    } else p.money += r.price;
     if (p.upgrades) delete p.upgrades[id];
+    if (p.paint) delete p.paint[id];
   }
   if (!owned.length) owned.push(CARS[0].id);
   p.cars = owned;
@@ -131,6 +171,10 @@ function migrateCars(p) {
   if (!owned.includes(p.selected)) p.selected = owned[0];
   p.upgrades = p.upgrades || {};
   for (const id of owned) p.upgrades[id] = p.upgrades[id] || { engine: 0, tires: 0, brakes: 0, aero: 0 };
+  // Paint only ever set on an owned car; drop entries for cars not owned
+  // (retired leftovers, hostile saves) so they cannot re-save forever.
+  p.paint = p.paint || {};
+  for (const id of Object.keys(p.paint)) if (!owned.includes(id)) delete p.paint[id];
   return p;
 }
 
@@ -141,6 +185,10 @@ export function saveProfile(p) {
 export function resetProfile() { try { storage().removeItem(KEY); storage().removeItem(OLD_KEY); } catch (e) { /* ignore */ } return defaultProfile(); } // OLD too, or the pre-rename save resurrects on next boot
 
 export function seriesState(profile, id) {
+  profile.series = profile.series || {};
+  // Unknown id: hand back a fresh transient state instead of creating (and
+  // later saving) phantom series state for any string.
+  if (!SERIES.some(s => s.id === id)) return { event: 0, points: Object.create(null), complete: false, finalRank: null, results: [] };
   if (!profile.series[id]) profile.series[id] = { event: 0, points: Object.create(null), complete: false, finalRank: null, results: [] };
   const st = profile.series[id];
   if (!st.points || typeof st.points !== 'object') st.points = Object.create(null);
@@ -163,7 +211,9 @@ export function isSeriesUnlocked(profile, series) { return !seriesLock(profile, 
 
 export function playerStats(profile, carId = profile.selected) {
   const car = getCar(carId);
-  return effectiveStats(car, profile.upgrades[carId] || {});
+  // car.id, not carId: an unknown id falls back to the classic, and must not
+  // pick up phantom upgrades stored under the unknown id.
+  return effectiveStats(car, (profile.upgrades && profile.upgrades[car.id]) || {});
 }
 
 export function canBuyUpgrade(profile, carId, upId) {
@@ -180,7 +230,7 @@ export function canBuyUpgrade(profile, carId, upId) {
 
 /**
  * Buy an upgrade level. Returns { ok, cloudOk }: ok is whether the purchase
- * went through (false = already maxed or not enough credits); cloudOk is
+ * went through (false = already maxed or not enough coins); cloudOk is
  * whether the save reached the cloud — a cloud failure still keeps the
  * purchase in the local fallback copy, and the caller must say so (VEL-AUD-001).
  */
@@ -200,7 +250,7 @@ export function paintOf(profile, carId = profile.selected) {
   return Number.isInteger(idx) && idx >= 0 && idx < PLAYER_COLORS.length ? idx : 0;
 }
 
-/** Respray a car you own: PAINT_COST credits. Returns { ok, cloudOk } (see buyUpgrade):
+/** Respray a car you own: PAINT_COST coins. Returns { ok, cloudOk } (see buyUpgrade):
  * ok is false (and nothing changes) if it is already that colour or you can't pay. */
 export function setPaint(profile, carId, index) {
   if (!profile.cars?.includes(carId) || !Number.isInteger(index) || index < 0 || index >= PLAYER_COLORS.length) return { ok: false, cloudOk: true };
@@ -284,12 +334,14 @@ export function applyCareerResult(profile, seriesId, results) {
     summary.finalRank = Number.isInteger(st.finalRank) && st.finalRank >= 1 ? st.finalRank : null;
     return summary;
   }
-  const seen = new Set();
+  const seen = new Set(), seenRanks = new Set();
   for (const r of results) {
-    if (!r || !Number.isInteger(r.rank) || r.rank < 1 || r.rank > series.prize.length) continue;
+    if (seen.size >= series.prize.length) break; // a field larger than the prize table is invented entries
+    if (!r || !Number.isInteger(r.rank) || r.rank < 1 || r.rank > series.prize.length || seenRanks.has(r.rank)) continue;
     const name = r.isPlayer ? profile.name : r.name;
     if (typeof name !== 'string' || !name || seen.has(name)) continue;
     seen.add(name);
+    seenRanks.add(r.rank);
     const pts = POINTS[r.rank - 1] || 0;
     st.points[name] = (st.points[name] || 0) + pts;
     if (r.isPlayer) {
@@ -326,6 +378,8 @@ export function applyCareerResult(profile, seriesId, results) {
 }
 
 export function restartSeries(profile, seriesId) {
+  if (!SERIES.some(s => s.id === seriesId)) return true; // unknown id: no phantom state, nothing to save
+  profile.series = profile.series || {};
   profile.series[seriesId] = { event: 0, points: Object.create(null), complete: false, finalRank: null, results: [] };
   return saveProfile(profile); // VEL-AUD-001: the caller reports a failed cloud save
 }

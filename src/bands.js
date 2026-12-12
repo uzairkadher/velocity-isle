@@ -40,8 +40,13 @@ export function loopCycle(L, cycle = 48) {
  * Bands fade out between o.near and o.far metres from the road.
  */
 export function bandMaterial(mat, o = {}) {
+  // Applying twice would prepend the attribute declarations twice and the
+  // program would fail to compile; the first application wins (W10-11).
+  if (mat.userData?.banded) return mat;
   const near = isFinite(o.near) ? o.near : 70;
-  const far = isFinite(o.far) && o.far > near ? o.far : near + 40;
+  // far at least 0.1 past near, so the formatted GLSL edges can never
+  // collapse to equal values (smoothstep with equal edges is undefined).
+  const far = isFinite(o.far) && o.far > near ? Math.max(o.far, near + 0.1) : near + 40;
   // a NaN/Infinity lift used to be baked straight into the fragment shader
   const lift = Number.isFinite(o.lift) ? Math.min(5, Math.max(-0.9, o.lift)) : 0.7;
   const flat = Array.isArray(o.colors) && o.colors.length >= 2;
@@ -49,14 +54,14 @@ export function bandMaterial(mat, o = {}) {
   const prevCompile = mat.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile ? mat.onBeforeCompile : null;
   const prevKey = mat.customProgramCacheKey !== THREE.Material.prototype.customProgramCacheKey ? mat.customProgramCacheKey : null;
   mat.onBeforeCompile = (sh) => {
-    if (prevCompile) prevCompile(sh);
+    if (prevCompile) prevCompile.call(mat, sh);   // method invocation, as three.js calls it (W10-11)
     sh.uniforms.uBandA = { value: new THREE.Color(flat ? o.colors[0] : 0xffffff) };
     sh.uniforms.uBandB = { value: new THREE.Color(flat ? o.colors[1] : 0xffffff) };
     sh.vertexShader = 'attribute float aBand;\nattribute float aBandDist;\nvarying float vBand;\nvarying float vBandDist;\n' +
       sh.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\n  vBand = aBand; vBandDist = aBandDist;');
     sh.fragmentShader = 'uniform vec3 uBandA;\nuniform vec3 uBandB;\nvarying float vBand;\nvarying float vBandDist;\n' +
       sh.fragmentShader.replace('#include <color_fragment>', `#include <color_fragment>
-  float bandOn = step(0.0, vBand) * (1.0 - smoothstep(${near.toFixed(1)}, ${far.toFixed(1)}, vBandDist));
+  float bandOn = step(0.0, vBand) * (1.0 - smoothstep(${near.toFixed(3)}, ${far.toFixed(3)}, vBandDist));
   ${flat ? 'diffuseColor.rgb = mix(uBandB, uBandA, bandOn);' : `
   // the same step as the flat bands, in linear colour: darker ground gets lighter bands,
   // pale ground (snow, sand, concrete) darker ones
@@ -66,7 +71,8 @@ export function bandMaterial(mat, o = {}) {
   };
   // baked near/far/lift are part of the program, so they belong in the cache key too:
   // two band materials with different fade distances must not share one compiled program
-  mat.customProgramCacheKey = () => `${prevKey ? prevKey() + '+' : ''}bands-${flat ? 'flat' : 'lift'}-${near.toFixed(1)}-${far.toFixed(1)}-${lift.toFixed(3)}`;
+  mat.customProgramCacheKey = () => `${prevKey ? prevKey.call(mat) + '+' : ''}bands-${flat ? 'flat' : 'lift'}-${near.toFixed(3)}-${far.toFixed(3)}-${lift.toFixed(3)}`;
+  mat.userData.banded = true;
   mat.needsUpdate = true;
   return mat;
 }

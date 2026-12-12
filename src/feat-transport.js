@@ -33,7 +33,7 @@ export const TRANSPORT_FOOTPRINTS = [
   { x: 1900, z: 900, r: 60, label: 'Isle Freight Yard' },
   { x: 700, z: -2300, r: 25, label: 'Abandoned tunnel (west)' },
   { x: -500, z: -2600, r: 25, label: 'Abandoned tunnel (north)' },
-  { x: -904, z: 1785, r: 22, label: 'Roundabout: Velocity Hwy x Millbrook Lane' },
+  { x: -904, z: 1785, r: 22, label: 'Roundabout: Velocity Highway x Millbrook Lane' },
   { x: 1525, z: 760, r: 22, label: 'Roundabout: City Bypass x Sunflower Lane' },
   { x: 1, z: 500, r: 30, label: 'Toll plaza (highway x spine)' },
   { x: 1499, z: 600, r: 30, label: 'Toll plaza (north of city)' },
@@ -43,6 +43,7 @@ export const TRANSPORT_FOOTPRINTS = [
   { x: 2400, z: -1000, r: 170, label: 'Dirt Bike Loop' },
   { x: 600, z: -2000, r: 25, label: 'Cable car base station' },
   { x: 950, z: -2500, r: 40, label: 'Cable car summit / summit helipad' },
+  { x: 950, z: -2500, r: 18, label: 'Summit helipad' },
   { x: 0, z: -1300, r: 25, label: 'Funicular base' },
   { x: -200, z: -1500, r: 25, label: 'Funicular top (West Peak)' },
   { x: 1650, z: 1900, r: 18, label: 'Hospital helipad' },
@@ -190,6 +191,7 @@ export function buildTransport(scene, W, THREE) {
     if (_prevTransportGroup.parent) _prevTransportGroup.parent.remove(_prevTransportGroup);
     const seen = new Set();
     _prevTransportGroup.traverse((o) => {
+      if (o.isInstancedMesh) o.dispose();   // instanceMatrix GPU buffer (W3-12)
       if (o.geometry && !seen.has(o.geometry)) { seen.add(o.geometry); o.geometry.dispose(); }
       const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
       for (const m of mats) if (!seen.has(m)) { seen.add(m); if (m.map && !seen.has(m.map)) { seen.add(m.map); m.map.dispose(); } m.dispose(); }
@@ -794,29 +796,40 @@ export function buildTransport(scene, W, THREE) {
       const height = tp.y - tp.groundY;
       towerTops.push({ x: tp.x, z: tp.z, topY: tp.y, groundY: tp.groundY, height });
       const tower = new THREE.Group();
+      // Legs along the track (local z), not across it (W3-2/W3-3): cabins
+      // run on twin cables offset +/-1.6 m laterally, so cross-track legs
+      // at +/-1.4 both clipped the cabin roof and blocked the offset path.
+      // Legs at x 0 clear both cabin inner edges (+/-0.4) by 0.15 m.
       for (const side of [1, -1]) {
         const leg = box(0.5, height, 0.5, mat('tower', { color: 0x6b6f76, metalness: 0.6, roughness: 0.4 }));
-        leg.position.set(side * 1.4, height / 2, 0); tower.add(leg);
+        leg.position.set(0, height / 2, side * 1.4); tower.add(leg);
       }
       const arm = box(4.5, 0.5, 0.5, mat('tower', { color: 0x6b6f76, metalness: 0.6, roughness: 0.4 }));
       arm.position.y = height; tower.add(arm);
       const cross = box(0.4, 3, 0.4, mat('tower', { color: 0x6b6f76, metalness: 0.6, roughness: 0.4 }));
-      cross.position.y = Math.max(2, height - 2); cross.rotation.z = 0.5; tower.add(cross);
+      cross.position.y = Math.max(2, height - 2); cross.rotation.x = 0.5; tower.add(cross);
       tower.position.set(tp.x, tp.groundY, tp.z);
       tower.rotation.y = Math.atan2(ux, uz);
       g.add(tower);
     }
-    // cable: thin cylinders between consecutive tops
+    // Twin cables offset +/-1.6 m laterally (W3-2): the two cabins used to
+    // share one centreline and pass through each other twice per period.
+    // Centre separation 3.2 m clears the 2.4 m cabin roofs by 0.8 m.
     const cableMat = mat('cable', { color: 0x222226, metalness: 0.7, roughness: 0.4 });
     const cablePts = tops.map(p => ({ x: p.x, y: p.y, z: p.z }));
-    for (let i = 0; i < cablePts.length - 1; i++) {
-      const a = cablePts[i], b = cablePts[i + 1];
-      const cl = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
-      const cable = cyl(0.06, 0.06, cl, cableMat, 5);
-      cable.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
-      cable.lookAt(b.x, b.y, b.z);
-      cable.rotateX(Math.PI / 2);
-      g.add(cable);
+    const latN = { x: -uz, z: ux };   // lateral unit to the cable direction
+    const offsetPts = (lat) => cablePts.map(p => ({ x: p.x + latN.x * lat, y: p.y, z: p.z + latN.z * lat }));
+    for (const lat of [-1.6, 1.6]) {
+      const pts = offsetPts(lat);
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const cl = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+        const cable = cyl(0.06, 0.06, cl, cableMat, 5);
+        cable.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+        cable.lookAt(b.x, b.y, b.z);
+        cable.rotateX(Math.PI / 2);
+        g.add(cable);
+      }
     }
     // stations: hut beside the endpoint (8 m lateral), sign beside the hut
     const stationHut = (ex, ez, label) => {
@@ -835,11 +848,12 @@ export function buildTransport(scene, W, THREE) {
     };
     const baseHut = stationHut(base.x, base.z, 'CABLE CAR BASE');
     const summitHut = stationHut(summit.x, summit.z, 'SUMMIT STATION');
-    // gondolas: 2 cabins sliding along the cable path (animated in updateTransport)
+    // gondolas: 2 cabins, one per offset cable (animated in updateTransport)
     const path = makePath(cablePts);
     const gondolaMat = mat('gondola', { color: 0xd23f2e, metalness: 0.3, roughness: 0.5 });
     anim.gondolas = [];
-    [0, 0.5].forEach((phase) => {
+    [0, 0.5].forEach((phase, gi) => {
+      const cabPath = makePath(offsetPts(gi === 0 ? -1.6 : 1.6));
       const cab = new THREE.Group();
       const hanger = box(0.18, 1.6, 0.18, mat('gondolahanger', { color: 0x333333, metalness: 0.6, roughness: 0.4 }));
       hanger.position.y = -0.8; cab.add(hanger);
@@ -851,7 +865,7 @@ export function buildTransport(scene, W, THREE) {
       roofG.position.y = -1.55; cab.add(roofG);
       cab.userData.transportAnim = 'gondola';
       g.add(cab);
-      anim.gondolas.push({ obj: cab, path, s: phase * path.total, dir: 1, speed: 2.5, _p: {} });
+      anim.gondolas.push({ obj: cab, path: cabPath, s: phase * cabPath.total, dir: 1, speed: 2.5, _p: {} });
     });
     summary.cableCar = {
       base: { x: base.x, z: base.z, y: +by.toFixed(1) },
@@ -949,9 +963,14 @@ export function buildTransport(scene, W, THREE) {
         const h = W.terrainHeight(ex, ez);
         mn = Math.min(mn, h); mx = Math.max(mx, h);
       }
-      const top = Math.max(sgm.ay, sgm.by) + 0.14, bottom = mn - 0.1;
-      const strip = box(len + 0.3, top - bottom, 12, asphalt);
-      strip.position.set((sgm.ax + sgm.bx) / 2, (top + bottom) / 2, z);
+      // Top face plane passes ay+0.14 -> by+0.14 (W3-9): the old centre
+      // (max+0.14) raised the surface |dy|/2 and buried the finish checker.
+      // Skirt bottom extends |dy|/2 extra so the pitched underside still
+      // reaches below the lowest sampled edge terrain.
+      const topMid = (sgm.ay + sgm.by) / 2 + 0.14;
+      const bottom = mn - 0.1 - Math.abs(sgm.by - sgm.ay) / 2;
+      const strip = box(len + 0.3, topMid - bottom, 12, asphalt);
+      strip.position.set((sgm.ax + sgm.bx) / 2, (topMid + bottom) / 2, z);
       strip.rotation.z = Math.atan2(sgm.by - sgm.ay, sgm.bx - sgm.ax);
       g.add(strip);
     }
@@ -966,13 +985,22 @@ export function buildTransport(scene, W, THREE) {
         if (!byRoad.has(id) || Math.abs(smp.p.z - z) < Math.abs(byRoad.get(id).p.z - z)) byRoad.set(id, smp);
       }
       for (const [id, smp] of byRoad) {
-        const paint = box(smp.hw * 2 + 4, 0.08, 14, mat('dragcross', { color: 0xf2f2f2, roughness: 0.8 }));
+        // Paint depth covers the strip intersection along the road:
+        // 12 m strip / sin(angle to strip axis), capped for shallow angles.
+        const sinA = Math.max(0.2, Math.abs(Math.cos(smp.heading)));
+        const paint = box(smp.hw * 2 + 4, 0.08, Math.min(64, 12 / sinA + 4), mat('dragcross', { color: 0xf2f2f2, roughness: 0.8 }));
         paint.position.set(smp.p.x, Math.max(smp.p.y, W.terrainHeight(smp.p.x, z)) + 0.22, z);
         paint.rotation.y = smp.heading;
         g.add(paint);
         const tx2 = Math.sin(smp.heading), tz2 = Math.cos(smp.heading);
+        const nx2 = tz2, nz2 = -tx2;
         for (const dir of [1, -1]) {
-          const sx2 = smp.p.x + tx2 * dir * (smp.hw + 14), sz2 = z + tz2 * dir * (smp.hw + 14);
+          // Beyond the strip edge along the road AND on the shoulder
+          // (lateral hw+3), offset from the sample point (W3-9); the old
+          // signs stood on the road centreline.
+          const along = 6 / sinA + 8;
+          const sx2 = smp.p.x + tx2 * dir * along + nx2 * (smp.hw + 3);
+          const sz2 = smp.p.z + tz2 * dir * along + nz2 * (smp.hw + 3);
           g.add(H.makeSign('DRAG STRIP XING', sx2, W.terrainHeight(sx2, sz2), sz2, smp.heading + (dir > 0 ? Math.PI : 0), { w: 4.4, h: 1.1, bg: '#111111', fg: '#ffd23f' }));
         }
         dragCrossings.push({ road: id, x: +smp.p.x.toFixed(1), z, hw: smp.hw, marked: true });
@@ -1191,6 +1219,23 @@ export function buildTransport(scene, W, THREE) {
     const spot = findClearSpot(rx, rz);
     pad.x = spot.x; pad.z = spot.z;
     const y = W.terrainHeight(spot.x, spot.z);
+    // Support skirt on sloped pads (W3-4): the summit disc edge floated
+    // ~35 m over terrain on the downhill side. Tapered skirt from the disc
+    // down below the lowest sampled edge terrain; centre/coords unchanged
+    // so the parked heli and cable-summit offset stay consistent. Flat
+    // pads (hospital/city) get no skirt.
+    let edgeMin = Infinity;
+    for (let k = 0; k < 16; k++) {
+      const a = k / 16 * Math.PI * 2;
+      edgeMin = Math.min(edgeMin, W.terrainHeight(spot.x + Math.cos(a) * 9, spot.z + Math.sin(a) * 9));
+    }
+    if (y - edgeMin > 1) {
+      const skirtTop = y + 0.05, skirtBottom = edgeMin - 0.5;
+      const skirt = new THREE.Mesh(new THREE.CylinderGeometry(9, 10.5, skirtTop - skirtBottom, 32), concrete);
+      skirt.position.set(spot.x, (skirtTop + skirtBottom) / 2, spot.z);
+      skirt.name = 'helipad-skirt';
+      g.add(skirt);
+    }
     const disc = new THREE.Mesh(new THREE.CylinderGeometry(9, 9, 0.15, 32), asphalt);
     disc.position.set(spot.x, y + 0.05, spot.z); g.add(disc);
     const hPlane = new THREE.Mesh(new THREE.PlaneGeometry(18, 18),
@@ -1264,6 +1309,8 @@ export function buildTransport(scene, W, THREE) {
     else TRANSPORT_FOOTPRINTS.push({ x: +x.toFixed(1), z: +z.toFixed(1), r: r || 25, label });
   };
   setFP('Velocity Central Station', summary.station.x, summary.station.z, 45);
+  if (summary.abandonedTunnels[0]) setFP('Abandoned tunnel (west)', summary.abandonedTunnels[0].x, summary.abandonedTunnels[0].z, 25);
+  if (summary.abandonedTunnels[1]) setFP('Abandoned tunnel (north)', summary.abandonedTunnels[1].x, summary.abandonedTunnels[1].z, 25);
   setFP('Isle Freight Yard', summary.yard.x, summary.yard.z, 60);
   for (const rb of summary.roundabouts) setFP(`Roundabout: ${rb.label}`, rb.x, rb.z, 22);
   if (summary.tolls[0]) setFP('Toll plaza (highway x spine)', summary.tolls[0].x, summary.tolls[0].z, 30);

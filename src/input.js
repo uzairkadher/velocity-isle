@@ -16,8 +16,10 @@ function computeIsTouch() {
   if (typeof matchMedia === 'function') {
     const coarse = matchMedia('(pointer: coarse)').matches;
     const small = Math.min(window.screen?.width || 0, window.screen?.height || 0) < 1100;
-    if (coarse && small) return true;
-    if (!coarse) return false;
+    // Coarse + large screen is a touch monitor / all-in-one: desktop, like a
+    // touchscreen laptop. Only the no-matchMedia fallback below may use the
+    // legacy touch-points check.
+    return coarse && small;
   }
   return ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
 }
@@ -114,10 +116,9 @@ export class Input {
     onWin('keyup', (e) => this.keys.delete(e.code));
     onWin('blur', () => { this.keys.clear(); this.pressed.clear(); });
     this.padPressed = new Map();
-    this.padSeen = new Set(); // pads read this frame; their edge state latches in endFrame()
     const announce = () => window.dispatchEvent(new CustomEvent('controls-changed', { detail: connectedPads() }));
     onWin('gamepadconnected', (e) => { console.info('[gamepad] connected:', e.gamepad && e.gamepad.id, 'index', e.gamepad && e.gamepad.index); announce(); });
-    onWin('gamepaddisconnected', (e) => { console.info('[gamepad] disconnected:', e.gamepad && e.gamepad.id); announce(); });
+    onWin('gamepaddisconnected', (e) => { console.info('[gamepad] disconnected:', e.gamepad && e.gamepad.id); if (e.gamepad) { this.padPressed.delete(`${e.gamepad.index}:start`); this.padPressed.delete(`${e.gamepad.index}:y`); } announce(); });
     // Some browsers only surface a pad after its first button press; poll lightly as a fallback.
     this._padSig = '';
     this._padTimer = setInterval(() => {
@@ -146,14 +147,17 @@ export class Input {
     // pause/reset on the first race frame.
     try {
       const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-      for (let i = 0; i < (pads?.length || 0); i++) {
+      const len = pads?.length || 0;
+      // Drop latch entries past the (possibly shrunk) pad list, or a pad later
+      // appearing at that index with Start held fires instead of seeding.
+      for (const k of this.padPressed.keys()) if (parseInt(k, 10) >= len) this.padPressed.delete(k);
+      for (let i = 0; i < len; i++) {
         const pad = pads[i];
-        if (!pad) { this.padPressed.delete(`${i}:start`); this.padPressed.delete(`${i}:y`); continue; }
+        if (!pad || pad.connected === false) { this.padPressed.delete(`${i}:start`); this.padPressed.delete(`${i}:y`); continue; }
         this.padPressed.set(`${i}:start`, !!pad.buttons[9]?.pressed);
         this.padPressed.set(`${i}:y`, !!pad.buttons[3]?.pressed);
       }
     } catch (e) { /* no gamepad API */ }
-    this.padSeen.clear();
   }
 
   justPressed(code) { return this.pressed.has(code); }
@@ -179,7 +183,6 @@ export class Input {
       for (let i = 0; i < (pads?.length || 0); i++) {
         const pad = pads[i];
         if (!pad || pad.connected === false) continue;
-        this.padSeen.add(i);
         if (!this.padPressed.has(`${i}:start`)) {
           this.padPressed.set(`${i}:start`, !!pad.buttons[9]?.pressed);
           this.padPressed.set(`${i}:y`, !!pad.buttons[3]?.pressed);
@@ -204,7 +207,7 @@ export class Input {
     }
 
     const pad = padIndex >= 0 ? this.gamepad(padIndex) : null;
-    if (pad) {
+    if (pad && pad.connected !== false) {
       const ax = pad.axes[0] || 0;
       if (Math.abs(ax) > 0.12) out.steer = Math.abs(ax) > Math.abs(out.steer) ? ax : out.steer;
       const rt = pad.buttons[7] ? pad.buttons[7].value : 0;
@@ -215,7 +218,6 @@ export class Input {
       out.nitro = out.nitro || !!pad.buttons[4]?.pressed; // LB
       // Edge vs last frame's latched state; read() must not consume it, or
       // the first reader each frame (the pause poll) eats reset for the rest.
-      this.padSeen.add(padIndex);
       // First read of a pad (endFrame may not have run in the menu): seed the
       // latch from the current state so a button already held is not an edge.
       if (!this.padPressed.has(`${padIndex}:start`)) {
@@ -506,6 +508,7 @@ export class Input {
   _resetTouchState() {
     this._steerPtr = null; this._pedalPtrs.clear(); this._tiltBrake.clear(); this._turns = []; this._mid.clear();
     this.touch.throttle = 0; this.touch.brake = 0; this.touch.steer = 0; this.touch.handbrake = false; this.touch.nitro = false;
+    this.touch.reset = false; this.touch.pause = false; this._brakeStop = false;
     this._setGear('N', false);
   }
 
@@ -668,6 +671,9 @@ export class Input {
     for (const [type, fn] of this._winHandlers || []) window.removeEventListener(type, fn);
     this._winHandlers = [];
     if (this._padTimer) { clearInterval(this._padTimer); this._padTimer = null; }
+    this.keys.clear(); this.pressed.clear(); this.padPressed.clear();
+    this.touchVisible = false;
+    if (this._els) this._resetTouchState(); else Object.assign(this.touch, { throttle: 0, brake: 0, steer: 0, handbrake: false, reset: false, pause: false, nitro: false });
     this.touchEl?.remove();
     document.body.classList.remove('touch-ui', 'tc-thumbs');
   }
@@ -764,7 +770,8 @@ export class Input {
   _gearPedals() {
     const t = this.touch;
     let thr = 0, brk = 0;
-    const braking = [...this._mid.values()].includes('brake');
+    let braking = false;
+    for (const v of this._mid.values()) if (v === 'brake') { braking = true; break; }
     if (braking) {
       if (this._brakeStop) { if (this.vf < -0.3) thr = 1; }  // pressed while reversing: just stop
       else brk = 1;                                          // brake, and reverse once stopped
@@ -777,10 +784,12 @@ export class Input {
     const t = this.touch, p = this.touchPrefs;
     if (p.steer === 'thumbs') {
       t.steer = this._turns.length ? this._turns[this._turns.length - 1].dir : 0;
-      t.handbrake = [...this._mid.values()].includes('drift');
-      t.nitro = [...this._mid.values()].includes('nitro');
+      let drift = false, nitro = false, brake = false;
+      for (const v of this._mid.values()) { if (v === 'drift') drift = true; else if (v === 'nitro') nitro = true; else if (v === 'brake') brake = true; }
+      t.handbrake = drift;
+      t.nitro = nitro;
       for (const z of this._els.turns) z.classList.toggle('on', this._turns.length > 0 && +z.dataset.dir === t.steer);
-      for (const b of this._els.mid) b.classList.toggle('on', [...this._mid.values()].includes(b.dataset.m));
+      for (const b of this._els.mid) b.classList.toggle('on', b.dataset.m === 'drift' ? drift : b.dataset.m === 'nitro' ? nitro : brake);
       this._gearPedals();
       return;
     }

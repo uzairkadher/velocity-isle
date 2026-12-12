@@ -205,6 +205,17 @@ export class HorizonHUD {
       q.prompt.classList.remove('hidden');
       // on a touch screen the prompt itself is the button
       const touch = document.body.classList.contains('touch-ui');
+      // Cache the built HTML keyed by everything it can show (W4-7): prompt,
+      // touch wording, XP (series level lock), event best, series progress.
+      // seriesStatus/escaping then run only when one of those changes, not
+      // every frame the prompt is up. _domCache resets in show() with the DOM.
+      // all series progress, not just this one: a lock can depend on the required series
+      const ssSig = e.kind === 'series'
+        ? Object.entries(hz.profile.series || {}).map(([k, v]) => `${k}:${v.event}/${v.complete ? 1 : 0}/${v.finalRank ?? ''}`).join(',')
+        : '';
+      const promptKey = `${e.id}|${touch ? 1 : 0}|${hz.prog.xp}|${hz.prog.events[e.id] || ''}|${ssSig}`;
+      if (cache.promptKey !== promptKey) {
+      cache.promptKey = promptKey;
       const key = touch ? '<kbd class="tap">Tap</kbd>' : '<kbd>Enter</kbd>';
       let html;
       if (e.kind === 'garage') html = e.type === 'dealer' ? `${key} Browse cars at <b>${escapeHtml(e.name)}</b> · buy and drive away`
@@ -216,6 +227,7 @@ export class HorizonHUD {
           : `${key} <b>${escapeHtml(e.name)}</b> · ${escapeHtml(st.text)}${st.next ? ` · next: ${escapeHtml(st.nextName || '')}` : ''}`;
       } else html = `${key} Start <b>${escapeHtml(e.name)}</b> · ${e.track.kind === 'stage' ? 'point-to-point stage' : `${e.laps} laps`} · ${e.ai} rivals${hz.prog.events[e.id] ? ` · best P${hz.prog.events[e.id]}` : ''}`;
       if (cache.promptHtml !== html) { cache.promptHtml = html; q.prompt.innerHTML = html; }
+      }
     } else q.prompt.classList.add('hidden');
     this.el.classList.toggle('has-prompt', !!hz.prompt);
     this.el.classList.toggle('has-zone', !!this.live || q.msg.classList.contains('show'));
