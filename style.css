@@ -62,7 +62,7 @@ canvas#game { position: fixed; inset: 0; width: 100%; height: 100%; display: blo
 .screen:not(.transparent) { background: rgba(10, 20, 26, 0.5); }
 .screen.empty { display: none; }
 
-.panel { background: var(--panel); border: 1px solid var(--panel-border); border-radius: 16px; padding: 28px 32px; width: min(920px, 100%); max-height: calc(100vh - 48px); overflow: auto; }
+.panel { background: var(--panel); border: 1px solid var(--panel-border); border-radius: 16px; padding: 28px 32px; width: min(920px, 100%); max-height: calc(100vh - 48px); max-height: calc(100dvh - 48px); overflow: auto; }
 /* the main menu stays see-through so the live demo behind it shows: compact panel, no full-screen sheet */
 .panel.mainmenu { background: rgba(10, 20, 26, 0.80); }
 /* every panel's final action row stays pinned to the bottom of the panel, so the
@@ -104,7 +104,7 @@ button .hint { color: var(--muted); font-weight: 400; font-size: 13px; }
 
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }
 .field label { font-size: 12px; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); }
-select, input[type=text], input[type=range] { font: inherit; color: var(--text); background: rgba(255,255,255,.06); border: 1px solid var(--panel-border); border-radius: 12px; padding: 10px 12px; font-size: 15px; }
+select, input[type=text], input[type=range] { font: inherit; color: var(--text); background: rgba(255,255,255,.06); border: 1px solid var(--panel-border); border-radius: 12px; padding: 10px 12px; font-size: 16px; } /* 16px: iOS Safari auto-zooms smaller inputs */
 select option { color: #111; }
 input[type=range] { padding: 0; accent-color: var(--accent); }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -172,7 +172,7 @@ kbd { font-family: "Instrument Sans", sans-serif; font-weight: 700; background: 
 .hud .dmg-bar i { display: block; height: 100%; background: #ff3b30; transition: width .2s; }
 .hud .wanted-bar { margin-top: 4px; text-align: right; font-size: 13px; font-weight: 700; color: #ff3b30; letter-spacing: 1px; min-height: 15px; }
 .hud .name { font-size: 12px; text-transform: uppercase; letter-spacing: .2em; color: rgba(255,255,255,.8); text-shadow: 0 2px 8px rgba(0,0,0,.6); }
-.hud .msg { position: absolute; left: 50%; top: 72px; transform: translateX(-50%); font-size: 28px; font-weight: 900; font-style: italic; text-shadow: 0 4px 16px rgba(0,0,0,.7); white-space: nowrap; opacity: 0; transition: opacity .3s; text-align: center; }
+.hud .msg { position: absolute; left: 50%; top: 72px; transform: translateX(-50%); font-size: 28px; font-weight: 900; font-style: italic; text-shadow: 0 4px 16px rgba(0,0,0,.7); white-space: normal; max-width: calc(100vw - 24px); opacity: 0; transition: opacity .3s; text-align: center; }
 .hud .msg.show { opacity: 1; }
 .hud .msg .sub { display: block; font-size: 14px; font-weight: 600; color: var(--accent); font-style: normal; letter-spacing: .1em; }
 .hud .wrong { position: absolute; left: 50%; top: 40%; transform: translateX(-50%); color: var(--bad); font-weight: 900; font-size: 28px; text-shadow: 0 2px 10px #000; }
@@ -212,6 +212,7 @@ kbd { font-family: "Instrument Sans", sans-serif; font-weight: 700; background: 
 .ad-veil-sub { margin-top: 6px; color: var(--muted); font-size: 14px; }
 @keyframes adspin { to { transform: rotate(360deg); } }
 @keyframes fadein { from { opacity: 0; transform: translate(-50%, 10px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@keyframes fadein-plain { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 .footer-note { color: var(--muted); font-size: 12px; margin-top: 16px; display: flex; flex-direction: column; gap: 6px; }
 .footer-note a { color: var(--accent-2); font-size: 13px; font-weight: 600; text-decoration: none; align-self: flex-start; padding: 4px 0; }
 .footer-note a:hover, .footer-note a:focus-visible { color: #fff; text-decoration: underline; }
@@ -587,7 +588,7 @@ button.roam { border-color: rgba(0,229,199,.35); }
   body:not(.touch-ui) .hz-guide:not(.hidden) ~ .msg { top: 152px; }
 }
 .hz-toasts { position: absolute; right: 16px; top: 166px; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; }
-.hz-toast { background: rgba(10,20,26,.7); border-radius: 12px; padding: 6px 10px; font-size: 14px; font-weight: 700; animation: fadein .25s; transition: opacity .5s; }
+.hz-toast { background: rgba(10,20,26,.7); border-radius: 12px; padding: 6px 10px; font-size: 14px; font-weight: 700; animation: fadein-plain .25s; transition: opacity .5s; }
 .hz-toast.out { opacity: 0; }
 .hz-hint { position: absolute; bottom: 14px; right: 20px; font-size: 11px; color: rgba(255,255,255,.55); }
 .hz-prompt { pointer-events: auto; cursor: pointer; }
@@ -729,7 +730,6 @@ body.in-garage #hud-layer { display: none; }
 /* the car strip wraps instead of scrolling sideways: every car button is on
    screen (dealer mode has all 12), the arrows step through them too */
 .gx-cars { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; min-width: 0; padding: 2px; }
-.gx-cars::-webkit-scrollbar { display: none; }
 .gx-car { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 8px 12px; font-size: 13px; border-radius: 12px; background: rgba(10,20,26,.85); }
 .gx-car span { color: var(--muted); font-weight: 400; font-size: 12px; }
 .gx-car.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
@@ -748,7 +748,7 @@ body.in-garage #hud-layer { display: none; }
 @media (max-width: 900px) and (min-height: 521px), (max-width: 560px) and (max-height: 520px) {
   .gx { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto auto; padding: 12px max(12px, env(safe-area-inset-right, 0px)) 12px max(12px, env(safe-area-inset-left, 0px)); }
   .gx-top h2 { font-size: 20px; }
-  .gx-side { grid-row: 4; max-height: 46vh; margin-top: 8px; padding: 14px 16px; display: flex; flex-direction: column; }
+  .gx-side { grid-row: 4; max-height: 46vh; max-height: 46dvh; margin-top: 8px; padding: 14px 16px; display: flex; flex-direction: column; }
   /* on a phone the sheet holds only the actions (paint, respray, buy, upgrades):
      the description, stat bars and where-else note hide (the Play screen still
      shows the stats), the upgrade rows lose their one-line descriptions, and the
@@ -764,7 +764,7 @@ body.in-garage #hud-layer { display: none; }
   .gx-paint { gap: 5px; } .gx-paint .swatch { width: 22px; height: 22px; }
   /* while a paint is being tried the Respray/Cancel row is in the sheet too:
      the sheet grows so it stays on screen with the upgrades */
-  .gx-side.trying { max-height: 54vh; }
+  .gx-side.trying { max-height: 54vh; max-height: 54dvh; }
   .gx-arrow { display: none; }
   .gx-bottom { grid-column: 1; grid-row: 3; }
   .gx-actions { justify-content: stretch; } .gx-actions .primary { flex: 1; min-width: 0; }
@@ -931,9 +931,6 @@ body.in-garage #touch-controls { display: none; }
   .field { margin-bottom: 10px; }
   .chips { gap: 6px; }
   .chip { padding: 6px 8px; font-size: 12px; }
-  /* narrow-screen selects (layout, graphics, controls) stay hidden until
-     the <=380 px rule below swaps them in for the chip rows */
-  .ctl-sel, .q-sel, .layout-sel { display: none; }
   .card { padding: 12px; }
   .stat-bar { margin: 3px 0 6px; }
   /* the gamepad hint under the control chips duplicates what the chips show */
@@ -992,8 +989,6 @@ body.in-garage #touch-controls { display: none; }
 
 /* ---------- Small phones ---------- */
 @media (max-width: 560px) {
-  .layout-card svg { max-height: 20px; }
-  .layout-card { padding: 4px 3px; }
   .layout-card b { font-size: 10px; }
   .podium { margin: 8px 0 14px; gap: 8px; }
   .podium .step { width: 100px; padding: 8px 6px; }
@@ -1031,7 +1026,7 @@ body.in-garage #touch-controls { display: none; }
 /* ---------- Very small phones: garage swatches fit one row, menu tighter ---------- */
 @media (max-width: 380px) {
   .screen { padding: 12px; }
-  .panel { max-height: calc(100vh - 24px); }
+  .panel { max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
   .touch-fields .layout-help { display: none; }
   .rs-colors { gap: 2px; }
   .rs-colors .swatch { width: 15px; height: 15px; }

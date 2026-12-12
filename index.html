@@ -50,14 +50,14 @@
   <!-- ?v= bump on every deploy: the entry files are the ones a phone browser
        can hold past GitHub Pages' 10-minute cache, so a new version forces a
        fresh fetch of the CSS and the module graph's root (see FIX2-REPORT). -->
-  <link rel="stylesheet" href="./style.css?v=6" />
+  <link rel="stylesheet" href="./style.css?v=7" />
   <!-- without JavaScript the loading screen would never clear: show the About section instead -->
   <noscript><style>#loading { display: none; }</style></noscript>
   <script type="importmap">
     { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
   </script>
   <link rel="modulepreload" href="./vendor/three.module.js" />
-  <link rel="modulepreload" href="./dist/main.js?v=6" />
+  <link rel="modulepreload" href="./dist/main.js?v=7" />
   <!-- CrazyGames SDK v3: async so it never blocks the page. The platform layer in
        src/platform/ uses it on CrazyGames and falls back to the web platform elsewhere. -->
   <script async src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
@@ -136,18 +136,18 @@
        lands for 8 s it says so instead of looking stuck. -->
   <script>
     (function () {
-      var TOTAL = 266138; // PERF-TOTAL: expected menu wire bytes (gzipped JS+CSS); updated by tools/build-dist.mjs
+      var TOTAL = 270312; // PERF-TOTAL: expected menu wire bytes (gzipped JS+CSS); updated by tools/build-dist.mjs
       var loaded = 0, lastName = '', stallTimer = null;
       var sub = document.querySelector('#loading .sub');
       function fmt(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB'; }
       function render() {
-        if (!sub) return;
+        if (!sub || window.__viModuleStarted) return;   // module is running: its own text wins
         var pct = Math.min(99, Math.round(loaded / TOTAL * 100));
         sub.textContent = 'Downloading… ' + pct + '% · ' + fmt(loaded) + (lastName ? ' · ' + lastName : '');
       }
       function armStall() {
         clearTimeout(stallTimer);
-        stallTimer = setTimeout(function () { if (sub) sub.textContent = 'Still downloading… slow connection, please wait'; }, 8000);
+        stallTimer = setTimeout(function () { if (sub && !window.__viModuleStarted) sub.textContent = 'Still downloading… slow connection, please wait'; }, 8000);
       }
       try {
         var po = new PerformanceObserver(function (list) {
@@ -161,7 +161,13 @@
         po.observe({ type: 'resource', buffered: true });
         armStall();
       } catch (e) { /* PerformanceObserver unavailable: the static text stays */ }
-      window.__viLoadDone = function () { try { po.disconnect(); } catch (e) {} clearTimeout(stallTimer); };
+      window.__viLoadDone = function () { try { po.disconnect(); } catch (e) {} clearTimeout(stallTimer); clearTimeout(watchdog); };
+      // Boot watchdog: if the module graph never runs (old Safari import maps,
+      // a stale/missing dist file), say so instead of loading forever.
+      var watchdog = setTimeout(function () {
+        if (window.__viBooted || !document.getElementById('loading')) return;
+        if (sub) sub.textContent = 'Velocity Isle could not start. Please reload the page, or try a current version of Chrome, Edge, Firefox or Safari.';
+      }, 20000);
     })();
   </script>
 
@@ -236,15 +242,15 @@
       <h3>Credits</h3>
       <p>Velocity Isle is based on Turbo Tour by Sahil Koditkar, whose game code was released under the MIT licence; that licence notice is kept in the LICENSE file shipped with the game.</p>
       <h3>3D model credits</h3>
-      <p>The 12 Polyfork models in the game are used under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>: <a href="https://polyfork.dev/asset/town-car-56eeb6">Town Car</a>, <a href="https://polyfork.dev/asset/yellow-cab-8df4a0">Yellow Cab</a>, <a href="https://polyfork.dev/asset/police-cruiser-a2d25e">Police Cruiser</a>, <a href="https://polyfork.dev/asset/city-bus-49fd97">City Bus</a>, <a href="https://polyfork.dev/asset/delivery-truck-a9537e">Delivery Truck</a>, <a href="https://polyfork.dev/asset/guardrail-d3bd42">Guardrail</a>, <a href="https://polyfork.dev/asset/crash-barrier-run-b47d1d">Crash Barrier Run</a>, <a href="https://polyfork.dev/asset/checkered-flag-81784a">Checkered-flag</a>, <a href="https://polyfork.dev/asset/roadside-billboard-c3c053">Roadside Billboard</a>, <a href="https://polyfork.dev/asset/street-sign-post-c621b4">Street Sign Post</a>, <a href="https://polyfork.dev/asset/pine-tree-3ea075">Pine Tree</a> and <a href="https://polyfork.dev/asset/saguaro-cactus-6b27eb">Saguaro Cactus</a>, all by Polyfork. The other models are Kenney and Mint (CC0), Poly Haven (CC0) and 3DAssets.dev (CC0); the full credits are in CREDITS.md shipped with the game.</p>
+      <p>The 12 Polyfork models in the game are used under <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>: <a href="https://polyfork.dev/asset/town-car-56eeb6" target="_blank" rel="noopener">Town Car</a>, <a href="https://polyfork.dev/asset/yellow-cab-8df4a0" target="_blank" rel="noopener">Yellow Cab</a>, <a href="https://polyfork.dev/asset/police-cruiser-a2d25e" target="_blank" rel="noopener">Police Cruiser</a>, <a href="https://polyfork.dev/asset/city-bus-49fd97" target="_blank" rel="noopener">City Bus</a>, <a href="https://polyfork.dev/asset/delivery-truck-a9537e" target="_blank" rel="noopener">Delivery Truck</a>, <a href="https://polyfork.dev/asset/guardrail-d3bd42" target="_blank" rel="noopener">Guardrail</a>, <a href="https://polyfork.dev/asset/crash-barrier-run-b47d1d" target="_blank" rel="noopener">Crash Barrier Run</a>, <a href="https://polyfork.dev/asset/checkered-flag-81784a" target="_blank" rel="noopener">Checkered-flag</a>, <a href="https://polyfork.dev/asset/roadside-billboard-c3c053" target="_blank" rel="noopener">Roadside Billboard</a>, <a href="https://polyfork.dev/asset/street-sign-post-c621b4" target="_blank" rel="noopener">Street Sign Post</a>, <a href="https://polyfork.dev/asset/pine-tree-3ea075" target="_blank" rel="noopener">Pine Tree</a> and <a href="https://polyfork.dev/asset/saguaro-cactus-6b27eb" target="_blank" rel="noopener">Saguaro Cactus</a>, all by Polyfork. The other models are Kenney and Mint (CC0), Poly Haven (CC0) and 3DAssets.dev (CC0); the full credits are in CREDITS.md shipped with the game.</p>
 
-      <p class="about-links">Velocity Isle is open source: <a href="https://github.com/uzairkadher/velocity-isle">view the code on GitHub</a> ·
-      <a href="./showroom.html">Open the car showroom</a> ·
+      <p class="about-links">Velocity Isle is open source: <a href="https://github.com/uzairkadher/velocity-isle" target="_blank" rel="noopener">view the code on GitHub</a> ·
+      <a href="./showroom.html" target="_blank" rel="noopener">Open the car showroom</a> ·
       <a href="#" data-legal="tos">Terms of Service</a> ·
       <a href="#" data-legal="privacy">Privacy Policy</a></p>
     </div>
   </section>
 
-  <script type="module" src="./dist/main.js?v=6"></script>
+  <script type="module" src="./dist/main.js?v=7"></script>
 </body>
 </html>

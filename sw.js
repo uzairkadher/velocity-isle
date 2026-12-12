@@ -10,22 +10,26 @@
 //  - Everything cross-origin (Google Fonts, CrazyGames SDK): never cached here;
 //    the browser's own HTTP cache handles those.
 //
-// The cache name bumps with every ?v= deploy (v6 now). Registration is in
+// The cache name bumps with every ?v= deploy (v7 now). Registration is in
 // main.js (after the menu shows) and is best-effort: if it fails, the game
 // works exactly as before, just without the offline cache.
-const CACHE = 'velocity-isle-v6';
+const CACHE = 'velocity-isle-v7';
 const CORE = [
   './',
   './index.html',
-  './style.css?v=6',
-  './dist/main.js?v=6',
+  './style.css?v=7',
+  './dist/main.js?v=7',
   './vendor/three.module.js',
   './site.webmanifest',
 ];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(CORE)).catch(() => {})
+    // Per-item: one missing file (e.g. no manifest in a portal zip) must not
+    // reject the whole precache and leave an empty core cache.
+    caches.open(CACHE)
+      .then((cache) => Promise.all(CORE.map((u) => cache.add(u).catch(() => {}))))
+      .catch(() => {})
       .then(() => self.skipWaiting())
   );
 });
@@ -33,7 +37,9 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      // Cache Storage is origin-wide: only delete THIS game's old caches,
+      // never other apps'/games' caches sharing the origin.
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('velocity-isle-') && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -52,25 +58,43 @@ self.addEventListener('fetch', (event) => {
   const isAsset = isVersionedAsset || path.includes('/dist/') || path.includes('/vendor/') || path.includes('/assets/') || path.includes('style.css');
   if (isDoc && !isAsset) {
     // Documents: network first, cache fallback.
-    event.respondWith(
-      fetch(request).then((res) => {
+    const net = fetch(request).then((res) => {
+      if (res && res.ok) {   // never cache an error page as the offline fallback
         const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(request, copy)).catch(() => {});
-        return res;
-      }).catch(() => caches.match(request))
-    );
+        event.waitUntil(caches.open(CACHE).then((c) => c.put(request, copy)).catch(() => {}));
+      }
+      return res;
+    });
+    event.respondWith(net.catch(async () =>
+      (await caches.match(request, { ignoreSearch: true })) ||
+      caches.match('./index.html', { ignoreSearch: true })));
     return;
   }
   if (isAsset) {
-    // Versioned assets: cache first, network fallback (and cache the fresh copy).
-    event.respondWith(
-      caches.match(request).then((hit) => hit || fetch(request).then((res) => {
-        if (res && res.ok) {
-          const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(request, copy)).catch(() => {});
-        }
-        return res;
-      }))
-    );
+    // Versioned (?v=) assets: cache first. Unversioned vendor/assets files:
+    // stale-while-revalidate, so an update without a cache-name bump still lands.
+    const versioned = url.search.includes('v=');
+    const fetched = () => fetch(request).then((res) => {
+      if (res && res.ok) {
+        const copy = res.clone();
+        event.waitUntil(caches.open(CACHE).then((c) => c.put(request, copy)).catch(() => {}));
+      }
+      return res;
+    });
+    event.respondWith(caches.match(request).then((hit) => {
+      if (hit) { if (!versioned) event.waitUntil(fetched().catch(() => {})); return hit; }
+      return fetched();
+    }));
+    return;
   }
+  // Other same-origin GETs (manifest, icons): serve the precache, else network.
+  event.respondWith(
+    caches.match(request, { ignoreSearch: true }).then((hit) => hit || fetch(request).then((res) => {
+      if (res && res.ok) {
+        const copy = res.clone();
+        event.waitUntil(caches.open(CACHE).then((c) => c.put(request, copy)).catch(() => {}));
+      }
+      return res;
+    }))
+  );
 });
