@@ -10,9 +10,12 @@ const INIT_TIMEOUT = isFinite(PLATFORM_CONFIG.initTimeout) && PLATFORM_CONFIG.in
  * Game code imports `platform` from here and never touches localStorage or a portal SDK directly.
  *
  * No build step in this game, so the portal is picked at runtime instead of at build time:
- * CrazyGames when its SDK tag loaded, when the page runs on a crazygames domain, or when
- * `?platform=crazygames` is set (local fake-SDK testing). Everywhere else the web platform
- * is used and no SDK request is made at all, so the game boots exactly as before.
+ * CrazyGames on a crazygames.com host, when embedded by CrazyGames (referrer), on
+ * localhost (the SDK's local demo environment), or with `?platform=crazygames` /
+ * `?useLocalSdk=true` (local testing). index.html injects the SDK tag under exactly
+ * those conditions, so on the plain web build no SDK request is made at all and the
+ * game boots without waiting for one. An already-present SDK global (injected by a
+ * portal embed) is also honoured.
  */
 const adStartFns = new Set();
 const adEndFns = new Set();
@@ -25,10 +28,15 @@ function loadAdapter() {
   const params = new URLSearchParams(location.search);
   // ?platform=web forces the web platform (local testing of the fallback path).
   if (params.get('platform') === 'web') return null;
+  let refHost = '';
+  try { refHost = document.referrer ? new URL(document.referrer).hostname : ''; } catch { /* opaque referrer */ }
   const onCrazyGames =
     params.get('platform') === 'crazygames' ||
+    params.get('useLocalSdk') === 'true' ||
     !!globalThis.window?.CrazyGames ||
-    /(^|\.)crazygames\.com$/.test(location.hostname);
+    location.hostname === 'localhost' || location.hostname === '127.0.0.1' ||
+    /(^|\.)crazygames\.com$/.test(location.hostname) ||
+    /(^|\.)crazygames\.com$/.test(refHost);
   return onCrazyGames ? createCrazyGamesPlatform : null;
 }
 

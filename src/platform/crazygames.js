@@ -7,7 +7,9 @@ const AD_START_TIMEOUT = 8000; // no ad on screen by then: give up, so a button 
 // A started ad that never reports back (no adFinished/adError) must not freeze
 // the game: cap the whole run so the game always resumes.
 const AD_MAX_DURATION = 60000;
-const CLOUD_BUDGET = 512000; // chars: half the 1 MB Data Module limit, total for every cloud key
+const CLOUD_BUDGET = 512000;
+// The career save must never be budget-pruned to make room for another key.
+const PROTECTED_CLOUD_KEYS = new Set(['velocityisle.save.v1']); // chars: half the 1 MB Data Module limit, total for every cloud key
 const CLOUD_INDEX_KEY = 'velocityisle.cloud-index.v1'; // key -> chars, kept in local storage
 // Ad errors that mean "no ads at all this session" (the others, like unfilled or adCooldown, are per request).
 const ADS_OFF = new Set(['adsDisabled', 'adblock']);
@@ -20,7 +22,9 @@ const ADS_OFF = new Set(['adsDisabled', 'adblock']);
  */
 const loadScriptOnce = (src) =>
   new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[src="${src}"]`);
+    // Substring match (same as platform/index.js): a portal-injected tag may
+    // carry a query string or path variant, and must not be duplicated.
+    const existing = document.querySelector('script[src*="crazygames-sdk"]');
     if (existing) {
       // The tag is already loading (or loaded): wait for it instead of
       // injecting a second one. Its load/error may already have fired, so
@@ -33,7 +37,12 @@ const loadScriptOnce = (src) =>
       const check = () => {
         if (settled) return;
         if (globalThis.window?.CrazyGames?.SDK) return finish(resolve);
-        if (Date.now() - t0 > INIT_TIMEOUT) return finish(reject, new Error('CrazyGames SDK failed to load'));
+        // A tag that already finished (errored, or loaded without producing
+        // the SDK) will not produce it later: reject after a short grace for
+        // a just-downloaded script to execute, not after the full timeout.
+        let finished = false;
+        try { finished = performance.getEntriesByName(existing.src).some((e) => e.responseEnd > 0); } catch { /* poll on */ }
+        if ((finished && Date.now() - t0 > 500) || Date.now() - t0 > INIT_TIMEOUT) return finish(reject, new Error('CrazyGames SDK failed to load'));
         timer = setTimeout(check, 100);
       };
       timer = setTimeout(check, 100);
@@ -61,6 +70,8 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
   const fallback = safeStorage();
   let sdk = null;
   let playing = false;
+  const muteListeners = new Set();
+  const loginListeners = new Set();
   let loadingStarted = false;
   let loadingStartElapsedMs = null;
   const guard = (fn) => {
@@ -98,30 +109,36 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
     }
     return idx;
   };
-  const saveCloudIndex = (idx) => {
-    try { fallback.setItem(CLOUD_INDEX_KEY, JSON.stringify(idx)); } catch { /* ignore */ }
+  // Bookkeeping writes can fail under local-storage quota pressure.
+  // safeStorage reports that by returning false (it does not throw), so the
+  // return value must be checked: a silently lost index undercounts the
+  // cloud budget next session, and a lost pending marker loses the fact
+  // that the local copy is newer. Failures land in storage.lastError
+  // (declared below; these run only after it exists) and return false.
+  const saveBookkeeping = (key, value) => {
+    let ok = false;
+    try { ok = fallback.setItem(key, JSON.stringify(value)) !== false; } catch { ok = false; }
+    if (!ok) storage.lastError = { op: 'bookkeeping', key, message: 'local bookkeeping write failed (storage full or blocked)', at: Date.now() };
+    return ok;
   };
+  const saveCloudIndex = (idx) => saveBookkeeping(CLOUD_INDEX_KEY, idx);
   const cloudTotal = (idx) => Object.values(idx).reduce((a, b) => a + (isFinite(b) && b > 0 ? b : 0), 0);
   // SAVE-001: keys whose latest write reached local storage but not the cloud
   // yet (the cloud write threw). Kept in local storage so it survives a
   // reload; getItem() reconciles them with cloud reads below.
   const CLOUD_PENDING_KEY = 'velocityisle.cloud-pending.v1';
   const loadPending = () => parseMap(fallback.getItem(CLOUD_PENDING_KEY));
-  const savePending = (p) => {
-    try { fallback.setItem(CLOUD_PENDING_KEY, JSON.stringify(p)); } catch { /* ignore */ }
-  };
-  const markPending = (k) => { const p = loadPending(); p[k] = Date.now(); savePending(p); };
-  const clearPending = (k) => { const p = loadPending(); if (p[k] !== undefined) { delete p[k]; savePending(p); } };
+  const savePending = (p) => saveBookkeeping(CLOUD_PENDING_KEY, p);
+  const markPending = (k) => { const p = loadPending(); p[k] = Date.now(); return savePending(p); };
+  const clearPending = (k) => { const p = loadPending(); if (p[k] === undefined) return true; delete p[k]; return savePending(p); };
   // AUD6-LOW-01: keys whose cloud delete threw (the local copy is kept, the
   // delete is re-asserted on the next read instead of letting the cloud value
   // resurrect the key). Same local-storage record shape as the pending writes.
   const CLOUD_PENDING_DELETE_KEY = 'velocityisle.cloud-delete-pending.v1';
   const loadPendingDelete = () => parseMap(fallback.getItem(CLOUD_PENDING_DELETE_KEY));
-  const savePendingDelete = (p) => {
-    try { fallback.setItem(CLOUD_PENDING_DELETE_KEY, JSON.stringify(p)); } catch { /* ignore */ }
-  };
-  const markPendingDelete = (k) => { const p = loadPendingDelete(); p[k] = Date.now(); savePendingDelete(p); };
-  const clearPendingDelete = (k) => { const p = loadPendingDelete(); if (p[k] !== undefined) { delete p[k]; savePendingDelete(p); } };
+  const savePendingDelete = (p) => saveBookkeeping(CLOUD_PENDING_DELETE_KEY, p);
+  const markPendingDelete = (k) => { const p = loadPendingDelete(); p[k] = Date.now(); return savePendingDelete(p); };
+  const clearPendingDelete = (k) => { const p = loadPendingDelete(); if (p[k] === undefined) return true; delete p[k]; return savePendingDelete(p); };
   const storage = {
     lastError: null,
     mode: 'cloud',
@@ -163,7 +180,7 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
             const local = fallback.getItem(k);
             if (local === null || local === undefined) clearPending(k);
             else if (String(v) === String(local)) clearPending(k);
-            else { try { storage.setItem(k, local); } catch { /* stays pending */ } return local; }
+            else { try { storage.setItem(k, local, { noPrune: true }); } catch { /* stays pending */ } return local; }
           }
           return v;
         }
@@ -173,7 +190,7 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
         if (loadPending()[k] !== undefined) {
           const local = fallback.getItem(k);
           if (local === null || local === undefined) { clearPending(k); return v; }
-          try { storage.setItem(k, local); } catch { /* stays pending, local still returned */ }
+          try { storage.setItem(k, local, { noPrune: true }); } catch { /* stays pending, local still returned */ }
           return local;
         }
         // AUD5-LOW-03: the cloud has nothing, but a local copy still exists
@@ -192,42 +209,59 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
         return fallback.getItem(k);
       }
     },
-    setItem: (k, v) => {
+    // `opts.noPrune` is internal (getItem's re-push): a read must never evict
+    // other cloud keys to make room; it refuses and stays pending instead.
+    setItem: (k, v, opts = {}) => {
       const str = String(v);
       try {
         const idx = loadCloudIndex();
         let total = cloudTotal(idx) - (idx[k] || 0) + str.length;
         if (total > CLOUD_BUDGET) {
-          // Prune other cloud keys first (old saves), then refuse if it still does not fit.
-          for (const other of Object.keys(idx)) {
-            if (other === k || total <= CLOUD_BUDGET) continue;
-            try { sdk.data.removeItem(other); } catch { continue; }   // failed prune: keep counting it
-            total -= idx[other] || 0;
-            delete idx[other];
-            // A pruned key must not resurrect from the local fallback copy.
-            try { fallback.removeItem(other); } catch { /* ignore */ }
-            clearPending(other);
+          if (!opts.noPrune) {
+            // Prune other cloud keys first, largest first (fewest evictions),
+            // but never a protected key (the career save) and never the key
+            // being written. If only protected keys remain, refuse below.
+            const candidates = Object.keys(idx)
+              .filter((other) => other !== k && !PROTECTED_CLOUD_KEYS.has(other))
+              .sort((a, b) => (idx[b] || 0) - (idx[a] || 0));
+            for (const other of candidates) {
+              if (total <= CLOUD_BUDGET) break;
+              try { sdk.data.removeItem(other); } catch { continue; }   // failed prune: keep counting it
+              total -= idx[other] || 0;
+              delete idx[other];
+              // A pruned key must not resurrect from the local fallback copy.
+              try { fallback.removeItem(other); } catch { /* ignore */ }
+              clearPending(other);
+            }
+            saveCloudIndex(idx);
           }
-          saveCloudIndex(idx);
           if (total > CLOUD_BUDGET) {
             storage.lastError = { op: 'set', key: k, message: `cloud save budget exceeded (${total} > ${CLOUD_BUDGET} chars)`, at: Date.now() };
             // Same local fallback + pending marker as the exception path:
             // an over-budget write must not simply be lost.
-            try { fallback.setItem(k, str); markPending(k); clearPendingDelete(k); } catch { /* ignore */ }
+            try { fallback.setItem(k, str); markPending(k); clearPendingDelete(k); } catch { /* lastError already set */ }
             return false;
           }
         }
         sdk.data.setItem(k, str);
         idx[k] = str.length;
-        saveCloudIndex(idx);
-        clearPending(k);
-        clearPendingDelete(k);   // AUD6-LOW-01: a newer write supersedes a pending delete
-        try { fallback.setItem(k, str); } catch { /* mirror, so a later cloud-null read is not stale */ }
-        storage.lastError = null;
+        const bookkeepingOk = saveCloudIndex(idx) & clearPending(k) & clearPendingDelete(k);   // AUD6-LOW-01: a newer write supersedes a pending delete
+        // Mirror locally so a later cloud-null read is not stale. If the
+        // mirror fails (quota), an older local copy would resurrect as if
+        // current: delete it instead — the cloud copy just written is
+        // authoritative — and report the failure instead of clearing it.
+        let mirrorOk = false;
+        try { mirrorOk = fallback.setItem(k, str) !== false; } catch { mirrorOk = false; }
+        if (!mirrorOk) {
+          try { fallback.removeItem(k); } catch { /* cloud stays authoritative while it has the key */ }
+          storage.lastError = { op: 'mirror', key: k, message: 'local mirror write failed (storage full or blocked); cloud copy is current', at: Date.now() };
+          return true;   // the cloud write itself succeeded
+        }
+        if (bookkeepingOk) storage.lastError = null;   // else saveBookkeeping already recorded it
         return true;
       } catch (e) {
         storage.lastError = { op: 'set', key: k, message: String(e?.message || e), at: Date.now() };
-        try { fallback.setItem(k, v); markPending(k); clearPendingDelete(k); } catch { /* ignore */ }
+        try { fallback.setItem(k, v); markPending(k); clearPendingDelete(k); } catch { /* lastError already set */ }
         return false;
       }
     },
@@ -235,14 +269,14 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
       try {
         sdk.data.removeItem(k);
         const idx = loadCloudIndex();
-        if (idx[k] !== undefined) { delete idx[k]; saveCloudIndex(idx); }
-        clearPending(k);
-        clearPendingDelete(k);
+        let bookkeepingOk = true;
+        if (idx[k] !== undefined) { delete idx[k]; bookkeepingOk = saveCloudIndex(idx); }
+        bookkeepingOk = clearPending(k) & clearPendingDelete(k) & bookkeepingOk;
         // AUD5-LOW-03: a removed key must stay removed — drop the local
         // fallback copy too, or getItem's local-copy fallback would
         // resurrect the deleted value on the next read.
         try { fallback.removeItem(k); } catch { /* ignore */ }
-        storage.lastError = null;
+        if (bookkeepingOk) storage.lastError = null;
         return true;
       } catch (e) {
         storage.lastError = { op: 'remove', key: k, message: String(e?.message || e), at: Date.now() };
@@ -329,20 +363,24 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
     const gen = userGen;
     if (!userPromise) {
       userPromise = (async () => {
-        if (!sdk?.user?.isUserAccountAvailable) return null;
-        return (await sdk.user.getUser()) ?? null;
+        // Availability can flip without an auth event: that null is not
+        // cached, so the next explicit refresh retries. A getUser() null
+        // (guest) is cached; the auth listener clears it on sign-in.
+        if (!sdk?.user?.isUserAccountAvailable) return { user: null, cacheable: false };
+        return { user: (await sdk.user.getUser()) ?? null, cacheable: true };
       })();
     }
     const p = userPromise;
-    let user;
+    let result;
     try {
-      user = await p;
+      result = await p;
     } catch {
       if (userPromise === p) userPromise = null;
       return null;
     }
     if (gen !== userGen) return fetchUser();   // auth changed mid-flight: fetch the new user instead
-    cachedUser = user;
+    if (!result.cacheable) { if (userPromise === p) userPromise = null; return null; }
+    cachedUser = result.user;
     if (userPromise === p) userPromise = null;
     return cachedUser;
   };
@@ -431,6 +469,7 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
         await withTimeout(sdk.init(), timeout);
         if (token?.aborted) { sdk = null; return false; }
         if (sdk.environment === 'disabled') { sdk = null; return false; }
+        if (token?.aborted) { sdk = null; return false; }   // no loadingStart/migration from an abandoned candidate
         // VEL-001: fire loadingStart the moment the SDK is usable — before the
         // save migration, before the App, before any asset preload — so the
         // platform's loading measurement covers startup, not just the menu.
@@ -439,7 +478,10 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
         // AUD4-MED-01: a rejecting hasAdblock() must never veto the whole
         // integration (cloud saves, gameplay events, site mute). Isolate it:
         // a failure here just means no ads this session.
-        try { api.canShowAds = !(await sdk.ad.hasAdblock()); } catch { api.canShowAds = false; }
+        // Bounded like load/init: a hanging hasAdblock() must not hold the
+        // candidate past platform/index.js's abort, after loadingStart and
+        // migration already ran. A timeout just means no ads this session.
+        try { api.canShowAds = !(await withTimeout(sdk.ad.hasAdblock(), timeout)); } catch { api.canShowAds = false; }
         if (token?.aborted) { sdk = null; api.canShowAds = false; return false; }
         // AUD6-INFO-03: a mid-session sign-in clears the cached portal user
         // so the next username()/avatar() read re-fetches once. Clear the
@@ -467,7 +509,9 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
     get loadingStartElapsedMs() {
       return loadingStartElapsedMs;
     },
-    loadingStop: () => guard(() => sdk.game.loadingStop()),
+    // Propagates an SDK throw (platform/index.js guards it and keeps its
+    // retry flag unset); swallowing it here would lose the event forever.
+    loadingStop() { if (sdk) sdk.game.loadingStop(); },
     /** The SDK wants one start per play session: repeated calls are dropped here. */
     gameplayStart() {
       if (playing || !sdk) return;
@@ -476,7 +520,9 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
     },
     gameplayStop() {
       if (!playing) return;
-      if (sdk) { try { sdk.game.gameplayStop(); } catch { return; } }
+      // Clear `playing` even if the SDK call throws, or gameplayStart would
+      // stay a no-op for the rest of the session.
+      try { if (sdk) sdk.game.gameplayStop(); } catch { /* pairing is reset below regardless */ }
       playing = false;
     },
     happytime: () => guard(() => sdk.game.happytime()),
@@ -522,13 +568,21 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
     /** The site's mute setting wins over the in-game volume. */
     onMute(cb) {
       if (!sdk) return false;
+      if (muteListeners.has(cb)) return true;   // one SDK listener per callback
+      muteListeners.add(cb);
       guard(() => cb(!!sdk.game.settings.muteAudio));
       guard(() => sdk.game.addSettingsChangeListener((s) => cb(!!s.muteAudio)));
       return true;
     },
 
     /** Logging in mid-session (the SDK reloads the page on logout). */
-    onLogin: (cb) => { if (!sdk) return false; guard(() => sdk.user.addAuthListener((user) => user?.username && cb(user.username))); return true; },
+    onLogin(cb) {
+      if (!sdk) return false;
+      if (loginListeners.has(cb)) return true;   // one SDK listener per callback
+      loginListeners.add(cb);
+      guard(() => sdk.user.addAuthListener((user) => user?.username && cb(user.username)));
+      return true;
+    },
   };
   return api;
 }

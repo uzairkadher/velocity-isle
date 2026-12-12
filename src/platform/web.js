@@ -69,14 +69,25 @@ function simulatedAd(label, ms) {
 export function createWebPlatform(hooks = {}) {
   let storage = null;
   const simulate = typeof location !== 'undefined' && new URLSearchParams(location.search).has('simads');
-  const ad = async (label) => {
-    if (!simulate) return false;
-    try { hooks.adStart?.(); } catch { /* a hook must not break the fallback ad */ }
-    try {
-      return await simulatedAd(label, 1500);
-    } finally {
-      try { hooks.adEnd?.(); } catch { /* paired hook, guarded the same way */ }
-    }
+  // Single-flight: overlapping simulated-ad requests share one overlay and one
+  // adStart/adEnd pair, so the first finish cannot resume the game while a
+  // second simulated ad is still on screen (mirrors the CrazyGames adapter's
+  // reference-counted pause).
+  let simInFlight = null;
+  const ad = (label) => {
+    if (!simulate) return Promise.resolve(false);
+    if (simInFlight) return simInFlight;
+    simInFlight = (async () => {
+      try { hooks.adStart?.(); } catch { /* a hook must not break the fallback ad */ }
+      try {
+        return await simulatedAd(label, 1500);
+      } finally {
+        try { hooks.adEnd?.(); } catch { /* paired hook, guarded the same way */ }
+      }
+    })();
+    const clear = () => { simInFlight = null; };
+    simInFlight.then(clear, clear);
+    return simInFlight;
   };
   return {
     name: 'web',
