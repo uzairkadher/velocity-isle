@@ -53,14 +53,14 @@
   <!-- ?v= bump on every deploy: the entry files are the ones a phone browser
        can hold past GitHub Pages' 10-minute cache, so a new version forces a
        fresh fetch of the CSS and the module graph's root (see FIX2-REPORT). -->
-  <link rel="stylesheet" href="./style.css?v=8" />
+  <link rel="stylesheet" href="./style.css?v=9" />
   <!-- without JavaScript the loading screen would never clear: show the About section instead -->
   <noscript><style>#loading { display: none; } #about { display: block !important; }</style></noscript>
   <script type="importmap">
     { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
   </script>
   <link rel="modulepreload" href="./vendor/three.module.js" />
-  <link rel="modulepreload" href="./dist/main.js?v=8" />
+  <link rel="modulepreload" href="./dist/main.js?v=9" />
   <!-- CrazyGames SDK v3: requested ONLY where it can be usable — a crazygames.com
        host, a page embedded by CrazyGames (referrer), localhost (the SDK's local
        demo environment), or an explicit ?platform=crazygames / ?useLocalSdk=true.
@@ -162,7 +162,7 @@
        lands for 8 s it says so instead of looking stuck. -->
   <script>
     (function () {
-      var TOTAL = 275837; // PERF-TOTAL: expected menu wire bytes (gzipped JS+CSS); updated by tools/build-dist.mjs
+      var TOTAL = 278874; // PERF-TOTAL: expected menu wire bytes (gzipped JS+CSS); updated by tools/build-dist.mjs
       var loaded = 0, lastName = '', stallTimer = null, lastProgressAt = Date.now(), bootStartAt = Date.now();
       var sub = document.querySelector('#loading .sub');
       function fmt(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB'; }
@@ -199,6 +199,23 @@
         var progressing = Date.now() - lastProgressAt < 10000 || window.__viModuleStarted;
         if (progressing && Date.now() - bootStartAt < 60000) { watchdog = setTimeout(checkBoot, 5000); return; }
         if (sub) sub.textContent = 'Velocity Isle could not start. Please reload the page, or try a current version of Chrome, Edge, Firefox or Safari.';
+        // W6-11: the module graph never ran, so nothing else unhides About:
+        // show it (FAQ/legal links reachable) with the failure notice, and
+        // hide the loading overlay that covers it. Hidden, not removed: a
+        // very late boot still finds #loading, and main.js drops the notice.
+        var about = document.getElementById('about');
+        if (about) {
+          var panel = about.querySelector('.about-panel');
+          if (panel && !panel.querySelector('.boot-failure')) {
+            var notice = document.createElement('p');
+            notice.className = 'notice boot-failure';
+            notice.textContent = 'Velocity Isle could not start. Please reload the page, or try a current version of Chrome, Edge, Firefox or Safari.';
+            panel.insertBefore(notice, panel.firstChild);
+          }
+          about.classList.remove('hidden');
+        }
+        var loading = document.getElementById('loading');
+        if (loading) loading.style.display = 'none';
       }, 20000);
     })();
   </script>
@@ -285,6 +302,6 @@
     </div>
   </section>
 
-  <script type="module" src="./dist/main.js?v=8"></script>
+  <script type="module" src="./dist/main.js?v=9"></script>
 </body>
 </html>
