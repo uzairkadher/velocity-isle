@@ -204,12 +204,13 @@ export const SERIES = [
 ];
 
 export function getCar(id) { return CARS.find(c => c.id === id) || CARS[0]; }
-export function getSeries(id) { return SERIES.find(s => s.id === id); }
+export function getSeries(id) { return SERIES.find(s => s.id === id) || SERIES[0]; } // degrade like getCar/getTrack
 
 /** XP needed to reach each level; beyond the table it grows by the last step.
  *  Moved here from worlddef.js (verbatim) so the menu graph can use it without
  *  pulling in the whole world definition. */
 export function levelForXp(xp) {
+  if (!Number.isFinite(xp) || xp <= 0) return { level: 1, into: 0, need: 1500 }; // Infinity would loop forever
   let lvl = 1, need = 1500;
   while (xp >= need) { xp -= need; lvl++; need = Math.round(need * 1.18); }
   return { level: lvl, into: xp, need };

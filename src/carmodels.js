@@ -1006,7 +1006,9 @@ function template(shape, quality) {
     detail.f = quality === 'low' ? 0.6 : 1;
     try {
       const k = new Kit();
-      (MODELS[shape] || MODELS.classic)(k);
+      const build = Object.prototype.hasOwnProperty.call(MODELS, shape) ? MODELS[shape] : null;
+      if (!build) console.warn(`[carmodels] unknown shape ${shape}, using classic`);
+      (build || MODELS.classic)(k);
       // AUD7-INFO-01: the template's geometry/textures are shared by every
       // clone; flag them so disposeScene never frees them on teardown.
       TEMPLATES.set(key, markShared(k.finish()));
@@ -1059,7 +1061,7 @@ function instanceMaterials(color, style) {
   if (arcade) { tail.color.set(0x5a0000); tail.emissive.set(0xff1808); tail.toneMapped = false; tail.userData.idle = 0.85; tail.userData.brake = 1.6; tail.emissiveIntensity = 0.85; }
   const glow = S.glow.clone();
   glow.userData.idle = 0.55; glow.userData.brake = 1.0; glow.opacity = 0.55;
-  const n = (Math.imul(color >>> 0, 2654435761) >>> 0) % 98 + 2;
+  const n = (Math.imul(c.getHex() >>> 0, 2654435761) >>> 0) % 98 + 2;   // parsed colour: string colours get distinct numbers too
   const plate = S.plate.clone(); plate.map = numberTexture(n, true);
   const num = S.num.clone(); num.map = numberTexture(n, false);
   // AUD8-INFO-01: these are per-car clones of the shared template materials,
@@ -1166,7 +1168,16 @@ export function buildCarLite(shape, color) {
  * template, which every later car of that shape reuses, so they are left alone.
  */
 export function disposeCarMesh(mesh) {
+  if (!mesh) return;
   const seen = new Set();
+  // Per-car role clones for roles the template never used are not reachable
+  // by traversing; dispose the full tracked set first.
+  for (const m of mesh.userData?.roleMaterials || []) {
+    if (!m || seen.has(m)) continue;
+    seen.add(m);
+    if (m.userData.role === 'plate' || m.userData.role === 'num') m.map?.dispose();
+    m.dispose();
+  }
   mesh.traverse((o) => {
     if (!o.isMesh) return;
     if (o.userData.lite) { o.material.dispose(); return; }
@@ -1212,6 +1223,7 @@ export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = fal
   }
   const g = template(shape, quality).clone(true);
   const mats = instanceMaterials(color, g.userData.style);
+  const allRoleMats = Object.values(mats);   // roles absent from the template still own clones/textures (disposeCarMesh)
   const wheels = [], frontWheels = [], brakeLights = [];
   let body = null;
   g.traverse((o) => {
@@ -1235,7 +1247,7 @@ export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = fal
       body.add(proxy);
     }
   }
-  g.userData = { wheels, frontWheels, body, brakeLights };
+  g.userData = { wheels, frontWheels, body, brakeLights, roleMaterials: allRoleMats };
   attachExhausts(g, shape);   // procedural fallback: same pipes as the GLB cars
   return g;
 }
@@ -1253,15 +1265,13 @@ export function buildCarLOD(shape, color, quality = 'high', { liteShadow = false
   // version would visibly pop in at 45 m. Return the GLB mesh directly.
   if (isGlbShape(shape) && glbReady(shape)) {
     const glb = buildGlbCarMesh(shape, color);
-    glb.traverse((o) => { if (o.isMesh) o.castShadow = liteShadow; });
-    return glb;
+    if (glb) { glb.traverse((o) => { if (o.isMesh) o.castShadow = liteShadow; }); return glb; }
   }
   // Traffic vehicles are the same: real GLB models, no LOD switching.
   // Their baked livery is kept (buildTrafficCarMesh ignores `color`).
   if (isTrafficShape(shape) && trafficReady(shape)) {
     const t = buildTrafficCarMesh(shape);
-    t.traverse((o) => { if (o.isMesh) o.castShadow = liteShadow; });
-    return t;
+    if (t) { t.traverse((o) => { if (o.isMesh) o.castShadow = liteShadow; }); return t; }
   }
   const full = buildCarMesh(shape, color, quality, { shadowProxy: true });
   const lite = buildCarLite(shape, color);

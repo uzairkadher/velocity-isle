@@ -8,6 +8,18 @@
 // carries a verification summary), TRANSPORT_FOOTPRINTS, updateTransport(dt, t).
 import { RAILWAY, RAILWAY_STATION, FREIGHT_YARD } from './worlddef.js';
 import { inWater } from './world.js';
+import { SYSTEMS_FOOTPRINTS } from './feat-systems.js';
+
+// Built rail height profile (2 m samples along RAILWAY, bridge blend included),
+// exported so the systems train rides the rails as built (M19).
+let _railProfileY = null;
+export function railHeightAtS(s) {
+  if (!_railProfileY || !_railProfileY.length) return null;
+  const f = Math.max(0, Math.min(_railProfileY.length - 1, s / 2));
+  const i = Math.floor(f), u = f - i;
+  const a = _railProfileY[i], b = _railProfileY[Math.min(_railProfileY.length - 1, i + 1)];
+  return a + (b - a) * u;
+}
 
 export const TRANSPORT_FOOTPRINTS = [
   { x: 1200, z: 700, r: 45, label: 'Velocity Central Station' },
@@ -199,6 +211,7 @@ export function buildTransport(scene, W, THREE) {
     i = j + 1;
   }
   railGround.forEach((p, i) => { p.y = railY[i]; });
+  _railProfileY = railY.slice(); // for railHeightAtS (M19)
   const railYAt = (x, z) => {
     // nearest profile sample (railPts are every 2 m; linear scan is build-time only)
     let best = 0, bd = Infinity;
@@ -225,7 +238,8 @@ export function buildTransport(scene, W, THREE) {
       const nx = Math.cos(heading), nz = -Math.sin(heading); // lateral unit (normal)
       for (const side of [1, -1]) {
         dummy.position.set(mx + nx * side * 0.75, my, mz + nz * side * 0.75);
-        dummy.rotation.set(0, heading, 0);
+        dummy.rotation.order = 'YXZ';
+        dummy.rotation.set(-Math.atan2(railYAt(b.x, b.z) - railYAt(a.x, a.z), len), heading, 0); // pitch on grades (L9)
         dummy.scale.set(1, 1, len);
         dummy.updateMatrix();
         rails.setMatrixAt(idx++, dummy.matrix);
@@ -320,7 +334,7 @@ export function buildTransport(scene, W, THREE) {
         const roadY = s.p.y, railY = W.terrainHeight(s.p.x, s.p.z);
       // deck: flat box over the rails at the road's height, aligned to the road
       const deckG = new THREE.Group();
-      const deck = box(6, 0.18, s.hw * 2 + 6, mat('deck', { color: 0xb8b0a0, roughness: 0.9 }));
+      const deck = box(s.hw * 2 + 6, 0.18, 6, mat('deck', { color: 0xb8b0a0, roughness: 0.9 })); // wide across road, 6 m along it (M15)
       deck.position.y = 0.09; deckG.add(deck);
       deckG.position.set(s.p.x, roadY, s.p.z);
       deckG.rotation.y = s.heading;
@@ -365,11 +379,11 @@ export function buildTransport(scene, W, THREE) {
     }
     // canopy over the north (+normal) platform: 4 posts + flat roof
     const canG = new THREE.Group();
-    for (const a of [-14, 14]) for (const b of [-1.5, 1.5]) {
+    for (const a of [-1.5, 1.5]) for (const b of [-14, 14]) { // long axis along track (local z, M17)
       const post = cyl(0.12, 0.12, 3.6, mat('post', { color: 0x8a8f99, metalness: 0.5, roughness: 0.4 }), 6);
       post.position.set(a, 1.8, b); canG.add(post);
     }
-    const roof = box(32, 0.25, 6.5, mat('canopy', { color: 0x27435e, roughness: 0.7 }));
+    const roof = box(6.5, 0.25, 32, mat('canopy', { color: 0x27435e, roughness: 0.7 }));
     roof.position.y = 3.7; canG.add(roof);
     canG.position.set(st.x + nx * 4.5, gy + 1.2, st.z + nz * 4.5);
     canG.rotation.y = segH;
@@ -385,16 +399,16 @@ export function buildTransport(scene, W, THREE) {
     const bx = st.x + nx * bldSide * bldOff, bz = st.z + nz * bldSide * bldOff;
     const by = W.terrainHeight(bx, bz);
     const bldG = new THREE.Group();
-    const walls = box(18, 5.5, 8, mat('stationwall', { color: 0xc8b89a, roughness: 0.85 }));
+    const walls = box(8, 5.5, 18, mat('stationwall', { color: 0xc8b89a, roughness: 0.85 })); // long axis along track (M17)
     walls.position.y = 2.75; bldG.add(walls);
-    const roofB = box(19, 0.5, 9, mat('stationroof', { color: 0x37474f, roughness: 0.8 }));
+    const roofB = box(9, 0.5, 19, mat('stationroof', { color: 0x37474f, roughness: 0.8 }));
     roofB.position.y = 5.7; bldG.add(roofB);
-    const door = box(3, 3.4, 0.2, mat('stationdoor', { color: 0x2b3a4a, roughness: 0.6 }));
-    door.position.set(0, 1.7, 4.05); bldG.add(door);
-    const sign = box(14, 1.6, 0.2, new THREE.MeshStandardMaterial({
+    const door = box(0.2, 3.4, 3, mat('stationdoor', { color: 0x2b3a4a, roughness: 0.6 }));
+    door.position.set(4.05, 1.7, 0); bldG.add(door); // +x local faces the track on either side
+    const sign = box(0.2, 1.6, 14, new THREE.MeshStandardMaterial({
       map: H.textTexture('VELOCITY CENTRAL STATION', '#27435e', '#ffffff', 1024, 128, 'bold 56px Arial'), roughness: 0.6,
     }));
-    sign.position.set(0, 4.4, 4.15); bldG.add(sign);
+    sign.position.set(4.15, 4.4, 0); bldG.add(sign);
     bldG.position.set(bx, by, bz);
     bldG.rotation.y = segH + (bldSide > 0 ? Math.PI : 0);
     g.add(bldG);
@@ -434,7 +448,8 @@ export function buildTransport(scene, W, THREE) {
         const nnx = Math.cos(h), nnz = -Math.sin(h);
         for (const side of [1, -1]) {
           dummy.position.set(mx + nnx * side * 0.75, my, mz + nnz * side * 0.75);
-          dummy.rotation.set(0, h, 0); dummy.scale.set(1, 1, len); dummy.updateMatrix();
+          dummy.rotation.order = 'YXZ';
+          dummy.rotation.set(-Math.atan2(b.y - a.y, len), h, 0); dummy.scale.set(1, 1, len); dummy.updateMatrix(); // pitch (L9)
           inst.setMatrixAt(k++, dummy.matrix);
         }
       }
@@ -477,11 +492,11 @@ export function buildTransport(scene, W, THREE) {
       const y = W.terrainHeight(p.x, p.z);
       carClear.push({ along: c.along, roadClearM: c.clear });
       const car = new THREE.Group();
-      const body = box(12, 3, 3, mat('car' + i, { color: carCols[i], roughness: 0.8, metalness: 0.3 }));
+      const body = box(3, 3, 12, mat('car' + i, { color: carCols[i], roughness: 0.8, metalness: 0.3 })); // length along track (local z, M16)
       body.position.y = 2.1; car.add(body);
-      const roofC = box(12.2, 0.25, 3.1, mat('carroof', { color: 0x333333, roughness: 0.9 }));
+      const roofC = box(3.1, 0.25, 12.2, mat('carroof', { color: 0x333333, roughness: 0.9 }));
       roofC.position.y = 3.7; car.add(roofC);
-      const under = box(11, 0.8, 2.6, mat('carunder', { color: 0x1c1c1c, roughness: 1 }));
+      const under = box(2.6, 0.8, 11, mat('carunder', { color: 0x1c1c1c, roughness: 1 }));
       under.position.y = 0.5; car.add(under);
       car.position.set(p.x, y + 0.15, p.z);
       car.rotation.y = segH;
@@ -491,7 +506,7 @@ export function buildTransport(scene, W, THREE) {
     // whole group (stacks are 6 m long, 9 m apart), so a nudge never piles two
     // stacks onto each other. Shift only if every stack then clears all roads.
     const contCols = [0xc8552e, 0x2e6bc8, 0x3f8a4d, 0xb8862e, 0x8a3b5e, 0x4a7a8a];
-    const contSpots = [[22, 16, 0], [40, 16, 0], [22, 16, 1], [31, 16, 1], [40, 16, 1], [31, 16, 2]];
+    const contSpots = [[22, 16, 0], [31, 16, 0], [40, 16, 0], [22, 16, 1], [31, 16, 1], [40, 16, 1], [31, 16, 2]]; // base under the 31 stack (M16)
     const contStackAlongs = [22, 31, 40];
     let contShift = 0;
     for (const d of [0, 20, -20, 40, -40, 60, -60]) {
@@ -505,7 +520,7 @@ export function buildTransport(scene, W, THREE) {
       const p = at(adj, lat);
       if (level === 0) contClear.push({ along: adj, roadClearM: +roadClearAt(p.x, p.z).toFixed(1) });
       const y = W.terrainHeight(p.x, p.z);
-      const c = box(6, 2.6, 2.6, mat('cont' + i, { color: contCols[i % contCols.length], roughness: 0.8, metalness: 0.4 }));
+      const c = box(2.6, 2.6, 6, mat('cont' + i, { color: contCols[i % contCols.length], roughness: 0.8, metalness: 0.4 })); // length along track (M16)
       place(c, p.x, y + 1.3 + level * 2.6, p.z, segH);
       g.add(c);
     });
@@ -729,7 +744,8 @@ export function buildTransport(scene, W, THREE) {
       const nnx = Math.cos(h), nnz = -Math.sin(h);
       for (const side of [1, -1]) {
         dummy.position.set(mx + nnx * side * 0.75, my, mz + nnz * side * 0.75);
-        dummy.rotation.set(0, h, 0); dummy.scale.set(1, 1, len); dummy.updateMatrix();
+        dummy.rotation.order = 'YXZ';
+        dummy.rotation.set(-Math.atan2(b.y - a.y, Math.hypot(b.x - a.x, b.z - a.z) || 1), h, 0); dummy.scale.set(1, 1, len); dummy.updateMatrix(); // pitch (L9)
         inst.setMatrixAt(k++, dummy.matrix);
       }
     }
@@ -965,7 +981,7 @@ export function buildTransport(scene, W, THREE) {
       return c.bldg >= bMin && c.road >= rMin;
     };
     if (okAt(x, z, 16, 14)) return { x, z, moved: 0, tier: 'strict' };
-    for (const [bMin, rMin, mR] of [[16, 14, 120], [11, 12, 300]]) {
+    for (const [bMin, rMin, mR] of [[16, 14, Math.min(120, maxR)], [11, 12, maxR]]) { // maxR honoured (L10)
       for (let r = 5; r <= mR; r += 5) {
         for (let a = 0; a < 24; a++) {
           const xx = x + Math.cos(a / 24 * Math.PI * 2) * r, zz = z + Math.sin(a / 24 * Math.PI * 2) * r;
@@ -975,7 +991,11 @@ export function buildTransport(scene, W, THREE) {
     }
     return { x, z, moved: -1, tier: 'none' };
   };
-  for (const [label, rx, rz] of [['Hospital', 1650, 1900], ['City', 1900, 1700], ['Summit', 950, -2500]]) {
+  // shared footprint list with feat-systems (M18): pads requested where the
+  // parked helicopters already sit, instead of a second diverging coord set
+  const heliReq = [['Hospital', SYSTEMS_FOOTPRINTS.helipads[0]], ['City', SYSTEMS_FOOTPRINTS.helipads[1]], ['Summit', SYSTEMS_FOOTPRINTS.helipads[2]]];
+  for (const [label, pad] of heliReq) {
+    const rx = pad.x, rz = pad.z;
     const spot = findClearSpot(rx, rz);
     const y = W.terrainHeight(spot.x, spot.z);
     const disc = new THREE.Mesh(new THREE.CylinderGeometry(9, 9, 0.15, 32), asphalt);
@@ -1043,6 +1063,8 @@ export function buildTransport(scene, W, THREE) {
 
 // ------------------------------------------------------------------ animation
 export function updateTransport(dt, t) {
+  if (!Number.isFinite(dt) || dt <= 0) return; // NaN dt would NaN positions forever (L13)
+  dt = Math.min(dt, 0.1);
   // gondolas: slide along the cable path, ping-pong
   for (const gd of anim.gondolas) {
     gd.s += gd.dir * gd.speed * dt;

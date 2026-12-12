@@ -18,7 +18,7 @@ export const TREASURE_SPOTS = [
   { id: 'treasure-5', name: 'Hidden Treasure', x: -1500, z: 500 },
 ];
 
-const rng = mulberry32(20261210);
+let rng = mulberry32(20261210);
 
 function makeHelpers(THREE) {
   const mats = new Map();
@@ -44,13 +44,16 @@ function makeHelpers(THREE) {
   };
   const signCache = new Map();
   const signTex = (text, fg = '#ffd23f', bg = '#0a141a') => {
-    const key = text + fg + bg;
+    const key = `${text}|${fg}|${bg}`;
     if (signCache.has(key)) return signCache.get(key);
     const c = document.createElement('canvas'); c.width = 1024; c.height = 128;
     const g = c.getContext('2d');
     g.fillStyle = bg; g.fillRect(0, 0, 1024, 128);
     g.strokeStyle = fg; g.lineWidth = 6; g.strokeRect(6, 6, 1012, 116);
-    g.fillStyle = fg; g.font = 'bold 64px Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+    let px = 64;
+    g.font = `bold ${px}px Arial, sans-serif`;
+    while (px > 20 && g.measureText(text).width > 980) { px -= 4; g.font = `bold ${px}px Arial, sans-serif`; }
     g.fillText(text, 512, 66);
     const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
     signCache.set(key, t); return t;
@@ -58,7 +61,7 @@ function makeHelpers(THREE) {
   // A sign board on two posts, facing +z (rotate the group to face the road).
   const sign = (text, w = 12, h = 1.5, y = 3, fg, bg) => {
     const g = new THREE.Group();
-    const board = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: signTex(text, fg, bg) }));
+    const board = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: signTex(text, fg, bg), side: THREE.DoubleSide }));
     board.position.y = y; g.add(board);
     const post = mat(0x555555);
     for (const px of [-w / 2 + 0.5, w / 2 - 0.5]) {
@@ -75,13 +78,14 @@ function makeHelpers(THREE) {
 // garages and the places module's landmarks. The coordinates in this file were
 // probed clear before writing, so this is a safety net (it returns the spot
 // unchanged when it is already clear).
-function findSpot(W, x, z, needRoad = 12, needBldg = 12) {
+function findSpot(W, x, z, needRoad = 12, needBldg = 12, ownR = 0) {
   const clear = (cx, cz) => {
     const near = W.nearestGlobal(cx, cz, 3);
-    if (near.idx >= 0 && near.dist - W.samples[near.idx].hw < needRoad) return false;
-    for (const b of W.buildings) if (Math.hypot(b.x - cx, b.z - cz) < Math.max(b.w, b.d) / 2 + needBldg) return false;
-    for (const g of W.garages) if (Math.hypot(g.x - cx, g.z - cz) < 25) return false;
-    for (const f of PLACES_FOOTPRINTS) if (Math.hypot(f.x - cx, f.z - cz) < (f.r || 15) + needBldg) return false;
+    if (near.idx >= 0 && near.dist - W.samples[near.idx].hw < needRoad + ownR) return false;
+    for (const b of W.buildings) if (Math.hypot(b.x - cx, b.z - cz) < Math.max(b.w, b.d) / 2 + needBldg + ownR) return false;
+    for (const g of W.garages) if (Math.hypot(g.x - cx, g.z - cz) < 25 + ownR) return false;
+    for (const f of PLACES_FOOTPRINTS) if (Math.hypot(f.x - cx, f.z - cz) < (f.r || 15) + needBldg + ownR) return false;
+    for (const f of MISSING_FOOTPRINTS) if (Math.hypot(f.x - cx, f.z - cz) < (f.r || 15) + ownR) return false;
     return true;
   };
   if (clear(x, z)) return { x, z, moved: 0 };
@@ -93,6 +97,8 @@ function findSpot(W, x, z, needRoad = 12, needBldg = 12) {
 }
 
 export function buildMissing(scene, W, THREE) {
+  MISSING_FOOTPRINTS.length = 0;   // rebuild must not duplicate footprints
+  rng = mulberry32(20261210);      // deterministic rotations on every build
   const { mat, box, cyl, sign, put } = makeHelpers(THREE);
   const group = new THREE.Group();
   group.name = 'missing-places';
@@ -193,7 +199,8 @@ export function buildMissing(scene, W, THREE) {
 
   // ------------------------------------------------------------ Petrol stations
   const petrol = (x, z, label) => {
-    const s = findSpot(W, x, z, 10, 10);
+    const s = findSpot(W, x, z, 10, 10, 15);
+    if (s.moved < 0) return s;   // no clear spot: skip rather than land on a road
     const y = gy(s.x, s.z);
     put(group, box(30, 0.06, 20, 0x3a3d44), s.x, y + 0.03, s.z); // forecourt
     for (const px of [-5, 5]) for (const pz of [-4, 4]) put(group, box(0.5, 5, 0.5, 0x888888), s.x + px, y + 2.5, s.z + pz);
@@ -209,7 +216,8 @@ export function buildMissing(scene, W, THREE) {
 
   // ------------------------------------------------------------ Truck stop (1730, 580)
   {
-    const s = findSpot(W, 1730, 580, 12, 12);
+    const s = findSpot(W, 1730, 580, 12, 12, 25);
+    if (s.moved >= 0) {
     const y = gy(s.x, s.z);
     put(group, box(50, 0.06, 34, 0x3a3d44), s.x, y + 0.03, s.z); // rest area pad
     for (let i = 0; i < 3; i++) {
@@ -225,11 +233,13 @@ export function buildMissing(scene, W, THREE) {
     const sg = sign('TRUCK STOP', 10, 1.5, 3.4);
     sg.position.set(s.x, gy(s.x, s.z + 19), s.z + 19); group.add(sg);
     fp('truck-stop', s.x, s.z, 28);
+    }
   }
 
   // ------------------------------------------------------------ Workshop (1975, 800)
   {
-    const s = findSpot(W, 1975, 800, 12, 12);
+    const s = findSpot(W, 1975, 800, 12, 12, 13);
+    if (s.moved >= 0) {
     const y = gy(s.x, s.z);
     put(group, box(26, 0.06, 20, 0x3a3d44), s.x, y + 0.03, s.z); // forecourt
     put(group, box(16, 6, 10, 0x8a9a8a), s.x, y + 3, s.z - 4);
@@ -238,11 +248,13 @@ export function buildMissing(scene, W, THREE) {
     const sg = sign('WORKSHOP', 9, 1.5, 3.4);
     sg.position.set(s.x, gy(s.x, s.z + 12), s.z + 12); group.add(sg);
     fp('workshop', s.x, s.z, 16);
+    }
   }
 
   // ------------------------------------------------------------ Construction sites
   const construction = (x, z, label) => {
-    const s = findSpot(W, x, z, 12, 12);
+    const s = findSpot(W, x, z, 12, 12, 12);
+    if (s.moved < 0) return;
     const y = gy(s.x, s.z);
     // unfinished concrete frame: 4 columns + 2 floor slabs, no roof, no walls
     for (const cx of [-6, 6]) for (const cz of [-4, 4]) put(group, box(0.8, 12, 0.8, 0x9a9a92), s.x + cx, y + 6, s.z + cz);

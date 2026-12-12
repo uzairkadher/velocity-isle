@@ -10,11 +10,15 @@ const HOUSE_ROOFS = [0x8b3a2e, 0x5a4a42, 0x3f4f5f, 0x7a2f2f, 0x4d5a3a, 0x6b5b4b]
 const HUT_COLORS = [0xff6f61, 0x4ecdc4, 0xffd93d, 0x6c5ce7, 0xff9ff3, 0x48dbfb];
 
 /** Map colours (roof seen from above) for the props that show on the map and radar. */
+const pickVariant = (arr, v) => arr[((Math.floor(v) || 0) % arr.length + arr.length) % arr.length];
 export const PROP_MAP_COLORS = {
-  house: (p) => '#' + HOUSE_ROOFS[p.variant].toString(16).padStart(6, '0'), barn: () => '#a8322a', silo: () => '#b9c2cc',
+  house: (p) => '#' + pickVariant(HOUSE_ROOFS, p.variant).toString(16).padStart(6, '0'), barn: () => '#a8322a', silo: () => '#b9c2cc',
   cabin: () => '#3a2a1e', shack: () => '#c99a6a', watertower: () => '#9aa4ad', lodge: () => '#2b2b30',
-  hut: (p) => '#' + HUT_COLORS[p.variant].toString(16).padStart(6, '0'), lifeguard: () => '#d83a2e', gas: () => '#e8e8ea', hq: () => '#ff7a3d', dealer: () => '#00e5c7', tuning: () => '#f97316',
+  hut: (p) => '#' + pickVariant(HUT_COLORS, p.variant).toString(16).padStart(6, '0'), lifeguard: () => '#d83a2e', gas: () => '#e8e8ea', hq: () => '#ff7a3d', dealer: () => '#00e5c7', tuning: () => '#f97316',
 };
+// Explicit builder allow-list: a prop kind is data, never a method name to
+// dispatch blindly ('dispose'/'build'/'constructor' must be skipped, not run).
+const PROP_BUILDERS = new Set(['house', 'barn', 'silo', 'cabin', 'shack', 'watertower', 'lodge', 'hut', 'lifeguard', 'gas', 'hq', 'dealer', 'tuning', 'billboard', 'sign']);
 
 export class PropKit {
   constructor(highQ) {
@@ -59,7 +63,7 @@ export class PropKit {
       if (p.kind === 'pole') { inst.pole.push(p); continue; }
       if (p.kind === 'rock') { inst[p.tint ? 'redRock' : 'rock'].push(p); continue; }
       if (p.kind === 'hay') { inst.hay.push(p); continue; }
-      const o = this[p.kind] ? this[p.kind](p) : null;
+      const o = PROP_BUILDERS.has(p.kind) ? this[p.kind](p) : null;
       if (!o) continue;
       o.position.set(p.x, p.y, p.z);
       o.rotation.y = p.rot;
@@ -112,11 +116,11 @@ export class PropKit {
     const o = new THREE.Group(), M = this.m;
     const base = 0.6;                                   // a plinth hides any slope under the footprint
     this._box(o, M.concrete, p.w + 0.4, base, p.d + 0.4, 0, 0, 0);
-    this._box(o, M.walls[p.variant], p.w, p.h, p.d, 0, base, 0);
-    this._roof(o, M.roofs[p.variant], p.w * 1.18, p.h * 0.62, p.d * 1.18, base + p.h);
+    this._box(o, pickVariant(M.walls, p.variant), p.w, p.h, p.d, 0, base, 0);
+    this._roof(o, pickVariant(M.roofs, p.variant), p.w * 1.18, p.h * 0.62, p.d * 1.18, base + p.h);
     this._box(o, M.door, 0.15, 2.1, 1.1, p.w / 2 + 0.05, base, 0);
     for (const z of [-p.d * 0.28, p.d * 0.28]) this._box(o, M.glass, 0.12, 1.1, 1.3, p.w / 2 + 0.04, base + 1.3, z);
-    this._box(o, M.roofs[p.variant], 0.8, 2.2, 0.8, -p.w * 0.2, base + p.h + p.h * 0.2, p.d * 0.25);
+    this._box(o, pickVariant(M.roofs, p.variant), 0.8, 2.2, 0.8, -p.w * 0.2, base + p.h + p.h * 0.2, p.d * 0.25);
     return o;
   }
 
@@ -177,7 +181,7 @@ export class PropKit {
   hut(p) {
     const o = new THREE.Group(), M = this.m;
     for (const [x, z] of [[-p.w * 0.4, -p.d * 0.4], [p.w * 0.4, -p.d * 0.4], [-p.w * 0.4, p.d * 0.4], [p.w * 0.4, p.d * 0.4]]) this._box(o, M.wood, 0.2, 0.7, 0.2, x, 0, z);
-    this._box(o, M.huts[p.variant], p.w, p.h, p.d, 0, 0.7, 0);
+    this._box(o, pickVariant(M.huts, p.variant), p.w, p.h, p.d, 0, 0.7, 0);
     this._roof(o, M.white, p.w * 1.3, 1.3, p.d * 1.3, 0.7 + p.h);
     return o;
   }
@@ -258,7 +262,7 @@ export class PropKit {
     this._box(o, M.white, W + 1.4, 0.7, D + 1.4, 0, H - 0.3, 0);
     // turntables under the display cars
     for (const z of [-11, 0, 11]) this._cyl(o, M.slate, 3.1, 0.12, 0, 0.4, z);
-    const sign = new THREE.Mesh(this.g.box, [this._adMat(p.name.toUpperCase(), '#0b3a5a', '#00e5c7'), M.sky, M.sky, M.sky, M.sky, M.sky]);
+    const sign = new THREE.Mesh(this.g.box, [this._adMat(String(p.name ?? '').toUpperCase(), '#0b3a5a', '#00e5c7'), M.sky, M.sky, M.sky, M.sky, M.sky]);
     sign.scale.set(0.4, 2, 16); sign.position.set(W / 2 + 0.5, H + 1.3, 0);
     o.add(sign);
     return o;
@@ -298,7 +302,7 @@ export class PropKit {
       this._box(o, M.orange, 0.3, 5, 7.6, W / 2 + 0.1, 0.3, z);
       this._box(o, M.door, 0.35, 4.4, 6.4, W / 2 + 0.2, 0.3, z);
     }
-    const sign = new THREE.Mesh(this.g.box, [this._adMat(p.name.toUpperCase(), '#1c1c20', '#f97316'), M.orange, M.orange, M.orange, M.orange, M.orange]);
+    const sign = new THREE.Mesh(this.g.box, [this._adMat(String(p.name ?? '').toUpperCase(), '#1c1c20', '#f97316'), M.orange, M.orange, M.orange, M.orange, M.orange]);
     sign.scale.set(0.35, 1.6, 15); sign.position.set(W / 2 + 0.3, H - 0.6, 0);
     o.add(sign);
     // stacks of tyres by the doors
@@ -371,11 +375,15 @@ export function mergeByMaterial(group, holder, castShadow = false) {
   const batches = new Map();
   holder.updateMatrixWorld(true);
   holder.traverse(m => {
-    if (!m.isMesh) return;
+    if (!m.isMesh || m.visible === false) return;
+    for (let a = m.parent; a && a !== holder; a = a.parent) if (a.visible === false) return;
+    if (!m.geometry?.attributes?.position) return;
     const mats = Array.isArray(m.material) ? m.material : [m.material];
-    const groups = Array.isArray(m.material) ? m.geometry.groups : [{ start: 0, count: m.geometry.index.count, materialIndex: 0 }];
+    const indexCount = m.geometry.index ? m.geometry.index.count : m.geometry.attributes.position.count;
+    const groups = Array.isArray(m.material) && m.geometry.groups?.length ? m.geometry.groups : [{ start: 0, count: indexCount, materialIndex: 0 }];
     for (const g of groups) {
       const mat = mats[g.materialIndex];
+      if (!mat) continue;
       const fk = foldKey(mat);
       const key = fk ? 'fold:' + fk : mat;
       if (!batches.has(key)) batches.set(key, { fk, like: mat, parts: [] });
@@ -405,10 +413,10 @@ function mergeParts(parts, surface = null) {
     nm.getNormalMatrix(p.matrix);
     for (let k = 0; k < P.count; k++) {
       v.fromBufferAttribute(P, k).applyMatrix4(p.matrix); pos.set([v.x, v.y, v.z], (vo + k) * 3);
-      v.fromBufferAttribute(N, k).applyMatrix3(nm).normalize(); nor.set([v.x, v.y, v.z], (vo + k) * 3);
+      if (N) { v.fromBufferAttribute(N, k).applyMatrix3(nm).normalize(); nor.set([v.x, v.y, v.z], (vo + k) * 3); }
       if (U) uv.set([U.getX(k), U.getY(k)], (vo + k) * 2);
     }
-    for (let k = 0; k < p.count; k++) idx[io + k] = I.getX(p.start + k) + vo;
+    for (let k = 0; k < p.count; k++) idx[io + k] = (I ? I.getX(p.start + k) : p.start + k) + vo;
     if (surf) writeSurface(surf, vo, P.count, p.mat);
     vo += P.count; io += p.count;
   }

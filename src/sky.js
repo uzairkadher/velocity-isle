@@ -69,7 +69,7 @@ const SKY_FRAG = /* glsl */`
         tone = len < rp * 0.56 ? 1.0 : clamp(0.42 + 0.62 * dot(vec2(cos(mid), sin(mid)), vec2(-0.34, 0.94)), 0.0, 1.0);
       }
       if (tone >= 0.0) {
-        tone = min(tone, 1.0 - 0.6 * smoothstep(cl.w + cl.z * 0.3, cl.w, q.y));   // darker towards the flat base
+        tone = min(tone, 1.0 - 0.6 * (1.0 - smoothstep(cl.w, cl.w + cl.z * 0.3, q.y)));   // darker towards the flat base
         vec3 cc = mix(uCloudShade, uCloud, tone);
         c = mix(cc, uHorizon, 0.3 * (1.0 - smoothstep(0.03, 0.25, cl.y)));       // low clouds sit in the haze
       }
@@ -79,7 +79,7 @@ const SKY_FRAG = /* glsl */`
       vec2 g = vec2(atan(d.z, d.x) * 120.0, h * 160.0);
       vec2 cell = floor(g), f = fract(g) - 0.5;
       float r = h21(cell);
-      float star = step(0.985, r) * smoothstep(0.18, 0.0, length(f));
+      float star = step(0.985, r) * (1.0 - smoothstep(0.0, 0.18, length(f)));
       c += vec3(star) * uStars * smoothstep(0.05, 0.3, h);
     }
     gl_FragColor = vec4(c, 1.0);
@@ -329,7 +329,7 @@ function skyline(rb, rand, o) {
 export function buildBackdrop(scene, th, o = {}) {
   const kind = th.backdrop;
   if (!kind) return null;
-  const rand = mulberry32(o.seed || 1234);
+  const rand = mulberry32(o.seed ?? 1234);
   const rb = new RingBuilder(th.fog);
   const base = -80;
   const seaDir = o.seaDir;
@@ -359,7 +359,7 @@ export function buildBackdrop(scene, th, o = {}) {
   } else if (kind === 'city') {
     mountains(rb, rand, { r: 2250, base, count: 28, hMin: 200, hMax: 380, wMin: 0.1, wMax: 0.2, color: 0x2a1a52, haze: 0.21 });
     skyline(rb, rand, { r: 1850, base, color: 0x1c1640, haze: 0.05 });
-  }
+  } else return null;   // unknown backdrop kind: no empty mesh for callers to trip over
   const mat = new THREE.ShaderMaterial({ vertexShader: RIDGE_VERT, fragmentShader: RIDGE_FRAG, vertexColors: true, fog: false, side: THREE.DoubleSide });
   const mesh = new THREE.Mesh(rb.build(), mat);
   mesh.frustumCulled = false;

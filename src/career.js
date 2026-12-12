@@ -1,4 +1,4 @@
-import { CARS, SERIES, UPGRADES, AI_DRIVERS, AI_COLORS, POINTS, RETIRED_CARS, PAINT_COST, upgradeCost, effectiveStats, getCar, getSeries } from './data.js';
+import { CARS, SERIES, UPGRADES, AI_DRIVERS, AI_COLORS, POINTS, RETIRED_CARS, PAINT_COST, PLAYER_COLORS, upgradeCost, effectiveStats, getCar, getSeries } from './data.js';
 import { levelForXp } from './data.js';
 import { platform } from './platform/index.js';
 
@@ -33,22 +33,64 @@ export function loadProfile() {
   try {
     if (storage().getItem(KEY) === null) {
       const old = storage().getItem(OLD_KEY);
-      if (old !== null) storage().setItem(KEY, old);
+      if (old !== null) { storage().setItem(KEY, old); storage().removeItem(OLD_KEY); }
     }
     const raw = storage().getItem(KEY);
     if (!raw) return defaultProfile();
-    const p = JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaultProfile();
+    const p = parsed;
     const d = defaultProfile();
-    // Hostile/corrupt values must not poison the wallet or renderer:
-    // money is a finite, non-negative number; quality is an enum.
-    if (!Number.isFinite(p.money) || p.money < 0) p.money = d.money;
-    p.settings = { ...(p.settings || {}) };
+    // Hostile/corrupt values must not poison the wallet, renderer or physics:
+    // validate the whole shape, not just money. (xp: 1e999 parses as Infinity
+    // and used to hang levelForXp; wrong-typed collections threw later,
+    // outside this try/catch.)
+    const obj = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+    const fin = (v, fb) => (Number.isFinite(v) ? v : fb);
+    const nonNeg = (v, fb = 0) => Math.max(0, fin(v, fb));
+    const paintIdx = (v) => (Number.isInteger(v) && v >= 0 && v < PLAYER_COLORS.length ? v : null);
+    if (typeof p.name !== 'string' || !p.name) p.name = d.name;
+    p.money = nonNeg(p.money, d.money);
+    p.cars = Array.isArray(p.cars) ? p.cars.filter(id => typeof id === 'string') : [];
+    if (typeof p.selected !== 'string') p.selected = d.selected;
+    p.colorIndex = paintIdx(p.colorIndex) ?? 0;
+    p.paint = {};
+    for (const [id, v] of Object.entries(obj(parsed.paint))) { const i = paintIdx(v); if (i !== null) p.paint[id] = i; }
+    p.upgrades = {};
+    for (const [id, lv] of Object.entries(obj(parsed.upgrades))) {
+      const o = obj(lv), clean = {};
+      for (const u of UPGRADES) clean[u.id] = Math.max(0, Math.min(u.maxLevel, Math.floor(fin(o[u.id], 0))));
+      p.upgrades[id] = clean;
+    }
+    p.series = {};
+    for (const [id, st] of Object.entries(obj(parsed.series))) {
+      const o = obj(st), points = {};
+      for (const [name, v] of Object.entries(obj(o.points))) if (Number.isFinite(v)) points[name] = v;
+      p.series[id] = {
+        event: Math.floor(nonNeg(o.event)), points, complete: !!o.complete,
+        finalRank: Number.isFinite(o.finalRank) ? o.finalRank : null,
+        results: Array.isArray(o.results) ? o.results.filter(r => r && typeof r === 'object') : [],
+      };
+    }
+    p.bestLaps = {};
+    for (const [k, v] of Object.entries(obj(parsed.bestLaps))) if (Number.isFinite(v) && v > 0) p.bestLaps[k] = v;
+    const st = obj(p.stats);
+    p.stats = { races: nonNeg(st.races), wins: nonNeg(st.wins), podiums: nonNeg(st.podiums), earned: nonNeg(st.earned) };
+    p.settings = { ...obj(p.settings) };
     if (!['high', 'low'].includes(p.settings.quality)) p.settings.quality = d.settings.quality;
-    if (!Number.isFinite(p.settings.volume)) p.settings.volume = d.settings.volume;
-    p.settings.volume = Math.max(0, Math.min(1, p.settings.volume));
-    const hz = { ...d.horizon, ...(p.horizon || {}) };
-    hz.stats = { ...d.horizon.stats, ...(hz.stats || {}) };
-    return migrateCars({ ...d, ...p, settings: { ...d.settings, ...(p.settings || {}) }, stats: { ...d.stats, ...(p.stats || {}) }, horizon: hz });
+    p.settings.volume = Math.max(0, Math.min(1, fin(p.settings.volume, d.settings.volume)));
+    if (typeof p.settings.sound !== 'boolean') p.settings.sound = d.settings.sound;
+    for (const k of ['p1Control', 'p2Control']) if (typeof p.settings[k] !== 'string') p.settings[k] = d.settings[k];
+    if (p.settings.touch !== undefined && (typeof p.settings.touch !== 'object' || p.settings.touch === null || Array.isArray(p.settings.touch))) delete p.settings.touch;
+    const hzIn = obj(p.horizon);
+    const hz = { ...d.horizon, ...hzIn };
+    hz.xp = nonNeg(hzIn.xp);
+    for (const k of ['traps', 'drifts', 'zones', 'events']) hz[k] = obj(hzIn[k]);
+    for (const k of ['boards', 'discovered']) hz[k] = Array.isArray(hzIn[k]) ? hzIn[k] : [];
+    hz.pos = Array.isArray(hzIn.pos) && hzIn.pos.length >= 2 && hzIn.pos.every(v => Number.isFinite(v)) ? hzIn.pos.slice(0, 3) : null;
+    hz.stats = { distance: nonNeg(obj(hzIn.stats).distance) };
+    if (typeof hz.guide !== 'string') hz.guide = null;
+    return migrateCars({ ...d, ...p, settings: { ...d.settings, ...p.settings }, horizon: hz });
   } catch (e) { return defaultProfile(); }
 }
 
@@ -59,7 +101,9 @@ export function loadProfile() {
  */
 function migrateCars(p) {
   const owned = [];
+  const seenRetired = new Set(); // a duplicated retired id must not refund twice
   for (const id of p.cars || []) {
+    if (RETIRED_CARS[id]) { if (seenRetired.has(id)) continue; seenRetired.add(id); }
     const r = RETIRED_CARS[id];
     if (!r) { if (!owned.includes(id) && CARS.some(c => c.id === id)) owned.push(id); continue; }
     if (owned.includes(r.to) || (p.cars || []).includes(r.to)) p.money += r.price;
@@ -79,7 +123,7 @@ export function saveProfile(p) {
   try { return storage().setItem(KEY, JSON.stringify(p)) !== false; } catch (e) { return false; }
 }
 
-export function resetProfile() { try { storage().removeItem(KEY); } catch (e) { /* ignore */ } return defaultProfile(); }
+export function resetProfile() { try { storage().removeItem(KEY); storage().removeItem(OLD_KEY); } catch (e) { /* ignore */ } return defaultProfile(); } // OLD too, or the pre-rename save resurrects on next boot
 
 export function seriesState(profile, id) {
   if (!profile.series[id]) profile.series[id] = { event: 0, points: {}, complete: false, finalRank: null, results: [] };
@@ -107,6 +151,7 @@ export function canBuyUpgrade(profile, carId, upId) {
   const car = getCar(carId);
   const lvl = (profile.upgrades[carId] || {})[upId] || 0;
   const up = UPGRADES.find(u => u.id === upId);
+  if (!up) return { ok: false, reason: 'MAX', cost: 0 };
   if (lvl >= up.maxLevel) return { ok: false, reason: 'MAX', cost: 0 };
   const cost = upgradeCost(car, upId, lvl);
   return { ok: profile.money >= cost, cost, reason: profile.money >= cost ? '' : 'Not enough coins' };
@@ -130,7 +175,8 @@ export function buyUpgrade(profile, carId, upId) {
 /** A car's paint (index into PLAYER_COLORS). Each car keeps its own; colorIndex is the old single colour, used until a car is painted. */
 export function paintOf(profile, carId = profile.selected) {
   const v = profile.paint && profile.paint[carId];
-  return v ?? profile.colorIndex ?? 0;
+  const idx = v ?? profile.colorIndex ?? 0;
+  return Number.isInteger(idx) && idx >= 0 && idx < PLAYER_COLORS.length ? idx : 0;
 }
 
 /** Respray a car you own: PAINT_COST credits. Returns { ok, cloudOk } (see buyUpgrade):
@@ -148,6 +194,7 @@ export function setPaint(profile, carId, index) {
 export function buyCar(profile, carId, paint, price) {
   const car = getCar(carId);
   const cost = price ?? car.price;
+  if (!Number.isFinite(cost) || cost < 0) return { ok: false, cloudOk: true }; // never mint money / NaN the wallet
   if (profile.cars.includes(carId) || profile.money < cost) return { ok: false, cloudOk: true };
   profile.money -= cost;
   profile.cars.push(carId);

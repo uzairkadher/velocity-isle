@@ -14,7 +14,7 @@ import { safeStorage } from './platform/web.js';
 // the menu graph (~14 files), and these load lazily on first use — prefetched
 // in the background once the menu is up (see _prefetchGameplay below), so PLAY
 // rarely waits for them. Each loader caches its module after the first import.
-const _lazy = (path) => { let p = null; return () => p || (p = import(path)); };
+const _lazy = (path) => { let p = null; return () => p || (p = import(path).catch((e) => { p = null; throw e; })); };
 const _raceMod = _lazy('./race.js');
 const _horizonMod = _lazy('./horizon.js');
 const _garageMod = _lazy('./garage3d.js');
@@ -78,7 +78,7 @@ migrateLegacySaves();
 function loadGhost(key) {
   try {
     const raw = ghostStore.getItem(GHOST_PREFIX + key);
-    if (raw) return JSON.parse(raw);
+    if (raw) { const g = JSON.parse(raw); return g && Number.isFinite(g.lapTime) ? g : null; }
     // One-time migration: a ghost saved to the cloud by an older build moves
     // to local storage (and off the cloud, freeing its quota). AUD6-MED-02:
     // remove from the cloud FIRST, then save locally — since the cycle-3
@@ -89,7 +89,7 @@ function loadGhost(key) {
     if (cloud) {
       try { platform.storage.removeItem(GHOST_PREFIX + key); } catch { /* ignore */ }
       ghostStore.setItem(GHOST_PREFIX + key, cloud);
-      return JSON.parse(cloud);
+      const g = JSON.parse(cloud); return g && Number.isFinite(g.lapTime) ? g : null;
     }
     return null;
   } catch (e) { return null; }
@@ -109,12 +109,13 @@ function saveGhost(key, data) {
         const v = ghostStore.getItem(k) || '';
         total += v.length;
         let lap = Infinity;
-        try { lap = JSON.parse(v).lapTime ?? Infinity; } catch { /* ignore */ }
+        try { const lt = JSON.parse(v).lapTime; lap = Number.isFinite(lt) ? lt : Infinity; } catch { /* ignore */ }
         entries.push({ k, lap });
       }
       if (total <= GHOST_TOTAL_BUDGET && keys.length <= GHOST_MAX_COUNT) break;
       // Drop the slowest ghost first, never the one just saved.
-      const victim = entries.filter((e) => e.k !== GHOST_PREFIX + key).sort((a, b) => b.lap - a.lap)[0];
+      const victim = entries.filter((e) => e.k !== GHOST_PREFIX + key)
+        .sort((a, b) => (b.lap === Infinity) - (a.lap === Infinity) || (b.lap === Infinity ? 0 : b.lap - a.lap))[0];
       if (!victim) break;
       ghostStore.removeItem(victim.k);
       pruned++;
@@ -192,7 +193,7 @@ class App {
     // shape and two cars (Hornet SS 'pony', Fiamma V12 'v12') have a shape
     // that differs from their id, so preloading by id downloaded their GLBs
     // into templates nothing ever looked up.
-    preloadGlbCar(getCar(this.profile.selected).shape).then(() => this._refreshIdleCars());
+    preloadGlbCar(getCar(this.profile.selected).shape).then(() => this._refreshIdleCars()).catch(() => {});
     // Same for the road surface textures (Poly Haven asphalt, CC0, 512 px):
     // tracks and world roads draw them when loaded, flat colour until then.
     preloadRoadTextures();
@@ -227,7 +228,7 @@ class App {
     // PERF: repeat visits open from the cache (sw.js, cache-first for the
     // versioned game files). Best-effort: if registration fails the game
     // works exactly as before, just without the offline cache.
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+    if ('serviceWorker' in navigator && !this.isCrazyGames) navigator.serviceWorker.register('./sw.js').catch(() => {});
     document.getElementById('loading').style.opacity = '0';
     setTimeout(() => document.getElementById('loading').remove(), 450);
     this.renderer.setAnimationLoop(() => this.frame());
@@ -272,6 +273,7 @@ class App {
     for (const [x, y, z] of [[10, 12, 6], [-8, 10, -6], [0, 14, -10]]) { const l = new THREE.Mesh(new THREE.BoxGeometry(6, 1, 12), new THREE.MeshBasicMaterial({ color: 0xffffff })); l.position.set(x, y, z); l.lookAt(0, 0, 0); envScene.add(l); }
     scene.environment = pm.fromScene(envScene, 0.04).texture;
     pm.dispose();
+    envScene.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
     this.idle = { scene, camera: new THREE.PerspectiveCamera(40, 1, 0.1, 100), cars: [], t: 0, pivot: new THREE.Group() };
     scene.add(this.idle.pivot);
     this.idle.pivot.position.set(0, 0.12, 0);
@@ -294,10 +296,11 @@ class App {
       await preloadGlbCar(getCar(this.profile.selected).shape);
       if (token !== this.idle.token) return;
       const car = getCar(this.profile.selected);
-      const m = buildCarMesh(car.shape, PLAYER_COLORS[paintOf(this.profile)]);
+      const paint = ((paintOf(this.profile) % PLAYER_COLORS.length) + PLAYER_COLORS.length) % PLAYER_COLORS.length;
+      const m = buildCarMesh(car.shape, PLAYER_COLORS[paint]);
       this.idle.pivot.add(m);
       this.idle.cars.push(m);
-    });
+    }).catch(() => { /* procedural fallback stays; never fatal */ });
   }
 
   onResize() {
@@ -349,6 +352,7 @@ class App {
 
   /** The fullscreen button: full screen where the browser allows it, otherwise how to get it (iPhone). */
   fullscreenTap() {
+    if (this.isCrazyGames) return;   // portal supplies fullscreen
     if (this.fullscreenSupported()) this.enterFullscreen();
     else this.ui.toast('For full screen on iPhone: tap Share, then “Add to Home Screen”, and open Velocity Isle from your home screen.', 7000);
   }
@@ -376,8 +380,8 @@ class App {
       this._touchGuard();
       let pauseKey = this.input.justPressed('Escape') || this.input.touch.pause;
       for (const pd of connectedPads()) if (this.input.read('none', pd.index, -1).pause) pauseKey = true;
-      if (pauseKey && !this.input.editing && !(this.race && this.race.state === 'finished')) {
-        if (this.ui.mapOpen) this.closeMap();
+      if (pauseKey && !this._adPaused && !this.input.editing && !(this.race && this.race.state === 'finished')) {
+        if (this.ui.mapOpen) { if (this.ui.worldMap) this.ui.worldMap.close(); else this.closeMap(); }
         else if (this.ui.worldPanelClose) this.ui.worldPanelClose();   // garage / championship screen over the world
         else this.togglePause();
       }
@@ -428,7 +432,7 @@ class App {
    * only on the menu (no race, no world, no demo already running) and any
    * failure leaves the turntable showroom in place, never a blank screen. */
   async _startDemo() {
-    if (this.demo || this.race || this.horizon || this._startingHorizon) return;
+    if (this.demo || this.race || this.horizon || this._startingHorizon || this._startingRace) return;
     if (document.hidden) return;
     if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;   // keep the turntable
     try {
@@ -439,13 +443,13 @@ class App {
       if (!this._demoWarmed) {
         this._demoWarmed = true;
         await new Promise((r) => setTimeout(r, 8000));
-        if (this.demo || this.race || this.horizon || this._startingHorizon || document.hidden) return;
+        if (this.demo || this.race || this.horizon || this._startingHorizon || this._startingRace || document.hidden) return;
       }
       // Let the menu paint first, then build the race world in the background.
       await new Promise((r) => setTimeout(r, 400));
-      if (this.demo || this.race || this.horizon || this._startingHorizon || document.hidden) return;
+      if (this.demo || this.race || this.horizon || this._startingHorizon || this._startingRace || document.hidden) return;
       await this._mintReadySoon();
-      if (this.demo || this.race || this.horizon || this._startingHorizon || document.hidden) return;
+      if (this.demo || this.race || this.horizon || this._startingHorizon || this._startingRace || document.hidden) return;
       const { getTrack } = await _tracksMod();
       const track = getTrack(App.DEMO_TRACKS[this._demoIdx % App.DEMO_TRACKS.length]);
       this._demoIdx++;
@@ -457,6 +461,7 @@ class App {
         effectiveStats(car, { engine: 2, tires: 2, brakes: 2, aero: 2 }), car.shape)];
       const ai = quickField(5, 0.8, car.id);
       const { Race } = await _raceMod();
+      if (this.demo || this.race || this.horizon || this._startingHorizon || this._startingRace || document.hidden) return;
       this.demo = new Race({
         renderer: this.renderer,
         config: { track, laps: 3, players, ai, mode: 'quick', quality: this.profile.settings.quality, attract: true },
@@ -486,10 +491,15 @@ class App {
   // ------------------------------------------------------------ Races
   _playerEntry(p, i, stats, shape) {
     const c = getControl(p.control || (i === 0 ? 'wasd' : 'arrows'));
-    return { name: p.name, color: PLAYER_COLORS[p.colorIndex % PLAYER_COLORS.length], stats, shape, scheme: c.scheme, pad: c.pad };
+    const ci = ((p.colorIndex % PLAYER_COLORS.length) + PLAYER_COLORS.length) % PLAYER_COLORS.length;
+    return { name: p.name, color: PLAYER_COLORS[ci], stats, shape, scheme: c.scheme, pad: c.pad };
   }
 
   async startQuickRace(mode) {
+    try { await this._startQuickRace(mode); }
+    catch (e) { console.warn('[race] quick start failed', e); this.ui.toast('That race could not start. Please try again.'); if (!this.race && !this.horizon) this.ui.mainMenu(); }
+  }
+  async _startQuickRace(mode) {
     const { getTrack } = await _tracksMod();
     const st = this.setup;
     const track = getTrack(st.trackId);
@@ -503,7 +513,7 @@ class App {
     const ai = mode === 'timetrial' ? [] : quickField(st.aiCount, difficulty, st.players[0].carId);
     const ghost = mode === 'timetrial' ? loadGhost(`${track.id}:${st.players[0].carId}`) : null;
     const laps = track.open ? 1 : st.laps;
-    this.startRace({ track, laps, players, ai, mode, ghost, dynamic, quality: this.profile.settings.quality }, { mode, trackName: track.name, laps, trackId: track.id, carId: st.players[0].carId, hasGhost: !!ghost, dynamic, stage: !!track.open });
+    await this.startRace({ track, laps, players, ai, mode, ghost, dynamic, quality: this.profile.settings.quality }, { mode, trackName: track.name, laps, trackId: track.id, carId: st.players[0].carId, hasGhost: !!ghost, dynamic, stage: !!track.open });
   }
 
   /** Enter pressed at a marker in the world: race an event, open a championship or the garage. */
@@ -516,12 +526,16 @@ class App {
   /** Pause the world under a full-screen panel; `show(close)` draws it and must call close() to leave. */
   _worldPanel(show, after = () => {}) {
     const hz = this.horizon;
-    if (!hz || this.race) return;
+    if (!hz || this.race) return false;
     this.paused = true;
     hz.setPaused(true);
     platform.gameplayStop();
+    let closed = false;
     const close = () => {
-      this.ui.worldPanelClose = null;
+      if (closed) return;   // double-tap / stale handler: run once only
+      closed = true;
+      if (this.ui.worldPanelClose === close) this.ui.worldPanelClose = null;
+      if (this.horizon !== hz) return;   // world already disposed/replaced
       this.ui.hide();
       this.paused = false;
       hz.setPaused(false);
@@ -531,19 +545,21 @@ class App {
     };
     this.ui.worldPanelClose = close;
     show(close);
+    return true;
   }
 
   /** A garage in the world: Festival HQ (everything), the dealership (buy) or a tuning shop (upgrades). */
   openGarage(marker = this.horizon && this.horizon.world.garages[0]) {
     const hz = this.horizon;
-    if (this.garage3d) this.garage3d.dispose();
-    document.body.classList.add('in-garage');   // hides the driving HUD
+    if (!hz || this.race || !marker) return;
+    if (this.garage3d) { this.garage3d.dispose(); this.garage3d = null; }
     // AUD6-LOW-03: the delayed stage build must not fire after the player has
     // moved on (e.g. closed the garage and opened another world panel within
     // 60 ms): only the latest openGarage call builds, mirroring raceSetup.
     const gen = (this._garageGen = (this._garageGen || 0) + 1);
     // Skeleton while the 3D room builds, so the tap never lands on a blank screen.
-    this._worldPanel((close) => {
+    const opened = this._worldPanel((close) => {
+      document.body.classList.add('in-garage');   // hides the driving HUD
       this.ui.skeletonScreen('Garage');
       setTimeout(() => {
         if (this._garageGen !== gen || !this.ui.worldPanelClose) return;   // stale call, or the panel was closed already
@@ -551,16 +567,20 @@ class App {
           if (this._garageGen !== gen || !this.ui.worldPanelClose) return;
           this.garage3d = new GarageStage(this.renderer, marker.type);
           this.ui.garage({ inWorld: true, mode: marker.type, name: marker.name, stage: this.garage3d, onClose: close });
+        }).catch((e) => {
+          console.warn('[garage] could not load', e);
+          if (this._garageGen === gen && this.ui.worldPanelClose) { this.ui.toast('The garage could not load. Please try again.'); close(); }
         });
       }, 60);
     }, () => {
       this._closeGarageStage();
       hz.swapCar(); hz.onGarageClosed();
     });
+    if (!opened) document.body.classList.remove('in-garage');
   }
 
   openSeries(marker) {
-    this._worldPanel((close) => this.ui.seriesPanel(marker.series, { onClose: close, onRace: () => { this.ui.worldPanelClose = null; this.horizon.paused = false; this.startWorldSeriesRace(marker); } }));
+    this._worldPanel((close) => this.ui.seriesPanel(marker.series, { onClose: close, onRace: () => { this.ui.worldPanelClose = null; this.paused = false; this.horizon.setPaused(false); platform.gameplayStart(); this.startWorldSeriesRace(marker); } }));
   }
 
   /** Pause menu → "Go to garage": fast travel to Festival HQ and open it. */
@@ -577,23 +597,38 @@ class App {
   /** A championship round raced from its venue; the results screen returns to the world. */
   startWorldSeriesRace(marker) {
     const hz = this.horizon;
+    if (!hz || this._startingRace) return;
     hz.saveState();
     hz.suspend();
     this.startCareerRace(marker.series, marker);
   }
 
   async startCareerRace(seriesId, marker = null) {
-    const series = getSeries(seriesId);
-    const st = seriesState(this.profile, seriesId);
-    const ev = series.events[st.event];
-    if (!ev) return;
-    const { getTrack } = await _tracksMod();
-    const track = getTrack(ev.track);
-    const car = getCar(this.profile.selected);
-    const players = [this._playerEntry({ name: this.profile.name, colorIndex: paintOf(this.profile), control: this.profile.settings.p1Control }, 0, playerStats(this.profile), car.shape)];
-    const ai = seriesField(series);
-    this.startRace({ track, laps: ev.laps, players, ai, mode: 'career', quality: this.profile.settings.quality },
-      { mode: 'career', seriesId, trackName: track.name, laps: ev.laps, trackId: track.id, carId: car.id, marker });
+    try {
+      const series = getSeries(seriesId);
+      const st = seriesState(this.profile, seriesId);
+      const ev = series.events[st.event];
+      if (!ev) { this._resumeHorizonAfterFailedStart(marker); return; }
+      const { getTrack } = await _tracksMod();
+      const track = getTrack(ev.track);
+      const car = getCar(this.profile.selected);
+      const players = [this._playerEntry({ name: this.profile.name, colorIndex: paintOf(this.profile), control: this.profile.settings.p1Control }, 0, playerStats(this.profile), car.shape)];
+      const ai = seriesField(series);
+      await this.startRace({ track, laps: ev.laps, players, ai, mode: 'career', quality: this.profile.settings.quality },
+        { mode: 'career', seriesId, trackName: track.name, laps: ev.laps, trackId: track.id, carId: car.id, marker });
+    } catch (e) {
+      console.warn('[race] championship start failed', e);
+      this.ui.toast('That race could not start. Please try again.');
+      this._resumeHorizonAfterFailedStart(marker);
+    }
+  }
+
+  /** A race start from the world failed/was dropped: unsuspend the world. */
+  _resumeHorizonAfterFailedStart(marker = null) {
+    if (this.race) return;
+    this.paused = false;
+    if (this.horizon) { this.ui.hide(); this.horizon.resume(marker); platform.gameplayStart(); }
+    else this.ui.mainMenu();
   }
 
   /** Warm the gameplay modules + assets after the menu is up (best-effort:
@@ -611,7 +646,10 @@ class App {
 
   /** Start the Mint scenery preload once; the demo and races wait for it (capped). */
   _ensureScenery() {
-    if (!this._mintReady) this._mintReady = _mintMod().then((m) => m.preloadMintScenery());
+    if (!this._mintReady) {
+      const p = this._mintReady = _mintMod().then((m) => m.preloadMintScenery());
+      p.catch(() => { if (this._mintReady === p) this._mintReady = null; });   // retry next time, never unhandled
+    }
     return this._mintReady;
   }
 
@@ -656,6 +694,7 @@ class App {
     this._showPlayLoading('Loading scenery…');
     // let the overlay paint before the waits below (the menu hides behind it)
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
+    let hz = null;
     try {
       this._stopDemo();
       // PERF: no _deferredSoon wait any more — the other cars and traffic swap
@@ -675,7 +714,7 @@ class App {
       // repaint). Keep the horizon in a local until init finishes: the frame
       // loop treats a set app.horizon as live, and a half-built horizon would
       // crash its update. Only a fully built horizon is published.
-      const hz = new Horizon({
+      hz = new Horizon({
         renderer: this.renderer, input: this.input, audio: this.audio, profile: this.profile, quality: this.profile.settings.quality,
         onEvent: (marker) => this.onWorldMarker(marker),
         onSave: () => this.save(),
@@ -687,10 +726,14 @@ class App {
       platform.gameplayStart();
     } catch (e) {
       // A failed build must not leave a half-built horizon for the frame loop
-      // to update (its world/car are undefined): drop the reference; the
-      // player can retry PLAY and the next start disposes nothing stale.
+      // to update: dispose the partial world and return to the menu so the
+      // player can retry PLAY. Never rethrow into the fatal overlay.
+      console.warn('[horizon] build failed', e);
+      if (hz) { try { hz.dispose(); } catch { /* partial build */ } }
       this.horizon = null;
-      throw e;
+      this.paused = false;
+      this.ui.toast('Free Roam could not start. Please try again.');
+      this.ui.mainMenu();
     } finally {
       this._startingHorizon = false;
       this._hidePlayLoading();
@@ -700,7 +743,7 @@ class App {
   /** Drive-up event inside Free Roam: run the circuit as a race, then return to the world. */
   startHorizonEvent(marker) {
     const hz = this.horizon;
-    if (!hz) return;
+    if (!hz || this._startingRace) return;
     hz.saveState();
     hz.suspend();
     const car = getCar(this.profile.selected);
@@ -718,7 +761,7 @@ class App {
     this.paused = false;
     this.ui.hide();
     if (this.horizon) this.horizon.resume(marker);
-    else this.startHorizon();
+    else { this.startHorizon(); return; }
     platform.gameplayStart();
   }
 
@@ -776,7 +819,7 @@ class App {
     // AUD5-LOW-05: same guard as startHorizon — starting is async, so a
     // second call while a build is in flight would build the race twice and
     // dispose the first mid-flight. Drop re-entrant starts.
-    if (this._startingRace) return;
+    if (this._startingRace) return false;
     this._startingRace = true;
     this._showPlayLoading('Building race…');
     await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
@@ -786,7 +829,11 @@ class App {
       // scenery is waited for (capped), the other cars/traffic swap in async.
       await this._mintReadySoon();
       this.disposeRace();
-      this.lastRaceConfig = { config, ctx };
+      // Store copies: Race/restart mutations must not rewrite the restart config.
+      this.lastRaceConfig = {
+        config: { ...config, players: config.players?.map((p) => ({ ...p })), ai: config.ai?.map((a) => ({ ...a })) },
+        ctx: { ...ctx },
+      };
       this.raceCtx = ctx;
       this.ui.hide();
       this.audio.init();
@@ -794,6 +841,13 @@ class App {
       this.race = new Race({ renderer: this.renderer, config, input: this.input, audio: this.audio, onFinish: (results) => this.onRaceFinished(results) });
       this.paused = false;
       platform.gameplayStart();
+      return true;
+    } catch (e) {
+      console.warn('[race] build failed', e);
+      if (this.race) { try { this.race.dispose(); } catch { /* partial build */ } this.race = null; }
+      this.ui.toast('That race could not start. Please try again.');
+      this._resumeHorizonAfterFailedStart(ctx && ctx.marker);
+      return false;
     } finally {
       this._startingRace = false;
       this._hidePlayLoading();
@@ -801,6 +855,8 @@ class App {
   }
 
   onRaceFinished(results) {
+    if (this.race && this._finishedFor === this.race) return;   // rewards apply once per race
+    this._finishedFor = this.race;
     platform.gameplayStop();
     // GAME-001: freeze the race and silence it the moment results are final.
     // update() also returns early once finished, so the simulation cannot
@@ -824,7 +880,7 @@ class App {
           if (res.pruned) console.info(`[ghost] saved ${key}, pruned ${res.pruned} older ghost(s)`);
         } else {
           console.warn(`[ghost] not saved (${res.reason}): ${key}`);
-          this.ui.toast('Ghost too large to save. Best lap kept for this session only', 4000);
+          this.ui.toast(res.reason === 'too-large' ? 'Ghost too large to save. Your best lap is kept.' : 'Ghost could not be saved. Your best lap is kept.', 4000);
         }
       }
     }
@@ -865,7 +921,9 @@ class App {
 
   restartRace() {
     if (!this.lastRaceConfig) return this.ui.mainMenu();
-    const { config, ctx } = this.lastRaceConfig;
+    const stored = this.lastRaceConfig;
+    const config = { ...stored.config, players: stored.config.players?.map((p) => ({ ...p })), ai: stored.config.ai?.map((a) => ({ ...a })) };
+    const ctx = { ...stored.ctx };
     if (ctx.mode === 'timetrial') { config.ghost = loadGhost(`${ctx.trackId}:${ctx.carId}`); ctx.hasGhost = !!config.ghost; }
     if (ctx.mode === 'career') {
       // Career events can't be replayed once scored; only allow restart mid-race.
@@ -900,9 +958,11 @@ class App {
   }
 
   togglePause() {
+    if (this._adPaused) return;   // only the ad ending resumes the game
     const live = this.race || this.horizon;
     if (!live) return;
     this.paused = !this.paused;
+    if (this.paused && this.horizon) this.horizon.requestMap = false;
     live.setPaused(this.paused);
     if (this.paused) { platform.gameplayStop(); this.ui.pause(); } else { platform.gameplayStart(); this.ui.hide(); }
   }
@@ -964,6 +1024,7 @@ class App {
 
 // All modules are loaded: say so, and give the browser one frame to paint it before the
 // (synchronous) renderer and menu set-up below blocks the main thread.
+window.__viModuleStarted = true;
 const loadingSub = document.querySelector('#loading .sub');
 if (loadingSub) loadingSub.textContent = 'Starting engine…';
 await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve)));
@@ -988,8 +1049,17 @@ function showFatalError(message) {
   }
 }
 const FATAL_MESSAGE = 'Velocity Isle hit a problem and had to stop. Please reload the page; if it keeps happening, try a current version of Chrome, Edge, Firefox or Safari, with hardware acceleration turned on.';
-window.addEventListener('error', () => showFatalError(FATAL_MESSAGE));
-window.addEventListener('unhandledrejection', () => showFatalError(FATAL_MESSAGE));
+// Fatal overlay only for boot failure. Once the game is up, a stray async
+// failure must not cover a working game: log it and toast, throttled.
+let _lastRuntimeWarn = 0;
+const _runtimeError = (e) => {
+  if (!window.__viBooted) { showFatalError(FATAL_MESSAGE); return; }
+  console.warn('[runtime]', e?.reason || e?.error || e);
+  const now = Date.now();
+  if (now - _lastRuntimeWarn > 10000) { _lastRuntimeWarn = now; window.app?.ui?.toast('Something went wrong, but the game is still running.'); }
+};
+window.addEventListener('error', (e) => { if (!e.target || e.target === window) _runtimeError(e); });
+window.addEventListener('unhandledrejection', _runtimeError);
 
 try {
   // Platform first: the save system (career.js) reads through platform.storage,
@@ -1013,6 +1083,7 @@ try {
   // web path (no SDK) unchanged.
   platform.loadingStart();
   window.app = new App();
+  window.__viBooted = true;
   // AUD6-INFO-10: report the player's current championship progress when the
   // game loads (docs: report the correct percentage on game start, so a
   // returning player who already finished series is not shown as 0%).

@@ -82,7 +82,7 @@ export const TUNNELS = [
  * Terrain features carved into baseHeight (World.baseHeight). All deterministic.
  * RIVER: a mountain stream that becomes a river, flowing north to south into
  * the sea at the south coast. LAKES/PONDS: depressions with a water disc at
- * `level`. CANYON: a deep linear cut across Mesa Road (bridged). SWAMP: a
+ * a level derived from the carved floor (feat-water). CANYON: a deep linear cut across Mesa Road (bridged). SWAMP: a
  * marshy lowland. DUNES: rolling sandy hills. QUARRY: a terraced pit.
  * FARMLAND: a rectangle whose ground gets crop-row colouring. HILLS: low
  * rolling Gaussians between the flat land and the mountains.
@@ -93,16 +93,16 @@ export const RIVER = {
   width: 18, depth: 3,
 };
 export const LAKES = [
-  { name: 'Mirror Lake', x: -800, z: 1500, r: 120, level: 4, depth: 6 },
-  { name: 'Hidden Lake', x: -2200, z: -1800, r: 90, level: 38, depth: 5 },
+  { name: 'Mirror Lake', x: -800, z: 1500, r: 120, depth: 6 },
+  { name: 'Hidden Lake', x: -2200, z: -1800, r: 90, depth: 5 },
 ];
 export const PONDS = [
-  { name: 'Forest Pond', x: -1500, z: -800, r: 45, level: 22, depth: 3 },
-  { name: 'South Pond', x: 1200, z: 1800, r: 40, level: 6, depth: 3 },
-  { name: 'North Pond', x: 500, z: -1000, r: 38, level: 48, depth: 3 },
+  { name: 'Forest Pond', x: -1500, z: -800, r: 45, depth: 3 },
+  { name: 'South Pond', x: 1200, z: 1800, r: 40, depth: 3 },
+  { name: 'North Pond', x: 500, z: -1000, r: 38, depth: 3 },
 ];
 export const CANYON = { name: 'Frostpeak Canyon', points: [[1650, -2150], [1800, -1950], [1950, -1750]], width: 60, depth: 25 };
-export const SWAMP = { name: 'Azure Marsh', x: -1200, z: 2200, r: 320, level: 2 };
+export const SWAMP = { name: 'Azure Marsh', x: -1200, z: 2200, r: 320 };
 export const DUNES = { name: 'Red Mesa Dunes', x: 2400, z: -800, r: 420 };
 // rolling sand bumps inside the dune field (fixed, deterministic)
 export const DUNE_BUMPS = [

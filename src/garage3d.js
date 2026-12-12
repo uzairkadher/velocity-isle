@@ -46,6 +46,7 @@ export class GarageStage {
     const key = new THREE.DirectionalLight(0xffffff, T.key);
     key.position.set(4, 11, 7); key.castShadow = true; key.shadow.mapSize.set(2048, 2048);
     Object.assign(key.shadow.camera, { left: -6, right: 6, top: 6, bottom: -6, near: 1, far: 40 });
+    key.shadow.camera.updateProjectionMatrix();
     key.shadow.bias = -0.0004;
     scene.add(key);
     // the rim light sits low, straight behind the car from the camera, so its glare on the glossy floor lands behind the turntable
@@ -242,7 +243,9 @@ export class GarageStage {
   setInset(left = 0, bottom = 0) { this.inset = { left, bottom }; this.resize(); }
 
   resize() {
-    const w = innerWidth, h = innerHeight;
+    const el = this.renderer.domElement;
+    const w = el?.clientWidth || innerWidth, h = el?.clientHeight || innerHeight;
+    if (!w || !h) return;
     this.camera.aspect = w / h;
     // shift the picture so the car sits in the middle of the uncovered part of the screen
     this.camera.setViewOffset(w, h, -this.inset.left / 2, this.inset.bottom / 2, w, h);
@@ -272,8 +275,7 @@ export class GarageStage {
   render() {
     const r = this.renderer, exp = r.toneMappingExposure;
     r.toneMappingExposure = this.theme.exposure;
-    r.render(this.scene, this.camera);
-    r.toneMappingExposure = exp;
+    try { r.render(this.scene, this.camera); } finally { r.toneMappingExposure = exp; }
   }
 
   _bind() {
@@ -281,7 +283,7 @@ export class GarageStage {
     const pts = new Map();
     let pinch = 0, lastT = 0;
     const down = (e) => {
-      if (e.target !== canvas) return;
+      if (e.target !== canvas || (pts.size >= 2 && !pts.has(e.pointerId))) return;
       pts.set(e.pointerId, [e.clientX, e.clientY]);
       this.drag = true; this.vel = 0; this.idle = 0; lastT = performance.now();
     };
@@ -308,6 +310,7 @@ export class GarageStage {
     };
     const up = (e) => {
       if (!pts.delete(e.pointerId)) return;
+      pinch = 0; lastT = performance.now();   // remaining pointer resyncs from its stored position, no jump/flick
       if (!pts.size) {
         this.drag = false; pinch = 0; this.idle = 0;
         if (performance.now() - lastT > 80) this.vel = 0;   // held still before letting go: no flick

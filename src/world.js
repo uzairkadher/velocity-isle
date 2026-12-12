@@ -7,12 +7,13 @@ import { sampleSpline } from './track.js';
 import { THEMES } from './tracks.js';
 import {
   ROADS, REGIONS, EVENTS, TRAPS, DRIFTS, SPEEDZONES, BOARD_COUNT, WORLD_HALF, SEA_LEVEL, CITY, CITY_OUTSKIRTS, CITY_PLAZAS, cityNode, COAST, CHAMPIONSHIPS, GARAGES, PEAKS, ZONES, TUNNELS,
-  RIVER, LAKES, PONDS, CANYON, SWAMP, DUNES, DUNE_BUMPS, QUARRY, FARMLAND, HILLS, RAILWAY,
+  RIVER, LAKES, PONDS, CANYON, SWAMP, DUNE_BUMPS, QUARRY, HILLS,
 } from './worlddef.js';
 import { getTrack } from './tracks.js';
 import { getSeries } from './data.js';
 
 const SPACING = 2;
+const ALL_BODIES = [...LAKES, ...PONDS];   // hoisted: waterDepth is a per-frame query
 
 // ------------------------------------------------------------------ Noise
 // PERF: hash2 is a pure function of its integer lattice coords, called tens of
@@ -21,6 +22,7 @@ const SPACING = 2;
 // the lattice points are bounded by the world extent, so the cache converges.
 const _hash2Cache = new Map();
 function hash2(ix, iz) {
+  if (_hash2Cache.size > 20000) _hash2Cache.clear();   // off-world queries must not grow it forever
   let row = _hash2Cache.get(ix);
   if (row) { const v = row.get(iz); if (v !== undefined) return v; }
   else { row = new Map(); _hash2Cache.set(ix, row); }
@@ -40,14 +42,17 @@ function vnoise(x, z) {
 }
 /** Fractal noise in [-1, 1]-ish; `s` is the base wavelength in metres. */
 export function fbm(x, z, s, oct = 3, seed = 0) {
+  if (!(s > 0) || !(oct > 0)) return 0;
   let sum = 0, amp = 0.55, f = 1 / s, norm = 0;
   for (let i = 0; i < oct; i++) { sum += amp * vnoise(x * f + seed * 17.3, z * f - seed * 9.1); norm += amp; amp *= 0.5; f *= 2.05; }
   return sum / norm;
 }
-export function smoothstep(a, b, x) { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
+export function smoothstep(a, b, x) { if (b === a) return x < a ? 0 : 1; const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); }
 
 /** Minimum distance from (x, z) to a polyline [[x, z], ...] (2D). */
 export function distToPolyline(x, z, pts) {
+  if (!pts || !pts.length) return Infinity;
+  if (pts.length === 1) return Math.hypot(x - pts[0][0], z - pts[0][1]);
   let best = Infinity;
   for (let i = 0; i < pts.length - 1; i++) {
     const ax = pts[i][0], az = pts[i][1], bx = pts[i + 1][0], bz = pts[i + 1][1];
@@ -136,12 +141,14 @@ export function inWater(x, z, margin = 0) {
  * drag on the car; not a rendering height. */
 export function waterDepth(x, z) {
   let depth = 0;
-  for (const L of [...LAKES, ...PONDS]) {
+  // cap at the rendered depth (feat-water: lake discs 2 m over the floor,
+  // river ribbon 1 m), not the full carved bowl/channel depth
+  for (const L of ALL_BODIES) {
     const d = Math.hypot(x - L.x, z - L.z);
-    if (d < L.r) depth = Math.max(depth, L.depth * (1 - d / L.r));
+    if (d < L.r) depth = Math.max(depth, Math.min(L.depth, 2) * (1 - d / L.r));
   }
   const rd = distToPolyline(x, z, RIVER.points), rw = RIVER.width / 2;
-  if (rd < rw) depth = Math.max(depth, RIVER.depth * (1 - rd / rw));
+  if (rd < rw) depth = Math.max(depth, Math.min(RIVER.depth, 1.2) * (1 - rd / rw));
   return depth;
 }
 /** A point `offset` metres seaward of the coast at angle th. */
@@ -191,7 +198,9 @@ export class World {
     for (const t of TUNNELS) {
       const road = this.roads.find(r => r.id === t.road);
       if (!road) continue;
-      for (let k = t.k0; k <= t.k1; k++) this.tunnelSamples.add(road.i0 + k);
+      const k0 = Math.max(0, t.k0), k1 = Math.min(road.n - 1, t.k1);
+      if (k0 !== t.k0 || k1 !== t.k1) console.warn(`[world] tunnel ${t.name} range ${t.k0}-${t.k1} outside ${t.road} (n=${road.n}); clamped`);
+      for (let k = k0; k <= k1; k++) this.tunnelSamples.add(road.i0 + k);
     }
     this._buildGrid();
     this._reconcileJunctions();
@@ -238,7 +247,7 @@ export class World {
     const near = this.nearestGlobal(x, z, 2);
     if (near.idx >= 0) {
       const s = this.samples[near.idx];
-      if (this.roads[s.road].kind === 'highway' && Math.abs(this.lateral({ x, z }, near.idx)) < s.hw + 3) return { id: 'highway', name: 'Highway Network' };
+      if (this.roads[s.road].kind === 'highway' && near.dist < s.hw + 3 && Math.abs(this.lateral({ x, z }, near.idx)) < s.hw + 3) return { id: 'highway', name: 'Highway Network' };
     }
     for (const zn of ZONES) {
       if (Math.hypot(x - zn.cx, z - zn.cz) < zn.r) return zn;
@@ -415,7 +424,7 @@ export class World {
       const pts = sampleSpline(def.points, SPACING, !closed, def.straight);
       const N = pts.length;
       const i0 = this.samples.length;
-      const road = { def, id: def.id, name: def.name, kind: def.kind, width: def.width, closed, i0, i1: i0 + N - 1, n: N, length: N * SPACING, yOff: 0.10 + this.roads.length * 0.0025 };
+      const road = { def, id: def.id, name: def.name, kind: def.kind, width: def.width, closed, i0, i1: i0 + N - 1, n: N, length: (closed ? N : N - 1) * SPACING, yOff: 0.10 + this.roads.length * 0.0025 };
       this.roads.push(road);
       const W = (i) => closed ? ((i % N) + N) % N : Math.max(0, Math.min(N - 1, i));
       // Height: natural ground smoothed along the road, with the grade limited.
@@ -510,9 +519,13 @@ export class World {
         this.baseHeight(pts[W(k0 - 4)][0], pts[W(k0 - 4)][1]),
         this.baseHeight(pts[W(k1 + 4)][0], pts[W(k1 + 4)][1]),
         h[W(k0 - 4)], h[W(k1 + 4)]);
-      const deckY = (sp.kind === 'flyover' && sp.ringY !== undefined ? sp.ringY + 8 : bankY + 1.5);
+      let profileMax = -Infinity;
+      for (let i = k0; i <= k1; i++) profileMax = Math.max(profileMax, h[W(i)]);
+      const deckY = Math.max(sp.kind === 'flyover' && sp.ringY !== undefined ? sp.ringY + 8 : bankY + 1.5, profileMax);
       const rise = Math.max(Math.abs(deckY - h[W(k0 - 1)]), Math.abs(deckY - h[W(k1 + 1)]));
-      const RAMP = Math.max(50, Math.ceil(rise / 0.16));
+      // smoothstep peak grade is 0.75 * rise / RAMP (RAMP in 2 m samples):
+      // rise / 0.107 keeps that peak at the documented 8%
+      const RAMP = Math.max(50, Math.ceil(rise / 0.107));
       for (let i = k0 - RAMP; i <= k1 + RAMP; i++) {
         const ii = W(i);
         if (i < k0) { const t = smoothstep(0, 1, (i - (k0 - RAMP)) / RAMP); h[ii] = h[ii] * (1 - t) + deckY * t; }
@@ -548,6 +561,7 @@ export class World {
   /** Where roads cross, pull both to a shared height so there is no step. */
   _reconcileJunctions() {
     const pairs = [];
+    const seenPair = new Set();
     const lastHit = new Map();
     const d2 = (a, b) => (a.p.x - b.p.x) ** 2 + (a.p.z - b.p.z) ** 2;
     for (let i = 0; i < this.samples.length; i++) {
@@ -579,8 +593,9 @@ export class World {
           // always lies inside that pair's blend. The old window (60) could
           // skip a distinct crossing 50-60 samples out, just past the
           // blend's edge, leaving its height step unreconciled.
-          if (last !== undefined && Math.abs(last - i) < 40) continue;
-          lastHit.set(key, i);
+          // close along BOTH roads: a second crossing of the same pair that is
+          // near along A but far along B is a distinct junction, not a repeat
+          if (last !== undefined && Math.abs(last[0] - i) < 40 && Math.abs(last[1] - j) < 40) continue;
           // the first pair within 6 m is not the crossing itself: walk both roads to the closest pair
           const ra = this.roads[s.road], rb = this.roads[o.road];
           let bi = i, bj = j, bd = d2(s, o);
@@ -593,6 +608,9 @@ export class World {
           // a flyover crossing is not a junction: the deck passes over the road
           // below, so the two heights must NOT be reconciled to a shared level
           if (this.spanSamples && (this.spanSamples.has(bi) || this.spanSamples.has(bj))) continue;
+          if (seenPair.has(`${bi}:${bj}`)) continue;
+          seenPair.add(`${bi}:${bj}`);
+          lastHit.set(key, [bi, bj]);   // only an accepted pair suppresses repeats
           pairs.push([bi, bj]);
         }
       }
@@ -613,7 +631,7 @@ export class World {
         const R = Math.min(400, Math.max(50, Math.ceil((Math.abs(delta) * 1.6) / (0.06 * SPACING))));
         for (let k = -R; k <= R; k++) {
           const idx = this.roadWrap(road, c + k);
-          if (idx < 0) continue;
+          if (idx < 0 || (this.spanSamples && this.spanSamples.has(idx))) continue;   // decks stay level
           const w = 0.5 + 0.5 * Math.cos((k / R) * Math.PI);
           this.samples[idx].p.y += delta * w;
         }
@@ -621,6 +639,9 @@ export class World {
     }
     this._limitGrades(pairs, 0.10);
     this._levelJunctions(pairs);
+    // levelling can leave a step where two zones' corrections meet; re-limit
+    // grades with junction-zone and deck samples pinned so crossings still match
+    this._limitGrades(pairs, 0.10, true);
     this.junctionPairs = pairs;
     this.junctions = pairs.map(([i]) => i);
     // per-road lists for traffic: [{ li, other }] sorted along the road
@@ -637,9 +658,11 @@ export class World {
    * or a road drops off a hillside onto a highway. Re-limit each road's grade with its
    * junction heights pinned, so the crossings still meet exactly.
    */
-  _limitGrades(pairs, grade) {
+  _limitGrades(pairs, grade, pinZones = false) {
     const pins = this.roads.map(() => new Map());
     for (const [i, j] of pairs) for (const c of [i, j]) pins[this.samples[c].road].set(c - this.roads[this.samples[c].road].i0, this.samples[c].p.y);
+    if (this.spanSamples) for (const idx of this.spanSamples) pins[this.samples[idx].road].set(this.samples[idx].li, this.samples[idx].p.y);   // bridge/flyover decks are pinned flat
+    if (pinZones) this.samples.forEach((sm) => { if (sm.yl !== undefined) pins[sm.road].set(sm.li, sm.p.y); });
     const m = SPACING * grade;
     this.roads.forEach((road, ri) => {
       const P = pins[ri];
@@ -724,9 +747,15 @@ export class World {
       const road = this.roadOf(c), other = this.roadOf(o);
       const reach = this.samples[o].hw + this.samples[c].hw + 4;
       const far = (q) => nearOn(other, o, this.samples[q].p.x, this.samples[q].p.z).dist > reach;
+      // bound the zone to the crossing itself: a shallow crossing overlaps for
+      // reach/sin(angle), but a parallel stretch or a different crossing of the
+      // same road must not extend the zone along the minor road
+      const tc = this.samples[c].t, to = this.samples[o].t;
+      const sin = Math.max(0.25, Math.abs(tc.x * to.z - tc.z * to.x));
+      const cap = Math.min(120, Math.ceil(reach / (SPACING * sin)) + 4);
       let a = 0, b = 0;
-      while (a < 120) { const q = this.roadWrap(road, c - a - 1); if (q < 0 || far(q)) break; a++; }
-      while (b < 120) { const q = this.roadWrap(road, c + b + 1); if (q < 0 || far(q)) break; b++; }
+      while (a < cap) { const q = this.roadWrap(road, c - a - 1); if (q < 0 || far(q)) break; a++; }
+      while (b < cap) { const q = this.roadWrap(road, c + b + 1); if (q < 0 || far(q)) break; b++; }
       const li = this.samples[c].li;
       return { a: li - a, b: li + b };
     };
@@ -741,12 +770,12 @@ export class World {
         let hint = J.M;
         for (let k = J.zm.a; k <= J.zm.b; k++) {
           const q = this.roadWrap(minor, minor.i0 + k);
-          if (q < 0) continue;
+          if (q < 0 || (this.spanSamples && this.spanSamples.has(q))) continue;   // never move a deck
           const s = this.samples[q];
           const at = (x, z) => { const r = this.majorSurfaceY(major, hint, x, z); hint = r.idx; return r.y; };
           ys.set(q - minor.i0, { y: at(s.p.x, s.p.z), yl: at(s.p.x + s.n.x * s.hw, s.p.z + s.n.z * s.hw), yr: at(s.p.x - s.n.x * s.hw, s.p.z - s.n.z * s.hw), major: this.roads.indexOf(major), hint });
         }
-        perRoad[this.roads.indexOf(minor)].push({ a: J.zm.a, b: J.zm.b, ys });
+        perRoad[this.roads.indexOf(minor)].push({ a: J.zm.a, b: J.zm.b, c: this.samples[J.m].li, ys });
       }
       this.roads.forEach((road, ri) => this._applyJunctionZones(road, perRoad[ri]));
     }
@@ -756,7 +785,7 @@ export class World {
         const road = this.roadOf(c), other = this.roadOf(o);
         for (let k = z.a; k <= z.b; k++) {
           const q = this.roadWrap(road, road.i0 + k);
-          if (q < 0) continue;
+          if (q < 0 || (this.spanSamples && this.spanSamples.has(q))) continue;
           const s = this.samples[q];
           s.jz = true;
           for (const side of [1, -1]) {
@@ -778,11 +807,20 @@ export class World {
     for (let k = 0; k < N; k++) orig[k] = this.samples[road.i0 + k].p.y;
     const corr = new Float32Array(N), inZone = new Uint8Array(N);
     const edge = Z.map(z => ({ a: null, b: null }));
+    const zoneDist = (k, c) => { let d = Math.abs(k - c); if (road.closed) d = Math.min(d, N - d); return d; };
+    const bestZoneD = new Float32Array(N).fill(Infinity);
     Z.forEach((z, zi) => {
       for (const [k, v] of z.ys) {
+        if (this.spanSamples && this.spanSamples.has(road.i0 + k)) continue;
         const s = this.samples[road.i0 + k];
-        corr[k] = v.y - orig[k]; inZone[k] = 1;
-        s.yl = v.yl; s.yr = v.yr; s.jroad = v.major; s.jhint = v.hint;
+        // overlapping zones: the nearest junction centre governs, not whichever
+        // zone happens to be applied last
+        if (zoneDist(k, z.c) < bestZoneD[k]) {
+          bestZoneD[k] = zoneDist(k, z.c);
+          corr[k] = v.y - orig[k];
+          s.yl = v.yl; s.yr = v.yr; s.jroad = v.major; s.jhint = v.hint;
+        }
+        inZone[k] = 1;
       }
       const ka = W(z.a), kb = W(z.b);
       if (ka >= 0 && ka < N && z.ys.has(ka)) edge[zi].a = z.ys.get(ka).y - orig[ka];
@@ -790,8 +828,10 @@ export class World {
     });
     const ramp = edge.map(e => Math.min(240, Math.max(20, Math.ceil((Math.max(Math.abs(e.a || 0), Math.abs(e.b || 0)) * 1.6) / (0.02 * SPACING)))));
     for (let k = 0; k < N; k++) {
-      if (inZone[k]) continue;
-      let num = 0, den = 0, fmax = 0;
+      if (inZone[k] || (this.spanSamples && this.spanSamples.has(road.i0 + k))) continue;
+      // the strongest (nearest) zone's edge correction, undiluted: averaging
+      // neighbouring zones left a step where the averaged correction ran out
+      let bestF = 0, bestCorr = 0;
       Z.forEach((z, zi) => {
         let dA = z.a - k, dB = k - z.b;
         if (road.closed) { dA = ((dA % N) + N) % N; dB = ((dB % N) + N) % N; }
@@ -801,9 +841,9 @@ export class World {
         const e = useA ? edge[zi].a : edge[zi].b;
         if (e === null || m <= 0 || m >= ramp[zi]) return;
         const f = 0.5 + 0.5 * Math.cos(Math.PI * m / ramp[zi]);
-        num += (f / m) * e; den += f / m; fmax = Math.max(fmax, f);
+        if (f > bestF) { bestF = f; bestCorr = e * f; }
       });
-      if (den > 0) corr[k] = (num / den) * fmax;
+      if (bestF > 0) corr[k] = bestCorr;
     }
     for (let k = 0; k < N; k++) this.samples[road.i0 + k].p.y = orig[k] + corr[k];
   }
@@ -840,11 +880,13 @@ export class World {
         const s = this.samples[i];
         const a = this.samples[this.roadWrap(road, i - 1, true)], b = this.samples[this.roadWrap(road, i + 1, true)];
         s.slope = (b.p.y - a.p.y) / (SPACING * ((a === s || b === s) ? 1 : 2));
-        const ha = this.samples[this.roadWrap(road, i - 2, true)].heading, hb = this.samples[this.roadWrap(road, i + 2, true)].heading;
+        const ia = this.roadWrap(road, i - 2, true), ib = this.roadWrap(road, i + 2, true);
+        const ha = this.samples[ia].heading, hb = this.samples[ib].heading;
         let d = hb - ha;
         while (d > Math.PI) d -= Math.PI * 2;
         while (d < -Math.PI) d += Math.PI * 2;
-        s.curv = d / (SPACING * 4);
+        const span = road.closed ? 4 : Math.max(1, this.samples[ib].li - this.samples[ia].li);
+        s.curv = d / (SPACING * span);
       }
     }
     this.count = this.samples.length;
@@ -859,18 +901,20 @@ export class World {
     return road.i0 + li;
   }
 
-  roadOf(idx) { return this.roads[this.samples[idx].road]; }
+  roadOf(idx) { const s = this.samples[idx]; return s ? this.roads[s.road] : undefined; }
   getRoad(id) { return this.roads.find(r => r.id === id); }
 
   /** Sample index at fraction t along a named road. */
   indexAt(roadId, t) {
     const r = this.getRoad(roadId);
-    return r.i0 + Math.max(0, Math.min(r.n - 1, Math.round(t * (r.n - 1))));
+    if (!r) return -1;
+    return r.i0 + Math.max(0, Math.min(r.n - 1, Math.round((t || 0) * (r.n - 1))));
   }
 
   /** Sample index on a named road closest to a point. */
   indexNear(roadId, x, z) {
     const r = this.getRoad(roadId);
+    if (!r) return -1;
     let best = r.i0, bd = Infinity;
     for (let i = r.i0; i <= r.i1; i++) {
       const p = this.samples[i].p, d = (p.x - x) ** 2 + (p.z - z) ** 2;
@@ -882,7 +926,9 @@ export class World {
   /** Where a placed item sits: by `at` point if given, else by fraction `t`. */
   _itemIndex(it, which = '') {
     const at = it['at' + which];
-    return at ? this.indexNear(it.road, at[0], at[1]) : this.indexAt(it.road, it['t' + which]);
+    if (at) return this.indexNear(it.road, at[0], at[1]);
+    if (it['t' + which] === undefined) { console.warn(`[world] item ${it.id || it.road} has neither at${which} nor t${which}; using road start`); return this.indexAt(it.road, 0); }
+    return this.indexAt(it.road, it['t' + which]);
   }
 
   /** Track-compatible: clamp a global sample index. */
@@ -933,16 +979,16 @@ export class World {
     }
     const r = this.nearestGlobal(pos.x, pos.z, 3);
     if (r.idx >= 0) return r.idx;
-    return hint === null || hint === undefined ? 0 : hint;
+    return (hint === null || hint === undefined || hint < 0 || hint >= this.count) ? 0 : hint;
   }
 
   lateral(pos, idx) {
-    const s = this.samples[idx];
+    const s = this.samples[this.wrap(idx)];
     return (pos.x - s.p.x) * s.n.x + (pos.z - s.p.z) * s.n.z;
   }
 
   _param(pos, idx) {
-    const s = this.samples[idx];
+    const s = this.samples[this.wrap(idx)];
     const dx = pos.x - s.p.x, dz = pos.z - s.p.z;
     let f = (dx * s.t.x + dz * s.t.z) / SPACING;
     const lat = dx * s.n.x + dz * s.n.z;
@@ -955,13 +1001,14 @@ export class World {
 
   /** Road height between samples (Catmull-Rom), or terrain height once off the road. */
   heightAtPos(pos, idx) {
+    idx = this.wrap(idx);
     const s = this.samples[idx];
     const lat = Math.abs(this.lateral(pos, idx));
     const road = this.roads[s.road];
     const dist = Math.hypot(pos.x - s.p.x, pos.z - s.p.z);
     const onRoad = lat <= s.hw + 1.2 && dist < s.hw + 6;
     let roadY;
-    if (onRoad || lat < s.hw + 3) {
+    if (onRoad || (lat < s.hw + 3 && dist < s.hw + 6)) {   // past an open end, lateral alone is not on-road
       let f = Math.max(-1, Math.min(1, this._param(pos, idx)));
       let i1 = idx, u = f;
       if (f < 0) { i1 = this.roadWrap(road, idx - 1, true); u = f + 1; }
@@ -981,9 +1028,10 @@ export class World {
 
   /** Slope along the road tangent at a point (used for hill gravity). */
   slopeAtPos(pos, idx) {
+    idx = this.wrap(idx);
     const s = this.samples[idx];
     const lat = Math.abs(this.lateral(pos, idx));
-    if (lat <= s.hw + 1.2) {
+    if (lat <= s.hw + 1.2 && Math.hypot(pos.x - s.p.x, pos.z - s.p.z) < s.hw + 6) {
       const road = this.roads[s.road];
       const f = Math.max(-1, Math.min(1, this._param(pos, idx)));
       const j = this.roadWrap(road, f >= 0 ? idx + 1 : idx - 1, true);
@@ -998,6 +1046,7 @@ export class World {
 
   /** Max absolute curvature in the next `metres` (AI helper). */
   maxCurvatureAhead(idx, metres) {
+    idx = this.wrap(idx);
     const road = this.roads[this.samples[idx].road];
     const n = Math.ceil(metres / SPACING);
     let m = 0;
@@ -1055,10 +1104,17 @@ export class World {
       if (def.type === 'hq') {
         const ring = this.getRoad('ring');
         const want = this.hub.idx + 75;
-        let idx = this.roadWrap(ring, want, true);
-        for (let k = 0; k < 60; k++) { const q = this.roadWrap(ring, want + k, true); if (flat(ring, q)) { idx = q; break; } }
-        const s = this.samples[idx];
-        make(def, idx, Math.sign(s.n.x * s.p.x + s.n.z * s.p.z) || 1);   // away from the island's centre
+        const sideOf = (q) => Math.sign(this.samples[q].n.x * this.samples[q].p.x + this.samples[q].n.z * this.samples[q].p.z) || 1;
+        let idx = this.roadWrap(ring, want, true), found = false;
+        for (const span of [60, 300]) {
+          for (let k = 0; k < span && !found; k++) {
+            const q = this.roadWrap(ring, want + k, true);
+            if (flat(ring, q) && roomFor(def, q, sideOf(q))) { idx = q; found = true; }
+          }
+          if (found) break;
+        }
+        if (!found) console.warn('[world] Festival HQ: no flat spot with room near the hub; using the planned spot');
+        make(def, idx, sideOf(idx));   // away from the island's centre
         continue;
       }
       const road = this.getRoad(def.road);
@@ -1072,7 +1128,9 @@ export class World {
           if (side) { make(def, i, side); placed = true; break; }
         }
       }
+      if (!placed) console.warn(`[world] garage ${def.id} (${def.name}) could not be placed on ${def.road}`);
     }
+    if (this.garages.length < GARAGES.length) console.warn(`[world] only ${this.garages.length}/${GARAGES.length} garages placed`);
   }
 
   /**
@@ -1185,6 +1243,7 @@ export class World {
    */
   route(fromIdx, toIdx) {
     const A = this.samples[fromIdx], B = this.samples[toIdx];
+    if (!A || !B) return null;
     const ra = A.road, rb = B.road;
     let best = null;
     // the same road, straight there (either way round on a loop)
@@ -1443,6 +1502,7 @@ export class World {
     this._placeChampionships(roadside);
     // Bonus boards: deterministic positions beside roads, never in the sea or on a road.
     const rand = mulberry32(90210);
+    const boardAvoid = [this.hub, ...this.garages, ...this.garages.map(g => g.building), ...this.championships, ...this.events, ...this.traps];
     this.boards = [];
     let tries = 0;
     while (this.boards.length < BOARD_COUNT && tries < 4000) {
@@ -1453,6 +1513,8 @@ export class World {
       const off = s.hw + 9 + rand() * 26;
       const x = s.p.x + s.n.x * side * off, z = s.p.z + s.n.z * side * off;
       if (coastDist(x, z) < 70) continue;
+      if (inWater(x, z, 2)) continue;
+      if (boardAvoid.some(m => Math.hypot(m.x - x, m.z - z) < 25)) continue;
       if (this.nearestGlobal(x, z, 1).dist < s.hw + 6) continue;
       if (x > CITY.x0 - 60 && x < CITY.x1 + 60 && z > CITY.z0 - 60 && z < CITY.z1 + 60) continue;
       if (this.boards.some(b => Math.hypot(b.x - x, b.z - z) < 250)) continue;

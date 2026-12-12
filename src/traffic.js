@@ -101,7 +101,7 @@ export class Traffic {
   }
 
   /** World position/heading for a car from its road parameter and lateral offset. */
-  _placeMesh(car) {
+  _placeMesh(car, dt = 1 / 60) {
     const W = this.W, road = car.road;
     const N = road.n;
     let f = car.s;
@@ -116,8 +116,11 @@ export class Traffic {
     // steer visually toward the lane change
     const dLat = (car.lane - car.lat) * car.dir;
     h += Math.max(-0.35, Math.min(0.35, dLat * 0.25));
-    let dh = h - car.heading; while (dh > Math.PI) dh -= Math.PI * 2; while (dh < -Math.PI) dh += Math.PI * 2;
-    car.heading += dh * 0.3;
+    let dh = h - car.heading;
+    dh = ((dh + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
+    // per-second smoothing (0.3/frame at 60 fps), not per-frame: refresh-rate independent
+    car.heading += dh * (1 - Math.exp(-21.4 * dt));
+    car.heading = ((car.heading + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
     const slope = (a.slope + (b.slope - a.slope) * u) * car.dir;
     car.mesh.position.copy(car.pos);
     car.mesh.rotation.set(-Math.atan(slope), car.heading, 0, 'YXZ');
@@ -131,8 +134,11 @@ export class Traffic {
       const c = this.cars[i];
       if (Math.hypot(c.pos.x - pp.x, c.pos.z - pp.z) > DESPAWN) { this._recycle(c); this.cars.splice(i, 1); }
     }
-    let spawnBudget = 2;
-    while (this.cars.length < this.count && spawnBudget-- > 0) if (!this._spawn()) break;
+    // Back off after a failed spawn frame instead of rescanning 60 tries
+    // per frame forever when the player is far from any spawnable road.
+    this.spawnCd = Math.max(0, (this.spawnCd || 0) - dt);
+    let spawnBudget = this.spawnCd > 0 ? 0 : 2;
+    while (this.cars.length < this.count && spawnBudget-- > 0) if (!this._spawn()) { this.spawnCd = 0.5; break; }
 
     const playerRoad = W.roadOf(player.trackIdx);
     const playerLat = W.lateral(pp, player.trackIdx);
@@ -182,6 +188,13 @@ export class Traffic {
       // advance
       const prevS = car.s;
       car.s += (car.dir * car.speed * dt) / sp;
+      // Forget the last junction once well past it, or a declined turn on a
+      // closed road suppresses that junction on every later lap.
+      if (car.lastJunction >= 0) {
+        let dj = Math.abs(((car.s % N) + N) % N - car.lastJunction);
+        if (road.closed) dj = Math.min(dj, N - dj);
+        if (dj > 20) car.lastJunction = -1;
+      }
       // junctions: maybe turn onto the crossing road
       for (const j of W.roadJunctions[W.samples[road.i0].road]) {
         const passed = car.dir > 0 ? (prevS < j.li && car.s >= j.li) : (prevS > j.li && car.s <= j.li);
@@ -207,7 +220,7 @@ export class Traffic {
       if (road.closed) car.s = ((car.s % N) + N) % N;
       // off the end of an open road: recycle
       if (!road.closed && (car.s < 2 || car.s > road.n - 3)) { this._recycle(car); this.cars.splice(i, 1); continue; }
-      this._placeMesh(car);
+      this._placeMesh(car, dt);
       // wheels & lights
       car.spin += (car.speed / 0.36) * dt;
       for (const w of car.wheels) w.rotation.x = car.spin;
@@ -244,10 +257,14 @@ export class Traffic {
   _collidePlayer(dt) {
     const player = this.hz.car;
     this.nearMissCd -= dt;
+    const P = carBody(player); // resolve() keeps it in step with the player
     for (const c of this.cars) {
       const dx = player.pos.x - c.pos.x, dz = player.pos.z - c.pos.z;
-      if (dx * dx + dz * dz > 6 * 6) continue;
-      const P = carBody(player), T = this._body(c);
+      // Gate on the bodies' reach, not a fixed 6 m: a bus (hl 5.5) touches a
+      // long player car at ~8.3 m centre distance, long before 6 m.
+      const reach = P.hl + c.crash.hl + 1;
+      if (dx * dx + dz * dz > reach * reach) continue;
+      const T = this._body(c);
       const hit = contact(P, T);
       if (hit) {
         const r = resolve(P, T, hit);
@@ -295,6 +312,7 @@ export class Traffic {
     k.w -= Math.sign(k.w) * Math.min(Math.abs(k.w), (1.6 + 0.6 * Math.abs(k.w)) * dt);
     car.pos.x += k.vx * dt; car.pos.z += k.vz * dt;
     car.heading -= k.w * dt;
+    car.heading = ((car.heading + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
     k.idx = W.nearestIndex(car.pos, k.idx);
     // AUD4-LOW-03: the road mesh is raised by road.yOff (world.js), so a
     // knocked car must sit on the raised road, not the terrain height.

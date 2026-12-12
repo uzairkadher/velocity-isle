@@ -62,7 +62,8 @@ export class Car {
     this.offroad = false;
     this.drifting = false;
     this.slide = 0;          // 0 = tyres gripping, 1 = rear axle sliding (drift state)
-    this.wallHit = 0;        // impulse magnitude this frame (for fx/audio)
+    this.wallHit = 0;        // impulse magnitude this substep (for fx/audio)
+    this.wallHitPeak = 0;    // max wallHit across a frame's substeps; race consumes + clears it
     this.carHit = 0;         // change of speed (m/s) from the last car-to-car hit (see crash.js)
     this.spinTime = 0;       // seconds the rear stays loose after a hard or off-centre hit
     this.falling = false;    // airborne after driving off a deck/cliff edge
@@ -105,6 +106,11 @@ export class Car {
     this.yawRate = 0; this.latAccel = 0; this.longAccel = 0;
     this.slide = 0; this.drifting = false; this.spinTime = 0;
     this.falling = false; this.vy = 0; this.landImpact = 0;
+    // No stale input/impact state after a reset. The nitro meter is a
+    // resource, not stale state: refilling it here would make reset a refill.
+    this.steer = 0; this.offroad = false; this.parked = false;
+    this.wallHit = 0; this.wallHitPeak = 0; this.carHit = 0; this.nitroBoosting = false;
+    this.input = { throttle: 0, brake: 0, steer: 0, handbrake: false, nitro: false };
     this.vel.set(0, 0, 0);
     this.updateMesh();
   }
@@ -272,6 +278,7 @@ export class Car {
     this.vf -= Math.sign(this.vf) * Math.min(v, sl * (Math.abs(FR) * 0.18 + Math.abs(FF) * Math.abs(Math.sin(alphaF)) * 0.5) * dt);
     const yaw = this.yawRate;
     this.heading -= yaw * dt;
+    this.heading = ((this.heading + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI;
 
     // Rotating the frame keeps the velocity vector fixed in the world while the nose turns:
     // turning the nose right (yaw > 0) leaves the velocity pointing left of it, so vr goes negative.
@@ -304,6 +311,7 @@ export class Car {
         this.vel.x -= samp.n.x * vn * 1.4;
         this.vel.z -= samp.n.z * vn * 1.4;
         this.wallHit = Math.abs(vn);
+        this.wallHitPeak = Math.max(this.wallHitPeak, this.wallHit);
         this.vf = this.vel.x * fx + this.vel.z * fz;
         this.vr = this.vel.x * rx + this.vel.z * rz;
         this.vf *= 0.85;
@@ -326,6 +334,7 @@ export class Car {
         this.pos.x = samp.p.x + samp.t.x * along + samp.n.x * latC;
         this.pos.z = samp.p.z + samp.t.z * along + samp.n.z * latC;
         this.wallHit = Math.max(this.wallHit, Math.abs(this.vf));
+        this.wallHitPeak = Math.max(this.wallHitPeak, this.wallHit);
         this.vf *= -0.2; this.vr = 0;
         this.vel.set(fx * this.vf, 0, fz * this.vf);
       }
@@ -352,6 +361,7 @@ export class Car {
         if (this.landImpact > 6) {
           this.vf *= clamp(1 - this.landImpact * 0.012, 0.35, 1);
           this.wallHit = Math.max(this.wallHit, this.landImpact * 0.35);
+          this.wallHitPeak = Math.max(this.wallHitPeak, this.wallHit);
         }
       }
     } else {

@@ -144,7 +144,9 @@ export class Horizon {
     for (const f of PLACES_FOOTPRINTS) {
       const label = (f.label || '').toLowerCase();
       if (!major.some(k => label.includes(k))) continue;
-      W.markers.push({ id: 'lm-' + f.label.toLowerCase().replace(/[^a-z0-9]+/g, '-'), kind: 'custom', name: f.label, x: f.x, z: f.z });
+      const id = 'lm-' + f.label.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      if (W.markers.some(m => m.id === id)) continue; // duplicate labels -> duplicate ids (L13)
+      W.markers.push({ id, kind: 'custom', name: f.label, x: f.x, z: f.z });
     }
     W.markers.push({ id: 'lm-airport', kind: 'custom', name: 'Velocity Isle International Airport', x: -700, z: 2500 });
     W.markers.push({ id: 'lm-airbase', kind: 'custom', name: 'Isle Airbase', x: 2750, z: -1200 });
@@ -202,7 +204,7 @@ export class Horizon {
       sys._savedStats = { ...this.car.stats };
       sys._baseMax = this.car.stats.maxSpeed;
       sys._baseGrip = this.car.stats.grip;
-      sys._prevVf = 0;
+      sys.onTeleport();
     }
     snapChaseCamera(this.camera, this.car, this.tmp2);
   }
@@ -243,7 +245,7 @@ export class Horizon {
     this.promptCooldown = 1.5;
   }
 
-  _setupAudio() { this.audio.init(); this.engine = this.audio.createEngine({ road: true }); }
+  _setupAudio() { if (this.engine) this.audio.stopEngines(); this.audio.init(); this.engine = this.audio.createEngine({ road: true }); } // no stacked engines (M14)
 
   /** Put the car on the road at a sample index, stopped and facing along it. */
   placeAt(idx, back = 0) {
@@ -252,6 +254,7 @@ export class Horizon {
     this.car.place(s.p.x, s.p.z, s.heading, s.p.y);
     this.car.slide = 0;
     this.prompt = null;
+    if (this.systems) this.systems.onTeleport(); // vf drop is not a crash (H4)
   }
 
   resize() {
@@ -780,10 +783,11 @@ export class Horizon {
   }
 
   // ------------------------------------------------------------ Game loop
-  setPaused(p) { this.paused = p; if (p) this.audio.stopEngines(); else this._setupAudio(); }
+  setPaused(p) { if (this.paused === p) return; this.paused = p; if (p) this.audio.stopEngines(); else this._setupAudio(); } // idempotent (M14)
 
   /** Hide the world while a circuit event runs. */
   suspend() {
+    if (this._levelTimer) { clearTimeout(this._levelTimer); this._levelTimer = null; }
     this.suspended = true;
     this.audio.stopEngines();
     this.hud.hide();
@@ -824,6 +828,7 @@ export class Horizon {
 
   update(dt) {
     if (this.paused || this.suspended) return;
+    if (!Number.isFinite(dt) || dt <= 0) return; // NaN/negative dt guard (L13)
     dt = Math.min(dt, 1 / 20);
     this.time += dt;
     const car = this.car;
@@ -832,6 +837,7 @@ export class Horizon {
     this.input.vf = car.vf;
     const r = this.input.read(ctl.scheme === 'none' ? 'wasd' : ctl.scheme, this.padIndex(), 0);
     car.input.throttle = r.throttle; car.input.brake = r.brake; car.input.steer = r.steer; car.input.handbrake = r.handbrake; car.input.nitro = r.nitro;
+    if (this.systems && this.systems.fuel <= 0) { car.input.throttle = 0; car.input.nitro = false; } // empty tank gates throttle BEFORE physics (H5)
     if (r.reset) this.resetCar();
     const accept = this.input.justPressed('Enter') || this.input.justPressed('NumpadEnter') || this.input.justPressed('KeyE') || this._padJust(0);
     if ((this.input.justPressed('KeyM') || this.input.justPressed('Tab') || this._padJust(8))) this.requestMap = true;
@@ -842,7 +848,8 @@ export class Horizon {
     if (this.input.justPressed('KeyP') && this.systems) this.systems.handleKey('KeyP');
     if (this.input.justPressed('KeyE') && !this.prompt && this.systems) {
       const b = this.systems.nearestBusiness();
-      if (b && !b.owned) this.systems.buyBusiness(b.id);
+      if (b && !b.owned) { const res = this.systems.buyBusiness(b.id); if (!res.ok) this.hud.toast(res.reason); } // never silent (M7)
+      else if (b && b.owned && !b.upgraded) { const res = this.systems.upgradeBusiness(b.id); if (!res.ok) this.hud.toast(res.reason); } // upgrade reachable (L13)
       else this.systems.handleKey('KeyE');
     }
     if (this.promptCooldown > 0) this.promptCooldown -= dt;
@@ -871,11 +878,18 @@ export class Horizon {
       if (car.carHit > 6 && this.crashCd <= 0) { this.crashCd = 2; this.hud.toast(`Crash · ΔV ${Math.round(car.carHit * 3.6)} km/h`); }
     }
     car.carHit = 0;
-    const moved = Math.hypot(car.pos.x - prevPos.x, car.pos.z - prevPos.z);
+    let moved = Math.hypot(car.pos.x - prevPos.x, car.pos.z - prevPos.z);
+    // a systems teleport (busted) is not driving (H3): exclude the jump from
+    // distance and rebase the zone index instead of crossing everything between
+    if ((this.systems && this.systems._teleported) || moved > 50) {
+      moved = 0;
+      if (this.systems) this.systems._teleported = false;
+      this.endDrift(true); this.zone = null;
+      this._updateZones(car, car.trackIdx, dt);
+    } else this._updateZones(car, prevIdx, dt);
     this.prog.stats.distance = (this.prog.stats.distance || 0) + moved / 1000;
 
-    this._updateZones(car, prevIdx, dt);
-    this._updateBoards(car);
+    this._updateBoards(car, prevPos);
     this._updateMarkers(car, dt);
     this.routeTimer = (this.routeTimer || 0) - dt;
     if (this.waypoint && this.routeTimer <= 0) { this.routeTimer = 0.4; this._updateRoute(); }
@@ -905,8 +919,17 @@ export class Horizon {
       this.audio.updateRoad(this.engine, car.speed, car.offroad || dirt);
       // the traffic nearest the camera
       const e = this.camera.matrixWorld.elements, rl = Math.hypot(e[0], e[2]) || 1;
-      this.audio.updateCrowd(this.traffic.cars.map(t => ({ key: 'tr' + t.id, x: t.pos.x, z: t.pos.z, speedFrac: clamp(t.speed / 50, 0, 1), throttle: 0.4 })),
-        { x: this.camera.position.x, z: this.camera.position.z, rx: e[0] / rl, rz: e[2] / rl });
+      // reused crowd buffer (M20): no per-frame array/object allocation
+      const crowd = this._crowdBuf || (this._crowdBuf = []);
+      crowd.length = this.traffic.cars.length;
+      for (let i = 0; i < crowd.length; i++) {
+        const t = this.traffic.cars[i];
+        const o = crowd[i] || (crowd[i] = { key: '', x: 0, z: 0, speedFrac: 0, throttle: 0.4 });
+        o.key = 'tr' + t.id; o.x = t.pos.x; o.z = t.pos.z; o.speedFrac = clamp(t.speed / 50, 0, 1);
+      }
+      const camPos = this._crowdCam || (this._crowdCam = { x: 0, z: 0, rx: 0, rz: 0 });
+      camPos.x = this.camera.position.x; camPos.z = this.camera.position.z; camPos.rx = e[0] / rl; camPos.rz = e[2] / rl;
+      this.audio.updateCrowd(crowd, camPos);
     }
     for (const ring of this.eventRings) ring.material.opacity = 0.45 + 0.3 * Math.sin(this.time * 3);
 
@@ -988,9 +1011,17 @@ export class Horizon {
     const idx = car.trackIdx;
     const s = W.samples[idx];
     const onRoad = Math.abs(W.lateral(car.pos, idx)) < s.hw + 3;
-    const sameRoad = W.samples[prevIdx].road === s.road && Math.abs(idx - prevIdx) < 60;
-    const lo = Math.min(prevIdx, idx), hi = Math.max(prevIdx, idx);
-    const crossed = (i) => sameRoad && onRoad && i > lo && i <= hi && car.speed > 2;
+    // seam-aware index delta (M13): on a closed road, wrapping the index seam
+    // is a small step, not a jump across the whole road
+    const road = W.roadOf(idx);
+    const wrapDelta = (d) => road.closed ? ((d % road.n) + road.n * 1.5) % road.n - road.n / 2 : d;
+    const delta = W.samples[prevIdx].road === s.road ? wrapDelta(idx - prevIdx) : Infinity;
+    const sameRoad = Math.abs(delta) < 60;
+    const crossed = (i) => {
+      if (!sameRoad || !onRoad || car.speed <= 2 || delta === 0) return false;
+      const rel = wrapDelta(i - prevIdx);
+      return delta > 0 ? (rel > 0 && rel <= delta) : (rel < 0 && rel >= delta);
+    };
 
     // Speed traps
     for (const t of W.traps) if (crossed(t.idx)) this._trap(t, car.speed * 3.6);
@@ -1001,10 +1032,12 @@ export class Horizon {
       const inside = W.roadOf(idx).id === z.road && W.inRange(idx, z.i0 - 2, z.i1 + 2);
       if (car.drifting && onRoad) this.drift.score += Math.abs(car.vr) * car.speed * dt * 2.2 * (1 + car.speed / 60);
       if (car.speed < 1.5) this.drift.stopped += dt; else this.drift.stopped = 0;
-      if (!inside || this.drift.stopped > 2) this.endDrift(this.drift.stopped > 2 || !sameRoad);
+      const exitIdx = (this.drift.dir || 1) > 0 ? z.i1 : z.i0;
+      if (crossed(exitIdx)) this.endDrift(false); // passing the END gantry completes, seam or not (M13)
+      else if (!inside || this.drift.stopped > 2) this.endDrift(this.drift.stopped > 2 || !sameRoad);
     } else if (onRoad) {
-      for (const z of W.drifts) if ((crossed(z.i0) && idx > prevIdx) || (crossed(z.i1) && idx < prevIdx)) {
-        this.drift = { zone: z, score: 0, stopped: 0 };
+      for (const z of W.drifts) if ((crossed(z.i0) && delta > 0) || (crossed(z.i1) && delta < 0)) {
+        this.drift = { zone: z, score: 0, stopped: 0, dir: delta > 0 ? 1 : -1 };
         this.hud.popup('DRIFT ZONE', z.lengthM + ' m · slide to the END gantry');
       }
     }
@@ -1019,8 +1052,8 @@ export class Horizon {
       else if (crossed(entryIdx) || !onRoad && Math.abs(W.lateral(car.pos, idx)) > s.hw + 12 || W.roadOf(idx).id !== z.road) { this.zone = null; this.hud.toast('Speed zone cancelled'); }
     } else if (onRoad) {
       for (const z of W.zones) {
-        if (crossed(z.i0) && idx > prevIdx) { this.zone = { zone: z, time: 0, dir: 1 }; this.hud.popup('SPEED ZONE', z.lengthM + ' m · average speed counts'); }
-        else if (crossed(z.i1) && idx < prevIdx) { this.zone = { zone: z, time: 0, dir: -1 }; this.hud.popup('SPEED ZONE', z.lengthM + ' m · average speed counts'); }
+        if (crossed(z.i0) && delta > 0) { this.zone = { zone: z, time: 0, dir: 1 }; this.hud.popup('SPEED ZONE', z.lengthM + ' m · average speed counts'); }
+        else if (crossed(z.i1) && delta < 0) { this.zone = { zone: z, time: 0, dir: -1 }; this.hud.popup('SPEED ZONE', z.lengthM + ' m · average speed counts'); }
       }
     }
     this.hud.live = this.drift ? { label: 'DRIFT ZONE', value: Math.round(this.drift.score).toLocaleString() } : this.zone ? { label: 'SPEED ZONE', value: this.zone.time.toFixed(1) + ' s' } : null;
@@ -1081,7 +1114,8 @@ export class Horizon {
     const after = levelForXp(this.prog.xp).level;
     if (after > before) {
       this.profile.money += 2000 * (after - before);
-      setTimeout(() => this.hud.popup(`LEVEL ${after}`, `+${(2000 * (after - before)).toLocaleString()} coins → wallet`), 900);
+      if (this._levelTimer) clearTimeout(this._levelTimer);
+      this._levelTimer = setTimeout(() => { this._levelTimer = null; if (!this.suspended && !this.paused) this.hud.popup(`LEVEL ${after}`, `+${(2000 * (after - before)).toLocaleString()} coins → wallet`); }, 900); // cleared on suspend/dispose (L8)
       this.audio.finish();
       this.onLevel(after);
     }
@@ -1093,12 +1127,18 @@ export class Horizon {
     this.hud.toast('NEAR MISS +40 XP');
   }
 
-  _updateBoards(car) {
-    if (car.speed < 3) return;
+  _updateBoards(car, prevPos) {
+    if (car.speed < 0.5) return; // slow drive-over collects too (L7)
     for (const b of this.world.boards) {
       const m = this.boardMeshes.get(b.id);
       if (!m) continue;
-      const dx = car.pos.x - b.x, dz = car.pos.z - b.z;
+      // distance from the board to this frame's travel segment, so a fast
+      // offset pass cannot step over the chord between frames (L7)
+      const ax = prevPos ? prevPos.x : car.pos.x, az = prevPos ? prevPos.z : car.pos.z;
+      const vx = car.pos.x - ax, vz = car.pos.z - az;
+      const L2 = vx * vx + vz * vz;
+      const u = L2 > 0 ? clamp(((b.x - ax) * vx + (b.z - az) * vz) / L2, 0, 1) : 0;
+      const dx = ax + vx * u - b.x, dz = az + vz * u - b.z;
       if (dx * dx + dz * dz > 3.4 * 3.4) continue;
       this.props.remove(m); disposeGroup(m); this.boardMeshes.delete(b.id);
       this.prog.boards.push(b.id);
@@ -1113,6 +1153,7 @@ export class Horizon {
   _updateMarkers(car, dt = 1 / 60) {
     const W = this.world;
     this.prompt = null;
+    let promptD2 = Infinity; // nearest marker wins, not last in range (M12)
     for (const m of W.markers) {
       const dx = car.pos.x - m.x, dz = car.pos.z - m.z;
       const d2 = dx * dx + dz * dz;
@@ -1135,8 +1176,9 @@ export class Horizon {
         const s = W.samples[m.idx];
         const ex = car.pos.x - s.p.x, ez = car.pos.z - s.p.z;
         const r = Math.max(15, s.hw + 5);
-        if (ex * ex + ez * ez < r * r) this.prompt = m;
-      } else if (m.kind === 'garage' && d2 < 9 * 9) this.prompt = m;
+        const ed2 = ex * ex + ez * ez;
+        if (ed2 < r * r && ed2 < promptD2) { promptD2 = ed2; this.prompt = m; }
+      } else if (m.kind === 'garage' && d2 < 9 * 9 && d2 < promptD2) { promptD2 = d2; this.prompt = m; }
     }
     // guide: reaching the first event's ring moves the tour on; the last tip times out
     this.guideTimer = (this.guideTimer || 0) + dt; // real elapsed time, not a 60 fps assumption
@@ -1145,9 +1187,14 @@ export class Horizon {
     // Throttled to one toast every 5 s so it never floods the toast area.
     if (this.systems) {
       const b = this.systems.nearestBusiness();
-      if (b && !b.owned) {
+      if (b && (!b.owned || !b.upgraded)) {
         this._bizToastIn = (this._bizToastIn || 0) - dt;
-        if (this._bizToastIn <= 0) { this._bizToastIn = 5; this.hud.toast(`Press E to buy ${b.name} — ${b.price.toLocaleString()} coins`); }
+        if (this._bizToastIn <= 0) {
+          this._bizToastIn = 5;
+          // touch-aware wording (M6 partial: no touch button exists in scope)
+          const key = this.input.isTouchDevice ? 'Business here (keyboard E)' : 'Press E';
+          this.hud.toast(b.owned ? `${key} to upgrade ${b.name} — 500 coins` : `${key} to buy ${b.name} — ${b.price.toLocaleString()} coins`);
+        }
       } else this._bizToastIn = 0;
     }
     if (this.prog.guide === 'event' && this.prompt && this.prompt.kind === 'event') this._guideStep('race');
@@ -1249,6 +1296,7 @@ export class Horizon {
   }
 
   dispose() {
+    if (this._levelTimer) { clearTimeout(this._levelTimer); this._levelTimer = null; }
     this.audio.stopEngines();
     this.hud.dispose();
     if (this.systems) this.systems.dispose();

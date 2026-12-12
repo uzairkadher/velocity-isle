@@ -98,8 +98,7 @@ export function releaseShadowTextures(renderer) {
   }
   const prev = renderer.getRenderTarget();
   renderer.setRenderTarget(FLUSH.rt);
-  renderer.render(FLUSH.scene, FLUSH.cam);
-  renderer.setRenderTarget(prev);
+  try { renderer.render(FLUSH.scene, FLUSH.cam); } finally { renderer.setRenderTarget(prev); }
 }
 
 /**
@@ -147,16 +146,21 @@ export function markShared(root) {
  * scene-owned (shared flag cleared at clone time) and are freed.
  */
 export function disposeScene(root) {
+  const disposeTex = (t) => { if (t && t.isTexture && !t.userData.shared) t.dispose(); };
+  const walkUniform = (v) => { if (Array.isArray(v)) v.forEach(walkUniform); else disposeTex(v); };
   root.traverse((o) => {
     if (o.geometry && !o.geometry.userData.shared) o.geometry.dispose();
+    if ((o.isInstancedMesh || o.isBatchedMesh) && o.dispose) o.dispose();   // instance/batch buffers of their own
     if (o.isLight && o.dispose) o.dispose();
     if (!o.material) return;
     for (const m of [].concat(o.material)) {
-      for (const k of Object.keys(m)) if (m[k] && m[k].isTexture && !m[k].userData.shared) m[k].dispose();
-      if (m.uniforms) for (const u of Object.values(m.uniforms)) if (u && u.value && u.value.isTexture && !u.value.userData.shared) u.value.dispose();
+      for (const k of Object.keys(m)) disposeTex(m[k]);
+      if (m.uniforms) for (const u of Object.values(m.uniforms)) walkUniform(u?.value);
       if (!m.userData.shared) m.dispose();
     }
   });
+  // Scene background/environment are outside the traversal.
+  if (root.isScene) { disposeTex(root.background); disposeTex(root.environment); }
 }
 
 /** Free an environment map from buildEnvironment (its render target, not just the texture). */
@@ -171,7 +175,8 @@ export function disposeEnvironment(tex) {
  * crests and dips don't shake the view. `tmp` is a scratch Vector3.
  */
 export function updateChaseCamera(cam, car, dt, tmp) {
-  if (cam.userData.heading === undefined) cam.userData.heading = car.heading;
+  dt = isFinite(dt) ? clamp(dt, 0, 1) : 0;
+  if (!isFinite(cam.userData.heading)) cam.userData.heading = car.heading;
   let d = car.heading - cam.userData.heading;
   while (d > Math.PI) d -= Math.PI * 2;
   while (d < -Math.PI) d += Math.PI * 2;
@@ -182,11 +187,11 @@ export function updateChaseCamera(cam, car, dt, tmp) {
   const height = 3.0 + speedF * 0.7;
   const fx = Math.sin(h), fz = Math.cos(h);
   const ky = 1 - Math.exp(-dt * 7);
-  if (cam.userData.y === undefined || dt >= 1) { cam.userData.y = car.pos.y; cam.userData.lookY = car.pos.y; }
+  if (!isFinite(cam.userData.y) || !isFinite(cam.userData.lookY) || dt >= 1) { cam.userData.y = car.pos.y; cam.userData.lookY = car.pos.y; }
   cam.userData.y += (car.pos.y - cam.userData.y) * ky;
   cam.userData.lookY += (car.pos.y - cam.userData.lookY) * ky;
   cam.position.set(car.pos.x - fx * dist, cam.userData.y + height, car.pos.z - fz * dist);
-  if (cam.userData.shake > 0.01) {
+  if (isFinite(cam.userData.shake) && cam.userData.shake > 0.01) {
     cam.position.x += (Math.random() - 0.5) * cam.userData.shake;
     cam.position.y += (Math.random() - 0.5) * cam.userData.shake * 0.6;
     cam.userData.shake *= Math.exp(-dt * 7);

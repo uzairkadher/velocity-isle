@@ -49,8 +49,8 @@ const DEFAULT = { m: 1350, hl: 2.2, hw: 0.93 };
 const MU = 0.35;            // body panel on body panel
 
 export function specOf(shape, extraMass = 0) {
-  const s = SPEC[shape] || DEFAULT;
-  const m = s.m + extraMass;
+  const s = Object.hasOwn(SPEC, shape) ? SPEC[shape] : DEFAULT; // '__proto__' is not a shape
+  const m = s.m + (Number.isFinite(extraMass) ? extraMass : 0);
   return { m, I: (m * (s.hl * s.hl + s.hw * s.hw)) / 3, hl: s.hl, hw: s.hw };
 }
 
@@ -79,6 +79,7 @@ function corners(b, f) {
  */
 export function contact(A, B) {
   const dx = B.x - A.x, dz = B.z - A.z;
+  if (!Number.isFinite(dx + dz + A.h + B.h + A.hl + A.hw + B.hl + B.hw)) return null; // NaN must not spread
   const reach = Math.hypot(A.hl, A.hw) + Math.hypot(B.hl, B.hw);
   if (dx * dx + dz * dz > reach * reach) return null;
   const fa = frame(A), fb = frame(B);
@@ -124,11 +125,16 @@ export function contact(A, B) {
  * when the cars are already separating.
  */
 export function resolve(A, B, c) {
+  if (!Number.isFinite(c.pen + c.nx + c.nz + c.px + c.pz)) return null;
   const iA = 1 / A.m, iB = 1 / B.m, iIA = 1 / A.I, iIB = 1 / B.I;
-  // separate the overlap, the lighter car moving more
+  // Separate the overlap, the lighter car moving more. Cap one step's
+  // separation: at top speed a discrete step can land deep inside the other
+  // box, and depenetrating it all at once is a visible teleport; the rest
+  // separates over the next frames.
+  const pen = Math.min(c.pen, 1.0);
   const share = iA / (iA + iB);
-  A.x -= c.nx * c.pen * share; A.z -= c.nz * c.pen * share;
-  B.x += c.nx * c.pen * (1 - share); B.z += c.nz * c.pen * (1 - share);
+  A.x -= c.nx * pen * share; A.z -= c.nz * pen * share;
+  B.x += c.nx * pen * (1 - share); B.z += c.nz * pen * (1 - share);
 
   const rAx = c.px - A.x, rAz = c.pz - A.z, rBx = c.px - B.x, rBz = c.pz - B.z;
   const pAx = -rAz, pAz = rAx, pBx = -rBz, pBz = rBx;       // r⊥

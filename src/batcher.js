@@ -24,11 +24,20 @@ export class Batcher {
   constructor(parent) {
     this.parent = parent;
     this.batches = new Map();
+    this.disposed = false;
   }
 
   /** Whether a mesh can go into a batch: a plain mesh with one material and an indexed or non-indexed geometry. */
   static canBatch(o) {
-    return o.isMesh && !o.isInstancedMesh && !o.isBatchedMesh && !o.isSkinnedMesh && !Array.isArray(o.material) && !o.geometry.morphAttributes.position && o.geometry.attributes.position;
+    if (!o.isMesh || o.isInstancedMesh || o.isBatchedMesh || o.isSkinnedMesh || Array.isArray(o.material)) return false;
+    if (o.visible === false || o.renderOrder !== 0 || (o.layers && o.layers.mask !== 1)) return false;
+    const g = o.geometry;
+    if (!g || !g.attributes.position || Object.keys(g.morphAttributes || {}).length) return false;
+    // Groups / a partial drawRange would be drawn whole (or not at all) in a batch.
+    if (g.groups && g.groups.length > 1) return false;
+    const dr = g.drawRange;
+    if (dr && (dr.start !== 0 || dr.count !== Infinity)) return false;
+    return true;
   }
 
   /**
@@ -36,8 +45,13 @@ export class Batcher {
    * remove(). The geometry is not kept: the caller may dispose it.
    */
   add(geo, material, castShadow, receiveShadow) {
+    if (this.disposed) return { dead: true };
     const indexed = !!geo.index;
-    const key = [material.uuid, castShadow, receiveShadow, indexed, Object.keys(geo.attributes).sort().join(',')].join('|');
+    // Attribute layout, not just names: BatchedMesh throws when same-named
+    // attributes differ in itemSize/normalized (e.g. vec3 vs vec4 colour).
+    const layout = Object.keys(geo.attributes).sort()
+      .map((n) => { const a = geo.attributes[n]; return `${n}:${a.itemSize}:${a.normalized ? 1 : 0}:${a.array?.constructor?.name || ''}`; }).join(',');
+    const key = [material.uuid, castShadow, receiveShadow, indexed, layout].join('|');
     const vc = geo.attributes.position.count, ic = indexed ? geo.index.count : 0;
     let b = this.batches.get(key);
     if (!b) {
@@ -79,7 +93,7 @@ export class Batcher {
 
   /** Take a piece out of its batch; its slot is kept for the next piece that fits. */
   remove(h) {
-    if (h.dead) return; // double remove would push the same slot twice and corrupt accounting
+    if (!h || h.dead || this.disposed) return; // double remove would push the same slot twice and corrupt accounting
     h.dead = true;
     h.b.bm.deleteInstance(h.inst);
     h.b.freeInst++;
@@ -111,10 +125,12 @@ export class Batcher {
    * `skip`, stay. Returns the handles.
    */
   absorb(group, materials, skip = null) {
+    if (this.disposed) return [];
     const handles = [], moved = [];
     group.updateMatrixWorld(true);
     group.traverse((o) => {
       if (!Batcher.canBatch(o) || !materials(o.material) || (skip && skip(o))) return;
+      for (let a = o.parent; a && a !== group; a = a.parent) if (a.visible === false) return;
       // a chunk's own geometry is transformed in place (it is freed right after); a shared one is copied
       const shared = !!o.geometry.userData.shared;
       const geo = shared ? o.geometry.clone() : o.geometry;
@@ -129,6 +145,7 @@ export class Batcher {
 
   /** Free every batch (their geometry and the batch's own data textures; materials are left to their owners). */
   dispose() {
+    this.disposed = true;
     for (const { bm } of this.batches.values()) { bm.removeFromParent(); bm.dispose(); }
     this.batches.clear();
   }

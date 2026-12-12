@@ -13,6 +13,8 @@ export const WATER_FOOTPRINTS = [];
 
 // Animated waterfall materials from the last buildWater call, for updateWater.
 let _anims = [];
+let _prevGroup = null;   // for rebuild disposal (L5)
+const ALL_BODIES = [...LAKES, ...PONDS];
 
 // ---------------------------------------------------------------- helpers
 function textTexture(THREE, text, opts = {}) {
@@ -32,20 +34,25 @@ function textTexture(THREE, text, opts = {}) {
 
 function makeSign(THREE, text, w, h, opts = {}) {
   const tex = textTexture(THREE, text, opts);
-  const mesh = new THREE.Mesh(
-    new THREE.PlaneGeometry(w, h),
-    new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7, side: THREE.DoubleSide }),
-  );
-  return mesh;
+  const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.7 });
+  const g = new THREE.Group();
+  const front = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  const back = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  back.rotation.y = Math.PI;   // readable from behind, not mirrored
+  back.position.z = -0.02;
+  g.add(front, back);
+  return g;
 }
 
 // Walk a 2D polyline, returning points every `step` metres plus the endpoints.
 function samplePolyline(pts, step) {
+  if (!(step > 0)) step = 20;
   const out = [{ x: pts[0][0], z: pts[0][1], d: 0 }];
   let acc = 0, next = step;
   for (let i = 0; i < pts.length - 1; i++) {
     const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
     const dx = bx - ax, dz = bz - az, len = Math.hypot(dx, dz);
+    if (len < 1e-9) continue;
     while (acc + len >= next) {
       const f = (next - acc) / len;
       out.push({ x: ax + dx * f, z: az + dz * f, d: next });
@@ -77,6 +84,7 @@ function projectOnPolyline(x, z, pts) {
 
 // Point at distance `d` along a 2D polyline, plus the segment direction there.
 function pointAtDistance(pts, d) {
+  d = Math.max(0, d);
   let acc = 0;
   for (let i = 0; i < pts.length - 1; i++) {
     const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
@@ -134,6 +142,7 @@ function box(THREE, w, h, d, mat, x, y, z, ry = 0) {
 function tubeBetween(THREE, a, b, r, mat, group, name) {
   const dir = new THREE.Vector3(b.x - a.x, b.y - a.y, b.z - a.z);
   const len = dir.length();
+  if (len < 1e-9) return null;
   const mesh = new THREE.Mesh(new THREE.CylinderGeometry(r, r, len, 10), mat);
   mesh.position.set((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
   mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
@@ -143,6 +152,7 @@ function tubeBetween(THREE, a, b, r, mat, group, name) {
 }
 
 function instancedFrom(THREE, geo, mat, items, name) {
+  if (!items.length) { const g = new THREE.Group(); g.name = name; return g; }
   const m = new THREE.InstancedMesh(geo, mat, items.length);
   const d = new THREE.Object3D();
   items.forEach((it, i) => {
@@ -167,7 +177,7 @@ function nearestOtherRoad(W, x, z, roadIdx) {
   for (let ring = 0; ring <= 3; ring++) {
     for (let dx = -ring; dx <= ring; dx++) for (let dz = -ring; dz <= ring; dz++) {
       if (Math.max(Math.abs(dx), Math.abs(dz)) !== ring) continue;
-      const list = W.grid.get(`${cx + dx},${cz + dz}`);
+      const list = W.grid.get(W._cellKey ? W._cellKey(cx + dx, cz + dz) : `${cx + dx},${cz + dz}`);
       if (!list) continue;
       for (const i of list) {
         const s = W.samples[i];
@@ -183,6 +193,15 @@ function nearestOtherRoad(W, x, z, roadIdx) {
 
 // ---------------------------------------------------------------- main build
 export function buildWater(scene, W, THREE) {
+  if (_prevGroup && _prevGroup.parent) {
+    _prevGroup.parent.remove(_prevGroup);
+    const seen = new Set();
+    _prevGroup.traverse((o) => {
+      if (o.geometry && !seen.has(o.geometry)) { seen.add(o.geometry); o.geometry.dispose(); }
+      const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+      for (const m of mats) if (!seen.has(m)) { seen.add(m); if (m.map) m.map.dispose(); m.dispose(); }
+    });
+  }
   const group = new THREE.Group();
   group.name = 'water';
   const stats = { river: null, lakes: [], swamp: null, dam: null, spans: [], ferry: null, fishing: [] };
@@ -218,7 +237,7 @@ export function buildWater(scene, W, THREE) {
   // tilted bowl the lowest rim point caps the level (Forest Pond and North
   // Pond only hold ~0.4 m / ~0.15 m before spilling over their low rim).
   const lakeWater = new Map();
-  for (const L of [...LAKES, ...PONDS]) {
+  for (const L of ALL_BODIES) {
     const floorY = W.baseHeight(L.x, L.z);
     let rimMin = Infinity;
     for (let a = 0; a < 8; a++) {
@@ -284,11 +303,11 @@ export function buildWater(scene, W, THREE) {
     // Rock face: the side of the channel where the ground is higher.
     const sideA = W.baseHeight(top.x - uz * 6, top.z + ux * 6);
     const sideB = W.baseHeight(top.x + uz * 6, top.z - ux * 6);
-    const sgn = sideA > sideB ? -1 : 1;
+    const sgn = sideA > sideB ? 1 : -1;   // offset toward the higher bank (side A is -uz,+ux)
     const cx = (top.x + bot.x) / 2 - uz * sgn * 5;
     const cz = (top.z + bot.z) / 2 + ux * sgn * 5;
     const topY = ys[bestI] + 1.5, botY = ys[bestI + 6] - 0.5;
-    const fall = new THREE.Mesh(new THREE.PlaneGeometry(8, topY - botY), fallMat());
+    const fall = new THREE.Mesh(new THREE.PlaneGeometry(8, Math.max(1, topY - botY)), fallMat());
     fall.position.set(cx, (topY + botY) / 2, cz);
     fall.rotation.y = Math.atan2(ux, uz);
     fall.name = 'waterfall-upper';
@@ -401,8 +420,8 @@ export function buildWater(scene, W, THREE) {
     // Spillway waterfall (b): over the dam face at the east end, into the tailwater.
     const spillX = M.x + wAxis.x * 38 + dDown.x * 4.0;
     const spillZ = M.z + wAxis.z * 38 + dDown.z * 4.0;
-    const spillTop = crestY - 0.5, spillBot = downWaterY + 0.5;
-    const spill = new THREE.Mesh(new THREE.PlaneGeometry(12, spillTop - spillBot), fallMat());
+    const spillTop = Math.min(crestY - 0.5, reservoirY + 0.5), spillBot = downWaterY + 0.5;   // spills from reservoir level, not the crest
+    const spill = new THREE.Mesh(new THREE.PlaneGeometry(12, Math.max(1, spillTop - spillBot)), fallMat());
     spill.position.set(spillX, (spillTop + spillBot) / 2, spillZ);
     spill.rotation.y = Math.atan2(dDown.x, dDown.z);
     spill.name = 'waterfall-dam';
@@ -435,11 +454,11 @@ export function buildWater(scene, W, THREE) {
       let parapets = 0, pillars = 0, maxPillarH = 0;
       for (let k = span.k0; k <= span.k1; k++) {
         const s = W.samples[road.i0 + k];
-        if (!s) continue;
+        if (!s || s.road !== roadIdx) continue;
         const ry = Math.atan2(-s.t.z, s.t.x);
         for (const side of [1, -1]) {
           parapetItems.push({
-            p: [s.p.x + s.n.x * side * (s.hw - 0.3), s.p.y + 0.45, s.p.z + s.n.z * side * (s.hw - 0.3)],
+            p: [s.p.x + s.n.x * side * (s.hw - 0.3), s.p.y + (road.yOff || 0) + 0.45, s.p.z + s.n.z * side * (s.hw - 0.3)],
             ry,
           });
           parapets++;
@@ -448,9 +467,9 @@ export function buildWater(scene, W, THREE) {
       // One pier every ~24 m, clear of the river channel and of any road below.
       for (let k = span.k0 + 4; k <= span.k1 - 4; k += 12) {
         const s = W.samples[road.i0 + k];
-        if (!s) continue;
+        if (!s || s.road !== roadIdx) continue;
         let px = s.p.x, pz = s.p.z;
-        let topY = s.p.y;
+        let topY = s.p.y + (road.yOff || 0);   // underside of the rendered deck
         const riverD = distToPolyline(px, pz, RIVER.points);
         if (riverD < 5) {
           const near = projectOnPolyline(px, pz, RIVER.points);
@@ -482,7 +501,7 @@ export function buildWater(scene, W, THREE) {
             const dd = (q.p.x - px) * (q.p.x - px) + (q.p.z - pz) * (q.p.z - pz);
             if (dd < bd) { bd = dd; bestK = kk; }
           }
-          topY = W.samples[road.i0 + bestK].p.y;
+          topY = W.samples[road.i0 + bestK].p.y + (road.yOff || 0);
           groundY = o.p.y - 0.12;
           h = topY - groundY - 0.3;
           if (h < 1.5) continue;
@@ -534,7 +553,7 @@ export function buildWater(scene, W, THREE) {
     for (let z = 2300; z <= 2800; z += 5) {
       if (W.baseHeight(1200, z) < SEA_LEVEL) { waterlineZ = z; landZ = z - 5; break; }
     }
-    if (waterlineZ === null) waterlineZ = 2600;
+    if (waterlineZ === null) { console.warn('[feat-water] ferry pier: no waterline found south of (1200,2300); using z=2600'); waterlineZ = 2600; }
     const deckY = W.baseHeight(1200, landZ) + 0.7;
     const deck = box(THREE, 4, 0.35, 42, woodMat, 1200, deckY, landZ + 20);
     deck.name = 'ferry-pier-deck';
@@ -566,10 +585,11 @@ export function buildWater(scene, W, THREE) {
   {
     const L = LAKES.find((l) => l.name === 'Mirror Lake');
     const waterY = lakeWater.get(L.name);
-    let shoreX = L.x + L.r * 0.9;
+    let shoreX = L.x + L.r * 0.9, shoreFound = false;
     for (let x = L.x + 80; x <= L.x + L.r; x += 2) {
-      if (W.baseHeight(x, L.z) > waterY) { shoreX = x; break; }
+      if (W.baseHeight(x, L.z) > waterY) { shoreX = x; shoreFound = true; break; }
     }
+    if (!shoreFound) console.warn('[feat-water] Mirror Lake fishing pier: no shore crossing found; using default shoreX');
     const deckY = waterY + 0.6;
     const deck = box(THREE, 15, 0.3, 3, woodMat, shoreX - 7.5, deckY, L.z);
     deck.name = 'fishing-mirror-deck';
@@ -592,10 +612,11 @@ export function buildWater(scene, W, THREE) {
     const dir = pointAtDistance(RIVER.points, proj.d).dir;
     const n = { x: dir[1], z: -dir[0] }; // east bank side
     if (n.x < 0) { n.x = -n.x; n.z = -n.z; }
-    let edgeOff = 10;
+    let edgeOff = 10, edgeFound = false;
     for (let off = 4; off <= 20; off += 1) {
-      if (W.baseHeight(rp.x + n.x * off, rp.z + n.z * off) > waterY) { edgeOff = off; break; }
+      if (W.baseHeight(rp.x + n.x * off, rp.z + n.z * off) > waterY) { edgeOff = off; edgeFound = true; break; }
     }
+    if (!edgeFound) console.warn('[feat-water] river fishing pier: no bank crossing found; using default edgeOff');
     const deckY = waterY + 0.7;
     const cx = rp.x + n.x * (edgeOff - 4.5), cz = rp.z + n.z * (edgeOff - 4.5);
     const deck = box(THREE, 9, 0.3, 3, woodMat, cx, deckY, cz, Math.atan2(-n.z, n.x));
@@ -639,7 +660,10 @@ export function buildWater(scene, W, THREE) {
   group.userData.waterStats = stats;
   group.userData._waterAnims = fallAnims;
   _anims = fallAnims;
-  stats.meshCount = group.children.length;
+  let meshCount = 0;
+  group.traverse((o) => { if (o.isMesh) meshCount++; });
+  stats.meshCount = meshCount;
+  _prevGroup = group;
   scene.add(group);
   return group;
 }
@@ -647,6 +671,7 @@ export function buildWater(scene, W, THREE) {
 // Cheap shimmer for the two waterfalls. Pass the group buildWater returned;
 // without it, animates the most recently built group.
 export function updateWater(dt, t, group) {
-  const anims = (group && group.userData && group.userData._waterAnims) || _anims;
+  if (!Number.isFinite(t)) return;
+  const anims = group ? (group.userData && group.userData._waterAnims) || [] : _anims;
   for (const a of anims) a.mat.opacity = 0.62 + 0.13 * Math.sin(t * 2.0 + a.phase);
 }

@@ -8,11 +8,11 @@ import { fmtTime, escapeHtml } from './util.js';
 // is up. Both are prefetched once the menu shows (main.js), so by the time the
 // player opens race setup or the map the import is already cached.
 let _tracksMod = null;
-const _tracks = () => _tracksMod || (_tracksMod = import('./tracks.js'));
+const _tracks = () => _tracksMod || (_tracksMod = import('./tracks.js').catch((e) => { _tracksMod = null; throw e; }));
 
-const hex = (c) => '#' + c.toString(16).padStart(6, '0');
-const money = (n) => `${Math.round(n).toLocaleString()} coins`;
-const ORD = (n) => n + (['th', 'st', 'nd', 'rd'][((n % 100) - 20) % 10] || ['th', 'st', 'nd', 'rd'][n % 100] || 'th');
+const hex = (c) => '#' + (Number.isFinite(c) ? c : 0x888888).toString(16).padStart(6, '0');
+const money = (n) => `${Math.round(Number.isFinite(n) ? n : 0).toLocaleString()} coins`;
+const ORD = (n) => { const v = n % 100; return n + (v >= 11 && v <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] || 'th'); };
 
 // Browser-tab titles. The main menu keeps the full SEO title from index.html; other screens get
 // "<label> – Velocity Isle" via UI.show(html, { title }) and, while driving, from the race mode (UI.hide).
@@ -65,6 +65,9 @@ export class UI {
     // separator left dangling behind it. Terms of Service and Privacy Policy
     // links stay: they open the in-game legal pages.
     if (this.app.isCrazyGames) {
+      // No link may navigate the portal iframe away: unwrap every About link
+      // except the in-game legal pages, keeping the credit text itself.
+      about.querySelectorAll('a:not([data-legal])').forEach((a) => a.replaceWith(document.createTextNode(a.textContent)));
       const links = about.querySelector('.about-links');
       if (links) {
         const gh = links.querySelector('a[href*="github.com"]');
@@ -117,9 +120,10 @@ export class UI {
   }
 
   /** Remove listeners the last screen added outside its own DOM (e.g. the garage's arrow keys). */
-  _cleanupScreen() { if (this._screenCleanup) { const f = this._screenCleanup; this._screenCleanup = null; f(); } }
+  _cleanupScreen() { clearInterval(this._padDiagTimer); if (this._screenCleanup) { const f = this._screenCleanup; this._screenCleanup = null; f(); } }
 
   hide() {
+    this._screenGen = (this._screenGen || 0) + 1;
     if (this.worldMap) { this.worldMap.dispose(); this.worldMap = null; }
     this._cleanupScreen();
     this.el.innerHTML = ''; this.el.className = 'screen empty'; this.rerender = null; this.mapOpen = false;
@@ -130,6 +134,8 @@ export class UI {
   }
 
   show(html, { transparent = false, title, cls = '' } = {}) {
+    this._screenGen = (this._screenGen || 0) + 1;
+    this.rerender = null;   // screens that want re-render set it after showing
     if (this.worldMap) { this.worldMap.dispose(); this.worldMap = null; }
     this._cleanupScreen();
     if (title !== undefined) this.setTitle(title);
@@ -143,6 +149,7 @@ export class UI {
   }
 
   toast(msg, ms = 2200) {
+    while (document.querySelectorAll('.toast').length >= 4) document.querySelector('.toast').remove();
     const t = document.createElement('div');
     t.className = 'toast'; t.textContent = msg;
     document.body.appendChild(t);
@@ -257,7 +264,7 @@ export class UI {
           <div class="keys-row"><span>Player 1</span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><span>steer</span><kbd>Shift</kbd><span>drift</span></div>
           <div class="keys-row"><span>Player 2</span><kbd>↑</kbd><kbd>←</kbd><kbd>↓</kbd><kbd>→</kbd><span>steer</span><kbd>R-Shift</kbd><span>drift</span></div>
           <div class="keys-row"><span>Any</span><kbd>Esc</kbd><span>pause</span><kbd>R</kbd><span>reset</span><span>· gamepads and touch supported</span></div>
-          <a href="./showroom.html">Car showroom: see every car up close →</a>
+          ${this.app.isCrazyGames ? '' : '<a href="./showroom.html" target="_blank" rel="noopener">Car showroom: see every car up close →</a>'}
           <span><a href="#" data-go="tos">Terms of Service</a> · <a href="#" data-go="privacy">Privacy Policy</a></span>
         </div>
       </div></div>`, { title: '', transparent: true });
@@ -271,6 +278,7 @@ export class UI {
     // re-fetched on every visit (a mid-session sign-in re-fetches via onLogin).
     if (this.app.isCrazyGames && !this.app.portalUserFetched) this.app.refreshPortalUser?.();
     this.on('[data-go]', 'click', (e, el) => {
+      if (el.tagName === 'A') e.preventDefault();
       const go = el.dataset.go;
       // Direct gameplay: one click from the menu to driving. Play goes
       // straight into Free Roam (the island overview lives in the pause
@@ -295,7 +303,7 @@ export class UI {
     const head = document.querySelector('.mainmenu .mm-head');
     if (!head) return;
     const name = this.app.portalUsername, avatar = this.app.portalAvatar;
-    if (!name) return;
+    if (!name) { head.querySelector('.cg-user')?.remove(); return; }
     const html = `<div class="cg-user">${avatar ? `<img class="cg-avatar" src="${escapeHtml(avatar)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">` : ''}Signed in as ${escapeHtml(name)}</div>`;
     const existing = head.querySelector('.cg-user');
     if (existing) { existing.outerHTML = html; return; }
@@ -328,6 +336,14 @@ export class UI {
         { name: 'Player 2', carId: 'hornet', colorIndex: 1, control: p.settings.p2Control || 'arrows' },
       ],
     };
+    // A stale/corrupt setup must not crash a screen: validate ids/controls.
+    if (!CARS.some(c => c.id === app.setup.players?.[0]?.carId)) app.setup.players[0].carId = 'classic';
+    if (!CARS.some(c => c.id === app.setup.players?.[1]?.carId)) app.setup.players[1].carId = 'hornet';
+    for (const [i, dflt] of [[0, 'wasd'], [1, 'arrows']]) {
+      const pl = app.setup.players[i];
+      if (typeof pl.control !== 'string' || !pl.control) pl.control = dflt;
+      pl.colorIndex = ((pl.colorIndex % PLAYER_COLORS.length) + PLAYER_COLORS.length) % PLAYER_COLORS.length || 0;
+    }
     app.setup.mode = mode;
     return app.setup;
   }
@@ -338,7 +354,7 @@ export class UI {
     this.app.startQuickRace(mode);
   }
 
-  raceSetup(mode, fromPause = false) {
+  raceSetup(mode, fromPause = false, fromResults = false) {
     const app = this.app;
     const p = app.profile;
     const st = this.ensureSetup(mode);
@@ -348,16 +364,23 @@ export class UI {
     // AUD4-LOW-06: the delayed re-render must not fire after the player has
     // moved on (e.g. back to the menu): only the latest raceSetup call renders.
     const gen = (this._setupGen = (this._setupGen || 0) + 1);
-    setTimeout(() => { if (this._setupGen === gen) this._renderRaceSetup(mode, fromPause, st); }, 60);
+    const token = this._screenGen;
+    setTimeout(() => { if (this._setupGen === gen && this._screenGen === token) this._renderRaceSetup(mode, fromPause, st, fromResults); }, 60);
   }
 
-  async _renderRaceSetup(mode, fromPause, st) {
-    const { TRACKS, getTrack } = await _tracks();
+  async _renderRaceSetup(mode, fromPause, st, fromResults = false) {
+    const token0 = this._screenGen;
+    let TRACKS, getTrack;
+    try { ({ TRACKS, getTrack } = await _tracks()); }
+    catch (e) { this.toast('Race setup could not load. Please try again.'); if (this._screenGen === token0) { if (fromPause) this.pause(); else if (fromResults) this.app.leaveRace('menu'); else this.mainMenu(); } return; }
+    if (this._screenGen !== token0) return;   // player moved on while loading
+    let token = token0;
     const app = this.app;
     const p = app.profile;
     const nPlayers = mode === 'split' ? 2 : 1;
     const titleName = { quick: 'Quick Race', split: 'Split Screen', timetrial: 'Time Trial' }[mode];
     const render = () => {
+      if (this._screenGen !== token) return;   // stale screen must not repaint
       const tr = getTrack(st.trackId);
       this.show(`
         <div class="panel race-setup${nPlayers > 1 ? ' split' : ''}">
@@ -391,7 +414,8 @@ export class UI {
           </div>
           <div class="row end" style="margin-top:18px"><button class="primary" data-start style="min-width:220px">Start Race</button></div>
         </div>`, { title: MODE_TITLES[mode] });
-      this.on('[data-back]', 'click', () => fromPause ? this.pause() : this.mainMenu());
+      token = this._screenGen;
+      this.on('[data-back]', 'click', () => fromPause ? this.pause() : fromResults ? app.leaveRace('menu') : this.mainMenu());
       this.on('[data-tracksel]', 'change', (e, el) => { st.trackId = el.value; render(); });
       this.on('[data-field]', 'input', (e, el) => { st[el.dataset.field] = parseInt(el.value, 10); const v = document.getElementById(el.dataset.field === 'laps' ? 'lapsv' : 'aiv'); if (v) v.textContent = el.value; });
       this.on('[data-diff]', 'click', (e, el) => { st.difficulty = parseInt(el.dataset.diff, 10); render(); });
@@ -403,7 +427,7 @@ export class UI {
         const other = st.players[1 - i];
         if (other && other.control === id && nPlayers > 1) other.control = st.players[i].control; // swap
         st.players[i].control = id;
-        p.settings[i === 0 ? 'p1Control' : 'p2Control'] = id; app.save();
+        p.settings.p1Control = st.players[0].control; p.settings.p2Control = st.players[1].control; app.save();
         render();
       };
       this.on('[data-control].chip', 'click', onControl);
@@ -441,12 +465,16 @@ export class UI {
 
   _statBars(s) {
     const rows = [['Top speed', s.maxSpeed / 95], ['Acceleration', s.accel / 32], ['Grip', s.grip / 12.5], ['Braking', s.brake / 62]];
-    return rows.map(([n, v]) => `<div class="stat"><div class="stat-row"><span>${n}</span><span>${Math.round(v * 100)}</span></div><div class="stat-bar"><i style="width:${Math.min(100, v * 100)}%"></i></div></div>`).join('');
+    return rows.map(([n, v]) => `<div class="stat"><div class="stat-row"><span>${n}</span><span>${Math.min(100, Math.round(v * 100))}</span></div><div class="stat-bar"><i style="width:${Math.min(100, v * 100)}%"></i></div></div>`).join('');
   }
 
   // ------------------------------------------------------------ Championship (opened at its venue in the world)
   async seriesPanel(id, { onClose, onRace }) {
-    const { getTrack } = await _tracks();
+    const token = this._screenGen;
+    let getTrack;
+    try { ({ getTrack } = await _tracks()); }
+    catch (e) { this.toast('Championship could not load. Please try again.'); if (this._screenGen === token) onClose(); return; }
+    if (this._screenGen !== token) return;   // panel already closed/replaced
     const app = this.app, p = app.profile;
     const s = getSeries(id), st = seriesState(p, id), lock = seriesLock(p, s);
     const car = getCar(p.selected);
@@ -465,7 +493,7 @@ export class UI {
         <div class="row between"><div><div class="meta eyebrow">Championship</div><h2 style="margin:2px 0 0">${s.name} ${badge}</h2></div>
           <div class="series-wallet"><div class="money">${money(p.money)}</div><div class="meta">your wallet</div></div></div>
         <p class="series-desc">${s.desc}</p>
-        <div class="meta series-meta">${s.aiCount} opponents · ${s.events.length} rounds · prize up to ${money(s.prize[0])} a race · title bonus ${money(s.bonus)}${needs.length ? ` · needs: ${needs.join(' and ')}` : ''}</div>
+        <div class="meta series-meta">${s.aiCount} opponents · ${s.events.length} rounds · prize up to ${money(s.prize[0])} a race · champion bonus ${money(s.bonus)} (2nd ${money(s.bonus / 2)}, 3rd ${money(s.bonus / 4)})${needs.length ? ` · needs: ${needs.join(' and ')}` : ''}</div>
         ${lock ? `<div class="notice" style="margin-top:12px">To enter: ${[lock.rank ? rankNeed : '', lock.level ? `reach level ${s.level} (you are level ${myLevel})` : ''].filter(Boolean).join(' and ')}. Earn XP from events, skills, bonus boards and discoveries around the island.</div>` : ''}
         <div class="grid-2" style="margin-top:14px">
           <div class="card series-rounds"><h4>Rounds</h4>
@@ -486,8 +514,10 @@ export class UI {
       </div>`, { title: s.name });
     this.on('[data-close]', 'click', () => onClose());
     this.on('[data-race]', 'click', () => onRace());
-    this.on('[data-restart]', 'click', () => {
-      if (confirm('Replay this series from round 1? Standings will be reset (your coins and cars are kept).')) { app.restartSeries(id); this.seriesPanel(id, { onClose, onRace }); }
+    this.on('[data-restart]', 'click', (e, el) => {
+      // Two-step in-game confirm: native confirm() can be blocked in a portal iframe.
+      if (!el.dataset.armed) { el.dataset.armed = '1'; el.textContent = 'Tap again: reset standings'; return; }
+      app.restartSeries(id); this.seriesPanel(id, { onClose, onRace });
     });
   }
 
@@ -512,7 +542,7 @@ export class UI {
     // the garage is open from free roam), the dealer shows and charges the
     // drifted market price instead of the list price; otherwise list price.
     const sys = app.horizon && app.horizon.systems;
-    const priceFor = (c) => (sys ? sys.getPrice(c.id) : c.price);
+    const priceFor = (c) => { const v = sys ? sys.getPrice(c.id) : c.price; return Number.isFinite(v) && v > 0 ? v : c.price; };
     const driftFor = (c) => (sys ? sys.getPriceDrift(c.id) : 0);
     // mode is mutable: the garage lets the player switch between Festival HQ
     // (own cars) and the Velocity Motors dealership (buy) without driving
@@ -525,7 +555,7 @@ export class UI {
     // showroom paint for cars you don't own yet: a different colour on each so the floor looks stocked
     const dealerPaint = (c) => CARS.indexOf(c) % PLAYER_COLORS.length;
     // st.preview: a colour tried on the turntable (dealer: the one you'll buy in; Festival HQ: not paid for until you respray)
-    const paintFor = (c) => st.preview[c.id] ?? (p.cars.includes(c.id) ? paintOf(p, c.id) : dealerPaint(c));
+    const paintFor = (c) => { const v = st.preview[c.id] ?? (p.cars.includes(c.id) ? paintOf(p, c.id) : dealerPaint(c)); return ((v % PLAYER_COLORS.length) + PLAYER_COLORS.length) % PLAYER_COLORS.length || 0; };
     const pips = (lvl, max) => `<span class="gx-pips">${Array.from({ length: max }, (_, i) => `<i class="${i < lvl ? 'on' : ''}"></i>`).join('')}</span>`;
     const chips = (active, attr) => `<div class="chips gx-paint">${PLAYER_COLORS.map((c, ci) => `<div class="swatch ${active === ci ? 'active' : ''}" ${attr}="${ci}" style="background:${hex(c)}" title="${PAINT_NAMES[ci]}"></div>`).join('')}</div>`;
     const upgrades = (car) => {
@@ -533,16 +563,18 @@ export class UI {
       return `<h3>Upgrades</h3><div class="gx-ups">${UPGRADES.map(u => {
         const lvl = lv[u.id] || 0, r = canBuyUpgrade(p, car.id, u.id);
         return `<div class="gx-up"><div><b>${u.name}</b> ${pips(lvl, u.maxLevel)}<div class="meta">${u.desc}</div></div>
-          ${r.reason === 'MAX' ? '<span class="badge gold">MAX</span>' : `<button class="small primary" data-up="${u.id}" ${r.ok ? '' : 'disabled'}>${money(r.cost)}</button>`}</div>`;
+          ${r.reason === 'MAX' ? '<span class="badge gold">MAX</span>' : `<button class="small primary" data-up="${u.id}" ${r.ok ? '' : 'disabled'}>${money(r.cost)}</button>${r.ok ? '' : `<div class="meta">${r.reason || 'Not available'}</div>`}`}</div>`;
       }).join('')}</div>`;
     };
 
     const render = () => {
       const list = listFor();
+      if (!list.length) list.push(getCar(p.selected));
       if (!list.some(c => c.id === st.carId)) st.carId = list[0].id;
       const car = getCar(st.carId), sel = getCar(p.selected);
       const owned = p.cars.includes(car.id), driving = car.id === p.selected;
       const paint = paintFor(car);
+      const shownPrice = priceFor(car);   // charge exactly what was shown
       if (stage) stage.show(car.shape, PLAYER_COLORS[paint]);
       const eyebrow = { hq: 'Garage', dealer: 'Dealership', tuning: 'Tuning shop' }[mode];
       const elsewhere = {
@@ -606,12 +638,13 @@ export class UI {
           </div>
         </div>`, { title: eyebrow, transparent: true, cls: 'garage3d' });
       const on = this.el.querySelector('.gx-car.on');
-      if (on) on.scrollIntoView({ block: 'nearest', inline: 'center' });
+      if (on && this._gxScrolledCar !== car.id) { this._gxScrolledCar = car.id; on.scrollIntoView({ block: 'nearest', inline: 'center' }); }
       this._frameGarageCar(stage);
       // changing car at Festival HQ drops any colour you were only trying (nothing was paid)
       const goTo = (id) => { if (mode === 'hq') st.preview = {}; st.carId = id; render(); };
       const step = (d) => { const i = list.findIndex(c => c.id === st.carId); goTo(list[(i + d + list.length) % list.length].id); };
       const keys = (e) => {
+        if (e.repeat) return;
         if (e.code === 'ArrowLeft' || e.code === 'KeyA') step(-1);
         else if (e.code === 'ArrowRight' || e.code === 'KeyD') step(1);
       };
@@ -648,10 +681,11 @@ export class UI {
       });
       this.on('[data-select]', 'click', (e, el) => { p.selected = el.dataset.select; app.save(); app._refreshIdleCars(); render(); });
       this.on('[data-buy]', 'click', () => {
-        if (app.buyCar(car.id, paint, priceFor(car))) this.toast(`Bought the ${car.name}! It's the one you'll drive away in.`);
+        if (app.buyCar(car.id, paint, shownPrice)) this.toast(`Bought the ${car.name}! It's the one you'll drive away in.`);
+        else this.toast('That car could not be bought. Check your wallet.');
         render();
       });
-      this.on('[data-up]', 'click', (e, el) => { if (app.buyUpgrade(car.id, el.dataset.up)) this.toast('Upgrade installed'); render(); });
+      this.on('[data-up]', 'click', (e, el) => { if (app.buyUpgrade(car.id, el.dataset.up)) this.toast('Upgrade installed'); else this.toast('That upgrade could not be bought.'); render(); });
     };
     render();
   }
@@ -688,7 +722,7 @@ export class UI {
               <select class="q-sel" data-qsel aria-label="Graphics quality"><option value="high" ${s.quality === 'high' ? 'selected' : ''}>High (shadows)</option><option value="low" ${s.quality === 'low' ? 'selected' : ''}>Low (fast)</option></select></div>
             <div class="field"><label>Sound: ${s.sound ? 'on' : 'off'}</label><div class="chips">
               <div class="chip ${s.sound ? 'active' : ''}" data-sound="1">On</div><div class="chip ${!s.sound ? 'active' : ''}" data-sound="0">Off</div></div></div>
-            <div class="field"><label>Volume</label><input type="range" min="0" max="1" step="0.05" value="${s.volume}" data-vol></div>
+            <div class="field"><label>Volume</label><input type="range" min="0" max="1" step="0.05" value="${Math.min(1, Math.max(0, Number(s.volume) || 0))}" data-vol></div>
             <div class="field"><label>Player 1 controls (default)</label>${this._controlChips(s.p1Control || 'wasd', 'data-ctl="p1Control"', 0)}</div>
             ${phone ? '' : `<div class="field"><label>Player 2 controls (default)</label>${this._controlChips(s.p2Control || 'arrows', 'data-ctl="p2Control"', 1)}</div>`}
           </div>
@@ -717,12 +751,16 @@ export class UI {
     this.on('[data-q]', 'click', (e, el) => { s.quality = el.dataset.q; app.save(); this.settings(); });
     this.on('[data-qsel]', 'change', (e, el) => { s.quality = el.value; app.save(); this.settings(); });
     this.on('[data-sound]', 'click', (e, el) => { s.sound = el.dataset.sound === '1'; app.audio.setEnabled(s.sound); app.save(); this.settings(); });
-    this.on('[data-vol]', 'input', (e, el) => { s.volume = parseFloat(el.value); app.audio.setVolume(s.volume); app.save(); });
+    this.on('[data-vol]', 'input', (e, el) => { s.volume = parseFloat(el.value); app.audio.setVolume(s.volume); });
+    this.on('[data-vol]', 'change', () => app.save());   // save once per drag, not per tick
     this.on('[data-ctl].chip', 'click', (e, el) => { s[el.dataset.ctl] = el.dataset.id; if (app.setup) { app.setup.players[0].control = s.p1Control; app.setup.players[1].control = s.p2Control; } app.save(); this.settings(); });
     this.on('select[data-ctl]', 'change', (e, el) => { s[el.dataset.ctl] = el.value; if (app.setup) { app.setup.players[0].control = s.p1Control; app.setup.players[1].control = s.p2Control; } app.save(); this.settings(); });
     this.on('[data-fullscreen]', 'click', () => app.toggleFullscreen());
     this._bindTouchFields(() => this.settings());
-    this.on('[data-reset]', 'click', () => { if (confirm('Delete all career progress, cars and best laps?')) { app.resetProfile(); this.toast('Progress reset'); this.settings(); } });
+    this.on('[data-reset]', 'click', (e, el) => {
+      if (!el.dataset.armed) { el.dataset.armed = '1'; el.textContent = 'Tap again: delete all progress'; return; }
+      app.resetProfile(); this.toast('Progress reset'); this.settings();
+    });
   }
 
   // ------------------------------------------------------------ Touch controls
@@ -768,10 +806,10 @@ export class UI {
     const posField = `<div class="field"><label>Position</label>
         <div class="row" style="gap:8px;flex-wrap:wrap"><button type="button" class="small" data-tmove>Move controls</button>${t.pos ? '<button type="button" class="small ghost" data-tposreset>Reset positions</button>' : ''}</div>
         <div class="meta hide-narrow" style="margin-top:6px">${t.steer === 'thumbs' ? 'Drag the gear lever and the brake / drift buttons wherever you like.' : 'Drag the steering and the pedals wherever your thumbs rest, either side of the screen.'}</div></div>`;
-    const sensField = t.steer !== 'thumbs' ? `<div class="field"><label>Steering sensitivity: <b id="tsens">${Math.round(t.sens * 100)}%</b></label><input type="range" min="0.6" max="1.6" step="0.1" value="${t.sens}" data-trange="sens"></div>` : '';
+    const sensField = t.steer !== 'thumbs' ? `<div class="field"><label>Steering sensitivity: <b id="tsens">${Math.round(t.sens * 100)}%</b></label><input type="range" min="0.6" max="1.6" step="0.1" value="${Math.min(1.6, Math.max(0.6, Number(t.sens) || 1))}" data-trange="sens"></div>` : '';
     const accelField = pedalLayout ? `<div class="field"><label>Accelerator</label><div class="chips">${chip('autoGas', false, 'Hold GAS')}${chip('autoGas', true, 'Automatic')}</div>
         ${t.autoGas ? '<div class="meta hide-narrow" style="margin-top:6px">The car accelerates by itself; your right thumb only brakes and drifts.</div>' : ''}</div>` : '';
-    const sizeField = `<div class="field"><label>Control size: <b id="tsize">${Math.round(t.size * 100)}%</b></label><input type="range" min="0.8" max="1.3" step="0.05" value="${t.size}" data-trange="size"></div>`;
+    const sizeField = `<div class="field"><label>Control size: <b id="tsize">${Math.round(t.size * 100)}%</b></label><input type="range" min="0.8" max="1.3" step="0.05" value="${Math.min(1.3, Math.max(0.8, Number(t.size) || 1))}" data-trange="size"></div>`;
     const sidesField = pedalLayout ? `<div class="field"><label>Sides</label><div class="chips">${chip('swap', false, t.steer === 'tilt' ? 'Brake left' : 'Steer left')}${chip('swap', true, t.steer === 'tilt' ? 'Brake right' : 'Steer right')}</div></div>` : '';
     const fsField = this.app.fullscreenAllowed() ? `<div class="field"><label>Full screen</label><div class="chips">${chip('fullscreen', true, 'When driving')}${chip('fullscreen', false, 'Off')}</div></div>`
       : this.app.isCrazyGames ? `<div class="field"><label>Full screen</label><div class="meta">Full screen is provided by CrazyGames: use the site's full-screen button.</div></div>`
@@ -783,32 +821,41 @@ export class UI {
 
   _bindTouchFields(rerender) {
     const app = this.app, s = app.profile.settings;
-    const set = (k, v) => { s.touch = { ...TOUCH_DEFAULTS, ...(s.touch || {}), [k]: v }; app.input.setTouchPrefs(s.touch); app.save(); };
+    const set = (k, v, save = true) => { s.touch = { ...TOUCH_DEFAULTS, ...(s.touch || {}), [k]: v }; app.input.setTouchPrefs(s.touch); if (save) app.save(); };
     this.on('[data-touch]', 'click', async (e, el) => {
       const k = el.dataset.touch, raw = el.dataset.val;
       const v = raw === 'true' ? true : raw === 'false' ? false : raw;
+      const token = this._screenGen;
       if (k === 'steer' && v === 'tilt' && !(await requestTiltPermission())) { this.toast('Motion sensors are not available, so tilt steering is off'); return; }
+      if (this._screenGen !== token) return;   // navigated away during the prompt
       if (k === 'fullscreen' && v === true) app.enterFullscreen();
       set(k, v); rerender();
     });
     this.on('[data-touchsel]', 'change', async (e, el) => {
       const v = el.value;
+      const token = this._screenGen;
       if (v === 'tilt' && !(await requestTiltPermission())) { this.toast('Motion sensors are not available, so tilt steering is off'); return; }
+      if (this._screenGen !== token) return;
       set('steer', v); rerender();
     });
     this.on('[data-tposreset]', 'click', () => { set('pos', null); rerender(); });
     this.on('[data-tmove]', 'click', () => {
       this.hide();
       app.input.editLayout({
-        onChange: (p) => { s.touch = { ...TOUCH_DEFAULTS, ...(s.touch || {}), pos: p.pos, swap: p.swap }; app.save(); },
-        onDone: () => rerender(),
+        onChange: (p) => {   // debounce: a drag fires this per move
+          s.touch = { ...TOUCH_DEFAULTS, ...(s.touch || {}), pos: p.pos, swap: p.swap };
+          clearTimeout(this._touchSaveTimer);
+          this._touchSaveTimer = setTimeout(() => app.save(), 300);
+        },
+        onDone: () => { clearTimeout(this._touchSaveTimer); app.save(); rerender(); },
       });
     });
     this.on('[data-trange]', 'input', (e, el) => {
       const k = el.dataset.trange, v = parseFloat(el.value);
-      set(k, v);
+      set(k, v, false);   // live only; save once on change
       const out = document.getElementById(k === 'sens' ? 'tsens' : 'tsize'); if (out) out.textContent = Math.round(v * 100) + '%';
     });
+    this.on('[data-trange]', 'change', () => app.save());
   }
 
   /** Touch-control settings over a paused race: from the pause menu, or the first time someone
@@ -823,7 +870,7 @@ export class UI {
         <div class="row end" style="margin-top:14px"><button class="primary" data-resume data-drive style="min-width:200px">${first ? 'Start driving' : 'Resume'}</button></div>
       </div>`, { title: 'Touch controls' });
     this.on('[data-back]', 'click', () => this.pause());
-    this.on('[data-resume]', 'click', () => this.app.togglePause());
+    this.on('[data-resume]', 'click', () => { if (this.app.paused) this.app.togglePause(); else this.hide(); });
     this._bindTouchFields(() => this.touchSettings(opts));
   }
 
@@ -847,7 +894,7 @@ export class UI {
         html += `<div class="meta" style="margin-top:6px">Move the sticks and press buttons: the values above should change. Steering uses axis 0; gas is B7 (right trigger) or B0; brake is B6 or B2.</div>`;
       }
       if (d.error) html += `<div class="meta">error: ${escapeHtml(d.error)}</div>`;
-      box.innerHTML = html;
+      if (box._lastHtml !== html) { box._lastHtml = html; box.innerHTML = html; }
     };
     render();
     this._padDiagTimer = setInterval(render, 200);
@@ -895,7 +942,6 @@ export class UI {
     const car = getCar(p.selected);
     const hz = p.horizon || {};
     const lv = levelForXp(hz.xp || 0);
-    this.rerender = () => this.horizonIntro(fromPause);
     this.show(`
       <div class="panel">
         <div class="row between"><h2>Velocity Isle</h2><button class="small ghost" data-back>← Back</button></div>
@@ -928,9 +974,11 @@ export class UI {
           <button class="primary" data-start style="min-width:240px">${fromPause ? 'Back to driving' : hz.pos ? 'Continue' : 'Drive'}</button>
         </div>
       </div>`, { title: 'Free Roam' });
+    this.rerender = () => this.horizonIntro(fromPause);
     this.on('[data-back]', 'click', () => fromPause ? this.pause() : this.mainMenu());
-    this.on('[data-ctl].chip', 'click', (e, el) => { p.settings.p1Control = el.dataset.id; app.save(); this.horizonIntro(fromPause); });
-    this.on('select[data-ctl]', 'change', (e, el) => { p.settings.p1Control = el.value; app.save(); this.horizonIntro(fromPause); });
+    const setCtl = (id) => { p.settings.p1Control = id; if (app.setup) app.setup.players[0].control = id; app.save(); this.horizonIntro(fromPause); };
+    this.on('[data-ctl].chip', 'click', (e, el) => setCtl(el.dataset.id));
+    this.on('select[data-ctl]', 'change', (e, el) => setCtl(el.value));
     this.on('[data-fresh]', 'click', () => { p.horizon.pos = null; app.save(); this._launchHorizon(); });
     this.on('[data-start]', 'click', () => fromPause ? app.togglePause() : this._launchHorizon());
   }
@@ -949,9 +997,12 @@ export class UI {
   async horizonMap(fromPause = false) {
     const app = this.app;
     if (!app.horizon) return;
-    const { WorldMap } = await import('./worldmap.js');
+    const hz0 = app.horizon, token = this._screenGen;
+    let WorldMap;
+    try { ({ WorldMap } = await import('./worldmap.js')); }
+    catch (e) { this.toast('The map could not load. Please try again.'); if (this._screenGen === token && !fromPause) app.closeMap(); return; }
     const hz = app.horizon;
-    if (!hz) return;   // left the world while the module loaded
+    if (!hz || hz !== hz0 || app.race || this._screenGen !== token) return;   // stale: world/screen changed
     if (this.worldMap) this.worldMap.dispose();
     this.mapOpen = true;
     this.rerender = null;
@@ -971,7 +1022,7 @@ export class UI {
     const players = results.filter(r => r.isPlayer);
     const heading = ctx.mode === 'timetrial' ? 'Time Trial Complete'
       : players.length === 1 ? `${ORD(players[0].rank)} place`
-      : `${escapeHtml(players.sort((a, b) => a.rank - b.rank)[0].name)} wins the duel!`;
+      : players.length ? `${escapeHtml(players.sort((a, b) => a.rank - b.rank)[0].name)} wins the duel!` : 'Race complete';
     const bestOverall = Math.min(...results.filter(r => r.bestLap).map(r => r.bestLap));
     let careerHtml = '';
     if (ctx.career) {
@@ -1011,7 +1062,7 @@ export class UI {
         </div>
       </div>`, { title: 'Results' });
     this.on('[data-retry]', 'click', () => app.restartRace());
-    this.on('[data-setup]', 'click', () => this.raceSetup(ctx.mode));
+    this.on('[data-setup]', 'click', () => this.raceSetup(ctx.mode, false, true));
     this.on('[data-continue]', 'click', () => app.leaveRace(ctx.mode === 'career' ? 'career' : ctx.mode === 'horizon' ? 'horizon' : 'menu'));
   }
 }

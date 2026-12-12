@@ -131,6 +131,7 @@ function normalizeGeometries(geos, height) {
     bb.union(geo.boundingBox);
   }
   const h = bb.max.y - bb.min.y;
+  if (bb.isEmpty() || !isFinite(h) || h <= 0 || !isFinite(height) || height <= 0) return null;
   const s = height / h;
   const m = new THREE.Matrix4().makeScale(s, s, s);
   m.setPosition(-(bb.min.x + bb.max.x) / 2 * s, -bb.min.y * s, -(bb.min.z + bb.max.z) / 2 * s);
@@ -159,17 +160,37 @@ export function preloadMintScenery() {
         const meshes = [];
         gltf.scene.traverse((o) => { if (o.isMesh) meshes.push(o); });
         if (!meshes.length) { console.warn(`[mintscenery] ${cfg.file} has no meshes, skipped`); return; }
-        const geos = meshes.map((mesh) => {
+        const usable = meshes.filter((mesh) => !mesh.isSkinnedMesh && mesh.geometry?.attributes?.position);
+        if (!usable.length) { console.warn(`[mintscenery] ${cfg.file} has no usable meshes, skipped`); return; }
+        const geos = usable.map((mesh) => {
           const geo = dequantize(mesh.geometry.clone());
           geo.applyMatrix4(mesh.matrixWorld);
           return geo;
         });
-        normalizeGeometries(geos, cfg.height);
-        const parts = meshes.map((mesh, i) => {
-          const mat = mesh.material;
-          if (cfg.doubleSide) mat.side = THREE.DoubleSide;
-          return { geometry: geos[i], material: mat };
+        if (!normalizeGeometries(geos, cfg.height)) { console.warn(`[mintscenery] ${cfg.file} has degenerate bounds, skipped`); return; }
+        const parts = [];
+        usable.forEach((mesh, i) => {
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          const groups = Array.isArray(mesh.material) && geos[i].groups?.length ? geos[i].groups : null;
+          if (!groups) {
+            const mat = mats[0];
+            if (cfg.doubleSide && mat) mat.side = THREE.DoubleSide;
+            if (mat) parts.push({ geometry: geos[i], material: mat });
+            return;
+          }
+          // Material array: one part per group, geometry sliced to that group.
+          for (const g of groups) {
+            const mat = mats[g.materialIndex];
+            if (!mat) continue;
+            if (cfg.doubleSide) mat.side = THREE.DoubleSide;
+            const geo = geos[i].clone();
+            geo.clearGroups();
+            if (geo.index) geo.setIndex(new THREE.BufferAttribute(geo.index.array.slice(g.start, g.start + g.count), 1));
+            else geo.setDrawRange(g.start, g.count);
+            parts.push({ geometry: geo, material: mat });
+          }
         });
+        if (!parts.length) return;
         // AUD8-INFO-01: the template parts are shared by reference with every
         // InstancedMesh built from them, so disposeScene must never free
         // their geometry, materials or textures on teardown.
@@ -197,6 +218,7 @@ export function preloadMintScenery() {
     } catch (e) {
       console.warn(`[mintscenery] ${ENTRY_BARRIER.file} failed to load, skipped:`, e);
     }
+    if (!TEMPLATES.size && !ENTRY_BARRIER.group) preloadPromise = null;   // total failure may be retried
     return TEMPLATES;
   })();
   return preloadPromise;
@@ -205,7 +227,7 @@ export function preloadMintScenery() {
 /** True once a model's template is loaded and ready to instance. */
 export const mintReady = (key) => TEMPLATES.has(key);
 
-/** How many scenery model types are loaded (24 when preload finished). */
+/** How many scenery model types are loaded (23 when preload finished). */
 export const mintLoadedCount = () => TEMPLATES.size;
 
 /**
@@ -290,7 +312,7 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   const extent = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
   const hAt = (x, z) => track.terrainHeight(x, z);
   const farFromTrack = (x, z, margin) => track.nearestGlobal(x, z).dist > margin;
-  const isWater = th.water !== null ? (x, z) => z > b.maxZ + 60 : null;
+  const isWater = th.water != null ? (x, z) => z > b.maxZ + 60 : null;
   const wall = track.wallOffset;
   let n = 0;
   const place = (key, list) => { n += addInstanced(group, key, list, { shadow: !!MINT_SCENERY[key].shadow }); };
@@ -307,7 +329,7 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   // Lighthouse on the coastal tracks: on land near the sea, clear of the
   // track, and above the waterline (the ground past the track rolls down
   // below sea level, so a fixed offset seaward would sink it).
-  if (th.water !== null) {
+  if (th.water != null) {
     let placed = false;
     for (const zOff of [30, 60, 100, 140]) {
       if (placed) break;
@@ -341,13 +363,14 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   // Traffic lights at the start line, facing the oncoming cars (head faces +Z).
   const lights = [];
   for (const side of [-1, 1]) {
+    if (!track.count) break;
     const { x, z, s } = roadside(0, side, 2.0);
     lights.push({ x, z, rot: s.heading + Math.PI, s: 1, y: hAt(x, z) });
   }
   place('trafficLight', lights);
   // Cones in a row along the outside of the start straight.
   const cones = [];
-  for (let i = 4; i < 36 && cones.length < Math.round(8 * k); i += 4) {
+  for (let i = 4; i < Math.min(36, track.count) && cones.length < Math.round(8 * k); i += 4) {
     const { x, z, s } = roadside(i, 1, 1.2);
     if (track.nearestGlobal(x, z).dist < s.wall + 0.6) continue;
     cones.push({ x, z, rot: rand() * Math.PI * 2, s: 1, y: hAt(x, z) });
@@ -357,8 +380,8 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   // long axis X rotated to run along the track), rural themes only.
   if (!th.buildings) {
     const fence = [];
-    const start = Math.min(60, track.count - 30);
-    for (let i = 0; i < 24 && fence.length < Math.round(24 * k); i++) {
+    const start = Math.max(0, Math.min(60, track.count - 30));
+    for (let i = 0; i < 24 && track.count && fence.length < Math.round(24 * k); i++) {
       const idx = track.wrap ? track.wrap(start + i) : (start + i) % track.count;
       const { x, z, s } = roadside(idx, -1, 2.2);
       if (track.nearestGlobal(x, z).dist < s.wall + 1) continue;
@@ -370,7 +393,7 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   // Guardrails: a continuous run flanking the start straight (one 4 m
   // section per 2 m sample, long axis X rotated to run along the track).
   const rails = [];
-  for (let i = 0; i < 40 && rails.length < Math.round(40 * k); i += 2) {
+  for (let i = 0; i < Math.min(40, track.count) && rails.length < Math.round(40 * k); i += 2) {
     for (const side of [-1, 1]) {
       const { x, z, s } = roadside(i, side, 1.5);
       if (track.nearestGlobal(x, z).dist < s.wall + 0.6) continue;
@@ -380,7 +403,7 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   place('guardrail', rails);
   // Crash barriers near the start line, alternating sides.
   const barriers = [];
-  for (let i = 8; i < 26 && barriers.length < Math.round(4 * k); i += 4) {
+  for (let i = 8; i < Math.min(26, track.count) && barriers.length < Math.round(4 * k); i += 4) {
     const side = (Math.floor(i / 4) % 2) ? 1 : -1;
     const { x, z, s } = roadside(i, side, 2.0);
     if (track.nearestGlobal(x, z).dist < s.wall + 0.6) continue;
@@ -390,7 +413,8 @@ export function addMintSceneryForTrack(group, track, quality = 'high') {
   // Checkered flags flanking the start line, facing the oncoming cars.
   const flags = [];
   for (const side of [-1, 1]) {
-    const { x, z, s } = roadside(track.startIdx || 0, side, 2.0);
+    if (!track.count) break;
+    const { x, z, s } = roadside(Math.min(track.count - 1, Math.max(0, track.startIdx || 0)), side, 2.0);
     flags.push({ x, z, rot: s.heading + Math.PI, s: 1, y: hAt(x, z) });
   }
   place('checkeredFlag', flags);
@@ -442,6 +466,7 @@ export const MINT_SHOP_PLACEMENTS = [];
  * CITY bounds come from worlddef.js, passed in by the caller.
  */
 export function addMintSceneryForWorld(group, world, city, quality = 'high') {
+  MINT_SHOP_PLACEMENTS.length = 0;   // never leave a previous world's placements behind
   if (!TEMPLATES.size) return 0;
   const highQ = quality !== 'low';
   const k = highQ ? 1 : 0.5;
@@ -530,19 +555,20 @@ export function addMintSceneryForWorld(group, world, city, quality = 'high') {
   // Cones and a fence run near the Festival hub (world.garages[0] is the HQ).
   const hub = world.garages && world.garages[0];
   if (hub) {
+    const hubClear = (x, z) => !nearRoad(x, z, 2) && !inWater(x, z, 2);
     const cones = [];
-    for (let i = 0; i < 6; i++) cones.push({ x: hub.x + 14 + i * 2.2, z: hub.z + 10, rot: 0, s: 1, y: hAt(hub.x + 14 + i * 2.2, hub.z + 10) });
+    for (let i = 0; i < 6; i++) { const x = hub.x + 14 + i * 2.2, z = hub.z + 10; if (hubClear(x, z)) cones.push({ x, z, rot: 0, s: 1, y: hAt(x, z) }); }
     place('cone', cones);
     const fence = [];
-    for (let i = 0; i < 12; i++) fence.push({ x: hub.x - 20 + i * 2.1, z: hub.z + 16, rot: Math.PI / 2, s: 1, y: hAt(hub.x - 20 + i * 2.1, hub.z + 16) });
+    for (let i = 0; i < 12; i++) { const x = hub.x - 20 + i * 2.1, z = hub.z + 16; if (hubClear(x, z)) fence.push({ x, z, rot: Math.PI / 2, s: 1, y: hAt(x, z) }); }
     place('fence', fence);
     place('trafficLight', [
       { x: hub.x + 8, z: hub.z - 8, rot: Math.PI, s: 1, y: hAt(hub.x + 8, hub.z - 8) },
       { x: hub.x - 8, z: hub.z - 8, rot: 0, s: 1, y: hAt(hub.x - 8, hub.z - 8) },
-    ]);
+    ].filter((p) => hubClear(p.x, p.z)));
     // Crash barriers around the hub forecourt.
     const cb = [];
-    for (let i = 0; i < 4; i++) cb.push({ x: hub.x - 10 + i * 4.2, z: hub.z + 22, rot: 0, s: 1, y: hAt(hub.x - 10 + i * 4.2, hub.z + 22) });
+    for (let i = 0; i < 4; i++) { const x = hub.x - 10 + i * 4.2, z = hub.z + 22; if (hubClear(x, z)) cb.push({ x, z, rot: 0, s: 1, y: hAt(x, z) }); }
     place('crashBarrier', cb);
   }
 

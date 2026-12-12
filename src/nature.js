@@ -207,6 +207,7 @@ function rock(color, top, seed) {
 }
 
 function species(name) {
+  if (!Object.prototype.hasOwnProperty.call(BUILD, name)) return null;
   if (!SPECIES[name]) SPECIES[name] = BUILD[name]();
   return SPECIES[name];
 }
@@ -233,6 +234,8 @@ const UNDER = {
 const KIND_BIOME = { pine: 'forest', round: 'meadow', palm: 'coast', cactus: 'desert' };
 
 function pick(table, r) {
+  if (!table?.length) return null;
+  if (!isFinite(r)) r = 0;
   let acc = 0;
   for (const [name, w] of table) { acc += w; if (r < acc) return name; }
   return table[table.length - 1][0];
@@ -244,8 +247,9 @@ function pick(table, r) {
  * `layer` 'trees' or 'under' (bushes and boulders).
  */
 export function addVegetation(g, biome, positions, highQ, layer = 'trees') {
-  biome = KIND_BIOME[biome] || biome;
-  const table = (layer === 'under' ? UNDER : TREES)[biome];
+  biome = Object.prototype.hasOwnProperty.call(KIND_BIOME, biome) ? KIND_BIOME[biome] : biome;
+  const tables = layer === 'under' ? UNDER : TREES;
+  const table = Object.prototype.hasOwnProperty.call(tables, biome) ? tables[biome] : null;
   if (!table || !positions.length) return;
   const groups = new Map();
   for (const p of positions) {
@@ -256,7 +260,9 @@ export function addVegetation(g, biome, positions, highQ, layer = 'trees') {
   const m = new THREE.Matrix4(), q = new THREE.Quaternion(), v = new THREE.Vector3(), s = new THREE.Vector3();
   const up = new THREE.Vector3(0, 1, 0), col = new THREE.Color();
   for (const [name, list] of groups) {
-    const mesh = new THREE.InstancedMesh(species(name), material(), list.length);
+    const geo = species(name);
+    if (!geo) continue;
+    const mesh = new THREE.InstancedMesh(geo, material(), list.length);
     list.forEach(([x, z, sc, rot, y = 0], i) => {
       q.setFromAxisAngle(up, rot);
       const squash = layer === 'under' ? 0.8 + hash(x, z, 9) * 0.5 : 1;
@@ -277,14 +283,20 @@ export function addVegetation(g, biome, positions, highQ, layer = 'trees') {
  * `parts` ([[biome, positions, layer], ...]) instead of one per species and layer. Used for
  * the open world's terrain chunks, where instancing per species meant a few hundred calls.
  */
-export function vegetationMesh(parts, highQ) {
+function vegetationMeshLayer(parts, highQ, wantLayer) {
   const items = [];
   for (const [biomeIn, positions, layer] of parts) {
-    const biome = KIND_BIOME[biomeIn] || biomeIn;
-    const table = (layer === 'under' ? UNDER : TREES)[biome];
+    const biome = Object.prototype.hasOwnProperty.call(KIND_BIOME, biomeIn) ? KIND_BIOME[biomeIn] : biomeIn;
+    const tables = layer === 'under' ? UNDER : TREES;
+    const table = Object.prototype.hasOwnProperty.call(tables, biome) ? tables[biome] : null;
     if (!table) continue;
-    for (const p of positions) items.push([species(pick(table, hash(p[0], p[1], layer === 'under' ? 5 : 1))), p, layer]);
+    for (const p of positions) {
+      const geo = species(pick(table, hash(p[0], p[1], layer === 'under' ? 5 : 1)));
+      if (geo) items.push([geo, p, layer]);
+    }
   }
+  const layerItems = items.filter(([, , layer]) => layer === wantLayer);
+  items.length = 0; items.push(...layerItems);
   if (!items.length) return null;
   let n = 0;
   for (const [g] of items) n += g.attributes.position.count;
@@ -313,8 +325,21 @@ export function vegetationMesh(parts, highQ) {
   geo.setAttribute('color', new THREE.BufferAttribute(col, 4, true));
   geo.computeBoundingSphere();
   const mesh = new THREE.Mesh(geo, packedMaterial());
-  mesh.castShadow = highQ;
+  // Same shadow rules as the instanced path: trees cast on high, undergrowth receives.
+  mesh.castShadow = highQ && wantLayer === 'trees';
+  mesh.receiveShadow = wantLayer === 'under';
   return mesh;
+}
+
+/** Baked vegetation, split by layer so shadow rules match addVegetation. Returns a Mesh or Group. */
+export function vegetationMesh(parts, highQ) {
+  const layers = [...new Set(parts.map(([, , layer]) => layer || 'trees'))];
+  const meshes = layers.map((layer) => vegetationMeshLayer(parts, highQ, layer)).filter(Boolean);
+  if (!meshes.length) return null;
+  if (meshes.length === 1) return meshes[0];
+  const group = new THREE.Group();
+  group.add(...meshes);
+  return group;
 }
 
 /** Backwards-compatible entry point: trees of one kind or biome. */

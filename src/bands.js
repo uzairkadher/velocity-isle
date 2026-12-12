@@ -13,10 +13,12 @@ import * as THREE from 'three';
 export function addBandAttributes(geo, near, ox = 0, oz = 0, cycle = 48) {
   const P = geo.attributes.position, n = P.count;
   const phase = new Float32Array(n), dist = new Float32Array(n);
+  const fallbackCycle = cycle > 0 && isFinite(cycle) ? cycle : 48;
   for (let i = 0; i < n; i++) {
-    const r = near(P.getX(i) + ox, P.getZ(i) + oz);
-    phase[i] = Math.sin((2 * Math.PI * r.s) / (r.cycle || cycle));
-    dist[i] = r.dist;
+    const r = near(P.getX(i) + ox, P.getZ(i) + oz) || { s: 0, dist: 1e9 };
+    const cyc = r.cycle > 0 && isFinite(r.cycle) ? r.cycle : fallbackCycle;
+    phase[i] = Math.sin((2 * Math.PI * (r.s || 0)) / cyc);
+    dist[i] = isFinite(r.dist) ? r.dist : 1e9;
   }
   geo.setAttribute('aBand', new THREE.BufferAttribute(phase, 1));
   geo.setAttribute('aBandDist', new THREE.BufferAttribute(dist, 1));
@@ -32,8 +34,9 @@ export function loopCycle(L, cycle = 48) { return L / Math.max(1, Math.round(L /
  * Bands fade out between o.near and o.far metres from the road.
  */
 export function bandMaterial(mat, o = {}) {
-  const near = o.near ?? 70, far = o.far ?? 110;
-  const flat = !!o.colors;
+  const near = isFinite(o.near) ? o.near : 70;
+  const far = isFinite(o.far) && o.far > near ? o.far : near + 40;
+  const flat = Array.isArray(o.colors) && o.colors.length >= 2;
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uBandA = { value: new THREE.Color(flat ? o.colors[0] : 0xffffff) };
     sh.uniforms.uBandB = { value: new THREE.Color(flat ? o.colors[1] : 0xffffff) };

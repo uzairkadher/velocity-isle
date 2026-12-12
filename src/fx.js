@@ -164,11 +164,19 @@ export class DriftFx {
 
   /** Point size scale so aSize is in metres: viewport height / (2 tan(fov/2)). */
   setViewport(heightPx, fovDeg) {
-    this.smokeMat.uniforms.uScale.value = heightPx / (2 * Math.tan((fovDeg * Math.PI) / 360));
+    const fov = clamp(isFinite(fovDeg) ? fovDeg : 60, 10, 170);
+    const h = isFinite(heightPx) && heightPx > 0 ? heightPx : 1;
+    this.smokeMat.uniforms.uScale.value = h / (2 * Math.tan((fov * Math.PI) / 360));
   }
 
   /** @param {import('./car.js').Car[]} cars */
   update(cars, dt) {
+    dt = isFinite(dt) ? clamp(dt, 0, 0.05) : 0;   // a hitch/tab-switch must not spawn unbounded puffs
+    if (this.trails.size > 64) {   // recreated cars/wheels must not leak trail entries forever
+      const live = new Set();
+      for (const car of cars) for (const w of car.wheels || []) live.add(w);
+      for (const w of this.trails.keys()) if (!live.has(w)) this.trails.delete(w);
+    }
     for (const car of cars) this._updateCar(car, dt);
     this._updatePuffs(dt);
   }
@@ -187,30 +195,31 @@ export class DriftFx {
       const wx = car.pos.x + fx * p.z + lx * p.x;
       const wz = car.pos.z + fz * p.z + lz * p.x;
       let trail = this.trails.get(w);
-      if (!trail) { trail = { on: false, lx: 0, lz: 0, x: 0, z: 0, a: 0, acc: 0 }; this.trails.set(w, trail); }
+      if (!trail) { trail = { on: false, lx: 0, lz: 0, x: 0, y: 0, z: 0, a: 0, acc: 0 }; this.trails.set(w, trail); }
 
       const onRoad = Math.abs(track.lateral(this.tmp.set(wx, 0, wz), car.trackIdx)) < track.samples[car.trackIdx].hw + 0.9;
       const marking = wk > 0.08 && onRoad;
       if (marking) {
         const y = track.heightAtPos(this.tmp, car.trackIdx) + ROAD_LIFT + 0.02;
-        if (!trail.on) { trail.on = true; trail.x = wx; trail.z = wz; trail.lx = 0; trail.lz = 0; trail.a = wk * 0.7; }
+        if (!trail.on) { trail.on = true; trail.x = wx; trail.y = y; trail.z = wz; trail.lx = 0; trail.lz = 0; trail.a = wk * 0.7; }
         else {
           const dx = wx - trail.x, dz = wz - trail.z, d = Math.hypot(dx, dz);
-          if (d > 0.3) {
+          if (d > 6) {   // teleported (reset): restart here, draw no segment across the jump
+            trail.x = wx; trail.y = y; trail.z = wz; trail.lx = 0; trail.lz = 0; trail.a = wk * 0.7;
+          } else if (d > 0.3) {
             // edge perpendicular to the contact patch's path; the first segment has no previous edge
             const hw = 0.14, ex = (-dz / d) * hw, ez = (dx / d) * hw;
             if (trail.lx === 0 && trail.lz === 0) { trail.lx = ex; trail.lz = ez; }
-            this._pushSeg(trail.x - trail.lx, y, trail.z - trail.lz, trail.x + trail.lx, trail.z + trail.lz,
+            this._pushSeg(trail.x - trail.lx, trail.y, trail.z - trail.lz, trail.x + trail.lx, trail.z + trail.lz,
               wx - ex, y, wz - ez, wx + ex, wz + ez, trail.a, wk * 0.7);
-            trail.x = wx; trail.z = wz; trail.lx = ex; trail.lz = ez; trail.a = wk * 0.7;
-            if (d > 6) trail.on = false; // teleported (reset) – start a fresh trail
+            trail.x = wx; trail.y = y; trail.z = wz; trail.lx = ex; trail.lz = ez; trail.a = wk * 0.7;
           }
         }
       } else trail.on = false;
 
       // Smoke off sliding tyres; dust when off the road.
       if (wk > 0.1 && car.speed > 3) {
-        trail.acc += dt * (front ? 14 : 26) * wk;
+        trail.acc = Math.min(4, trail.acc + dt * (front ? 14 : 26) * wk);
         while (trail.acc >= 1) { trail.acc -= 1; this._spawnPuff(car, wx, wz, wk, onRoad && !car.offroad); }
       }
     }
@@ -324,16 +333,19 @@ export class FlameFx {
 
   /** Point size scale so aSize is in metres: viewport height / (2 tan(fov/2)). */
   setViewport(heightPx, fovDeg) {
-    this.flameMat.uniforms.uScale.value = heightPx / (2 * Math.tan((fovDeg * Math.PI) / 360));
+    const fov = clamp(isFinite(fovDeg) ? fovDeg : 60, 10, 170);
+    const h = isFinite(heightPx) && heightPx > 0 ? heightPx : 1;
+    this.flameMat.uniforms.uScale.value = h / (2 * Math.tan((fov * Math.PI) / 360));
   }
 
   /** @param {import('./car.js').Car[]} cars */
   update(cars, dt) {
+    dt = isFinite(dt) ? clamp(dt, 0, 0.05) : 0;
     for (const car of cars) {
       const flaming = car.nitroBoosting || car.speed > FLAME_SPEED_KMH / 3.6;
       if (!flaming || !car.exhaustTips || !car.exhaustTips.length) continue;
       // about one and a half puffs per tip per frame at 60 fps
-      this.acc += dt * 90 * car.exhaustTips.length;
+      this.acc = Math.min(8, this.acc + dt * 90 * car.exhaustTips.length);
       while (this.acc >= 1) { this.acc -= 1; this._spawn(car); }
     }
     this._updateFlames(dt);

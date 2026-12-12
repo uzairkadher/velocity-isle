@@ -18,7 +18,7 @@
 // playable garages. The city core is dense (230 buildings), so city
 // landmarks sit on the three plazas or on the apron just outside the core.
 import { CITY, PEAKS, RIVER, LAKES, PONDS, RAILWAY, ROADS } from './worlddef.js';
-import { mulberry32, distToPolyline, coastDist } from './world.js';
+import { mulberry32, distToPolyline, coastDist, inWater } from './world.js';
 
 let T = null; // THREE, set by buildPlaces
 let Wref = null; // World, set by buildPlaces (sign grounding)
@@ -26,34 +26,24 @@ const ANIM = { wheels: [], carousels: [], drops: [], blink: [], fires: [], socks
 const PLACED = []; // { x, z, r } footprints already claimed by this module
 export const PLACES_FOOTPRINTS = [];
 
-// The four playable garages (worlddef GARAGES): never build on or beside
-// them. Velocity Motors is not in W.garages in this build, so it is listed
-// explicitly here too.
-const GARAGE_AVOID = [
-  { x: -143, z: 1718, r: 34 },   // Festival HQ
-  { x: 1373, z: 1301, r: 34 },   // Velocity Motors
-  { x: 2150, z: -231, r: 34 },   // Red Mesa Tuning
-  { x: -1453, z: 2268, r: 34 },  // Shoreline Tuning
-];
+// Garage avoidance is derived from W.garages in checkSpot (actual placed
+// positions), not a hard-coded list that rots when the garage search moves.
 // Village streets are sparsely sampled in W.samples, so nearestGlobal alone
-// under-reports them; check their polylines explicitly near the village.
-const VILLAGE_LINES = [
-  [[-750, 900], [-450, 900]],   // Village Main Street
-  [[-600, 750], [-600, 1050]],  // Village Cross Street
-  [[-600, 900], [-900, 1200], [-1200, 1600], [-1400, 2000], [-1500, 2295]], // Farm Road
-  [[-1400, 1060], [-1200, 980], [-800, 1120], [-300, 820], [100, 900]],     // Orchard Lane (farm1)
-];
+// under-reports them; check their polylines (from ROADS) explicitly.
+const VILLAGE_LINES = ['villagemain', 'villagecross', 'farmroad', 'farm1']
+  .map((id) => ROADS.find((r) => r.id === id)).filter(Boolean).map((r) => r.points);
 
 // ------------------------------------------------------------------ caches
 const MATS = new Map();
 function mat(color, o = {}) {
-  const key = `${color}|${o.rough ?? 0.85}|${o.metal ?? 0}|${o.emissive ?? 0}|${o.ei ?? 0}|${o.opacity ?? 1}`;
+  const key = `${color}|${o.rough ?? 0.85}|${o.metal ?? 0}|${o.emissive ?? 0}|${o.ei ?? 0}|${o.opacity ?? 1}|${o.side ?? 0}`;
   let m = MATS.get(key);
   if (!m) {
     m = new T.MeshStandardMaterial({
       color, roughness: o.rough ?? 0.85, metalness: o.metal ?? 0,
       ...(o.emissive !== undefined ? { emissive: o.emissive, emissiveIntensity: o.ei ?? 1 } : {}),
       ...(o.opacity !== undefined && o.opacity < 1 ? { transparent: true, opacity: o.opacity } : {}),
+      ...(o.side !== undefined ? { side: o.side } : {}),
     });
     MATS.set(key, m);
   }
@@ -125,7 +115,7 @@ function pad(parent, x, y, z, w, d, color = 0x9aa0a8) {
 // Returns the levelled height (max terrain) to build on.
 function terraceSlab(parent, x, y, z, w, d, slope, color) {
   const h = (slope || 0) + 0.4;
-  box(parent, w, h, d, color, x, y + (slope || 0) / 2, z);
+  box(parent, w, h, d, color, x, y + (slope || 0) / 2 - 0.2, z);   // top == returned level
   return y + (slope || 0);
 }
 // Lowest terrain height under an axis-aligned footprint (so nothing floats).
@@ -143,7 +133,11 @@ function roadCentreDist(W, x, z) {
 }
 
 // ------------------------------------------------------------------ textures / signs
+const TEX_CACHE = new Map();
+const SIGN_MATS = new Map();
 function textTexture(text, bg, fg, w = 512, h = 128, font = '900 64px Arial') {
+  const cacheKey = `t|${text}|${bg}|${fg}|${w}|${h}|${font}`;
+  if (TEX_CACHE.has(cacheKey)) return TEX_CACHE.get(cacheKey);
   const c = document.createElement('canvas');
   c.width = w; c.height = h;
   const ctx = c.getContext('2d');
@@ -158,9 +152,11 @@ function textTexture(text, bg, fg, w = 512, h = 128, font = '900 64px Arial') {
   ctx.fillText(label, w / 2, h / 2 + 2);
   const t = new T.CanvasTexture(c);
   t.colorSpace = T.SRGBColorSpace;
+  TEX_CACHE.set(cacheKey, t);
   return t;
 }
 function crossTexture() {
+  if (TEX_CACHE.has('cross')) return TEX_CACHE.get('cross');
   const c = document.createElement('canvas');
   c.width = 256; c.height = 256;
   const ctx = c.getContext('2d');
@@ -169,9 +165,12 @@ function crossTexture() {
   ctx.fillRect(108, 28, 40, 200); ctx.fillRect(28, 108, 200, 40);
   const t = new T.CanvasTexture(c);
   t.colorSpace = T.SRGBColorSpace;
+  TEX_CACHE.set('cross', t);
   return t;
 }
 function windowsTexture(bg = '#c8ccd2', win = '#2b3a4a', cols = 8, rows = 12) {
+  const cacheKey = `w|${bg}|${win}|${cols}|${rows}`;
+  if (TEX_CACHE.has(cacheKey)) return TEX_CACHE.get(cacheKey);
   const c = document.createElement('canvas');
   c.width = 256; c.height = 256;
   const ctx = c.getContext('2d');
@@ -181,6 +180,7 @@ function windowsTexture(bg = '#c8ccd2', win = '#2b3a4a', cols = 8, rows = 12) {
   for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) ctx.fillRect(i * cw + cw * 0.22, j * ch + ch * 0.25, cw * 0.56, ch * 0.5);
   const t = new T.CanvasTexture(c);
   t.colorSpace = T.SRGBColorSpace;
+  TEX_CACHE.set(cacheKey, t);
   return t;
 }
 // Freestanding sign: post(s) + board. y = ground level at the sign.
@@ -200,8 +200,12 @@ function makeSign(parent, text, x, y, z, ry = 0, o = {}) {
     p.position.y = postH / 2;
     g.add(p);
   }
-  const board = new T.Mesh(boxGeo(w, h, 0.14),
-    new T.MeshStandardMaterial({ map: textTexture(text, o.bg || '#15171d', o.fg || '#ffd23f', o.tw || 512, o.th || 128, o.font), roughness: 0.6, ...(o.emissive ? { emissive: 0xffffff, emissiveMap: null, emissiveIntensity: 0 } : {}) }));
+  const tex = textTexture(text, o.bg || '#15171d', o.fg || '#ffd23f', o.tw || 512, o.th || 128, o.font);
+  let faceMat = SIGN_MATS.get(tex);
+  if (!faceMat) { faceMat = new T.MeshStandardMaterial({ map: tex, roughness: 0.6 }); SIGN_MATS.set(tex, faceMat); }
+  const blank = mat(0x2a2d33, { rough: 0.7 });
+  // box material order: +x, -x, +y, -y, +z (front), -z (back, blank: not mirrored)
+  const board = new T.Mesh(boxGeo(w, h, 0.14), [blank, blank, blank, blank, faceMat, blank]);
   board.position.y = postH - 0.2;
   g.add(board);
   // Ground at the sign's own position (callers pass the landmark anchor's
@@ -327,16 +331,12 @@ function fence(parent, x, y, z, w, d, h = 2.2, color = 0x6b7280, gap = null) {
   if (gap !== 'e') railD(d, w / 2, 0);
   if (gap !== 'w') railD(d, -w / 2, 0);
   for (let px = -w / 2; px <= w / 2; px += 8) {
-    if (gap === 'n' && Math.abs(px) < 4) continue;
-    if (gap === 's' && Math.abs(px) < 4) continue;
-    box(g, 0.18, h, 0.18, color, px, h / 2, -d / 2);
-    box(g, 0.18, h, 0.18, color, px, h / 2, d / 2);
+    if (!(gap === 'n' && Math.abs(px) < 4)) box(g, 0.18, h, 0.18, color, px, h / 2, -d / 2);
+    if (!(gap === 's' && Math.abs(px) < 4)) box(g, 0.18, h, 0.18, color, px, h / 2, d / 2);
   }
   for (let pz = -d / 2; pz <= d / 2; pz += 8) {
-    if (gap === 'e' && Math.abs(pz) < 4) continue;
-    if (gap === 'w' && Math.abs(pz) < 4) continue;
-    box(g, 0.18, h, 0.18, color, -w / 2, h / 2, pz);
-    box(g, 0.18, h, 0.18, color, w / 2, h / 2, pz);
+    if (!(gap === 'w' && Math.abs(pz) < 4)) box(g, 0.18, h, 0.18, color, -w / 2, h / 2, pz);
+    if (!(gap === 'e' && Math.abs(pz) < 4)) box(g, 0.18, h, 0.18, color, w / 2, h / 2, pz);
   }
   g.position.set(x, y, z);
   parent.add(g);
@@ -392,9 +392,8 @@ function checkSpot(W, x, z, half, mr, me, ms, ctx) {
   for (const p of ctx.nearP) if (Math.hypot(p.x - x, p.z - z) - (p.r || 0) < half + 3) return null;
   for (const g of W.garages) {
     if (Math.hypot(g.building.x - x, g.building.z - z) < half + 25) return null;
-    if (Math.hypot(g.x - x, g.z - z) < half + 15) return null;
+    if (Math.hypot(g.x - x, g.z - z) < half + 34) return null;   // forecourt + approach
   }
-  for (const g of GARAGE_AVOID) if (Math.hypot(g.x - x, g.z - z) < half + g.r) return null;
   if (ctx.avoidPlazas !== false) for (const q of (W.plazas || [])) if (Math.hypot(q.x - x, q.z - z) < q.r + half) return null;
   for (const f of PLACED) if (Math.hypot(f.x - x, f.z - z) < f.r + half + 4) return null;
   if (coastDist(x, z) < 40) return null;
@@ -457,13 +456,19 @@ function findSpot(W, cx, cz, o = {}) {
 // Fixed spot: still measures ground + road clearance so the report is honest.
 function fixedSpot(W, cx, cz, half) {
   const g = groundY(W, cx, cz, half);
-  return { x: cx, z: cz, y: g.y, slope: g.slope, tier: -1, roadCentre: roadCentreDist(W, cx, cz) };
+  return { x: cx, z: cz, y: g.y, slope: +g.slope.toFixed(2), tier: -1, roadCentre: roadCentreDist(W, cx, cz) };
 }
 // Place a spot (finder or fixed) and record its footprint.
 function place(W, label, cx, cz, o = {}) {
   const spot = o.fixed ? fixedSpot(W, cx, cz, o.half ?? 15) : findSpot(W, cx, cz, o);
+  if (spot && o.fixed && !o.allowOverlap) {
+    const r = o.r ?? (o.half ?? 15);
+    for (const f of PLACED) {
+      if (Math.hypot(f.x - spot.x, f.z - spot.z) < f.r + r) console.warn(`[feat-places] fixed spot ${label} overlaps an earlier landmark footprint at (${f.x},${f.z}) r=${f.r}`);
+    }
+  }
   if (!spot) {
-    console.warn(`[feat-places] no usable spot for ${label} near (${cx},${cz}); using planned spot`);
+    console.error(`[feat-places] no usable spot for ${label} near (${cx},${cz}); using planned spot (failed)`);
     const fb = fixedSpot(W, cx, cz, o.half ?? 15);
     record(label, fb.x, fb.z, o.r ?? (o.half ?? 15), {
       y: +fb.y.toFixed(1), slope: fb.slope,
@@ -505,7 +510,7 @@ function house(parent, x, baseY, z, w, d, wallH, wallColor, roofColor, ry = 0, r
   box(g, w, wallH, d, wallColor, 0, 0.6 + wallH / 2, 0);
   const roof = new T.Mesh(new T.ConeGeometry(Math.hypot(w, d) / 2 * 1.02, wallH * 0.9 + 1.2, 4), mat(roofColor, { rough: 0.9 }));
   roof.position.y = 0.6 + wallH + (wallH * 0.9 + 1.2) / 2;
-  roof.rotation.y = Math.PI / 4 + ry;
+  roof.rotation.y = Math.PI / 4;   // local space; group carries ry
   g.add(roof);
   box(g, 1.2, 2.0, 0.15, 0x4a3220, 0, 0.6 + 1.0, d / 2 + 0.06); // door
   g.position.set(x, baseY, z);
@@ -593,7 +598,7 @@ function parkingArea(W, parent, x, y, z, ry, w, d, bays, rng) {
   for (let i = 0; i < n; i++) {
     const bx = -w / 2 + 4 + i * ((w - 8) / Math.max(1, n - 1));
     box(g, 0.18, 0.06, 5.5, 0xf2f2f2, bx, 0.35, -d / 2 + 3.5);
-    if (i % 2 === 0) simpleCar(g, bx + (w - 8) / Math.max(1, n - 1) / 2, 0.3, -d / 2 + 3.5, (rng() - 0.5) * 0.1, [0xc8102e, 0x2456e6, 0xe8e8e8, 0x222831, 0xd4ab6e][i % 5]);
+    if (i % 2 === 0) simpleCar(g, bx + (w - 8) / Math.max(1, n - 1) / 2, 0.3, -d / 2 + 3.5, Math.PI / 2 + (rng() - 0.5) * 0.1, [0xc8102e, 0x2456e6, 0xe8e8e8, 0x222831, 0xd4ab6e][i % 5]);
   }
   g.position.set(x, y + lift, z);
   g.rotation.y = ry;
@@ -809,7 +814,7 @@ function buildStadium(group, W, spot, rng) {
   g.add(line);
   box(g, 0.5, 0.08, 74, 0xf2f2f2, 0, 0.75, 0); // halfway line
   // stepped stands: four grandstands, 3 tiers each
-  for (const [sx, sz, ry, w] of [[0, -58, 0, 110], [0, 58, 0, 110], [-78, 0, Math.PI / 2, 84], [78, 0, Math.PI / 2, 84]]) {
+  for (const [sx, sz, ry, w] of [[0, -58, Math.PI, 110], [0, 58, 0, 110], [-78, 0, -Math.PI / 2, 84], [78, 0, Math.PI / 2, 84]]) {   // tiers step away from the field
     const st = new T.Group();
     for (let t = 0; t < 3; t++) box(st, w - t * 8, 4, 10, [0x8a8f99, 0x7a7f87, 0x6b7280][t], 0, 2 + t * 4, 5 + t * 10);
     st.position.set(sx, 0, sz);
@@ -983,6 +988,9 @@ function buildRestaurantSigns(group, W) {
       for (const ob of W.buildings) {
         if (ob !== b && Math.hypot(ob.x - sx, ob.z - sz) - ob.r < 6) { ok = false; break; }
       }
+      if (ok && PLACED.some((f) => Math.hypot(f.x - sx, f.z - sz) < f.r + 4)) ok = false;
+      if (ok && (W.garages || []).some((g) => Math.hypot(g.x - sx, g.z - sz) < 30 || Math.hypot(g.building.x - sx, g.building.z - sz) < 30)) ok = false;
+      if (ok && (inWater(sx, sz, 2) || coastDist(sx, sz) < 20)) ok = false;
       if (!ok) continue;
       best = { sx, sz, rc };
       break;
@@ -1119,7 +1127,7 @@ function buildCommsTower(group, W, spot) {
   latticeTower(group, spot.x, spot.y, spot.z, 120, { baseR: 11, topR: 1.2, levels: 7, mast: 14, bars: 4 });
   // dish array near the top
   for (const [dx, dz, ry] of [[-2.5, 0, Math.PI / 2], [2.5, 0, -Math.PI / 2], [0, -2.5, 0]]) {
-    const dish = new T.Mesh(new T.CircleGeometry(2.2, 16), mat(0xe8e8e8, { metal: 0.4, rough: 0.4 }));
+    const dish = new T.Mesh(new T.CircleGeometry(2.2, 16), mat(0xe8e8e8, { metal: 0.4, rough: 0.4, side: T.DoubleSide }));
     dish.position.set(spot.x + dx, spot.y + 96, spot.z + dz);
     dish.rotation.y = ry;
     dish.rotation.x = -0.2;
@@ -1137,7 +1145,7 @@ function buildRadioTower(group, W, spot, h, name, phase) {
 function buildTvTower(group, W, spot) {
   latticeTower(group, spot.x, spot.y, spot.z, 95, { baseR: 9, topR: 1.2, levels: 6, mast: 10, bars: 3 });
   for (const [dx, dz, ry] of [[-2.2, 0, Math.PI / 2], [2.2, 0, -Math.PI / 2]]) {
-    const dish = new T.Mesh(new T.CircleGeometry(3, 16), mat(0xe8e8e8, { metal: 0.4, rough: 0.4 }));
+    const dish = new T.Mesh(new T.CircleGeometry(3, 16), mat(0xe8e8e8, { metal: 0.4, rough: 0.4, side: T.DoubleSide }));
     dish.position.set(spot.x + dx, spot.y + 78, spot.z + dz);
     dish.rotation.y = ry;
     dish.rotation.x = -0.15;
@@ -1340,7 +1348,7 @@ function buildParaglide(group, W, spot) {
   sock.position.set(5, 5, 3);
   sock.rotation.z = Math.PI / 2 - 0.35;
   g.add(sock);
-  ANIM.socks.push({ mesh: sock, baseY: 5, baseZ: 0.35 });
+  ANIM.socks.push({ mesh: sock });
   g.position.set(spot.x, spot.y, spot.z);
   group.add(g);
   makeSign(group, 'PARAGLIDING LAUNCH', spot.x + 8, spot.y, spot.z + 8, 0.5, { w: 9 });
@@ -1505,8 +1513,8 @@ function buildAbandonedPark(group, W, spot, rng) {
   wheel.rotation.x = 0.08;
   // empty ride frames
   for (const [fx, fz] of [[26, -18], [30, 20]]) {
-    box(group, 10, 0.6, 10, 0x6b6257, fx, spot.y + 4, fz);
-    for (const [lx, lz] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) cyl(group, 0.2, 0.2, 4, 0x6b6257, fx + lx, spot.y + 2, fz + lz, { seg: 6 });
+    box(group, 10, 0.6, 10, 0x6b6257, spot.x + fx, spot.y + 4, spot.z + fz);
+    for (const [lx, lz] of [[-4, -4], [4, -4], [-4, 4], [4, 4]]) cyl(group, 0.2, 0.2, 4, 0x6b6257, spot.x + fx + lx, spot.y + 2, spot.z + fz + lz, { seg: 6 });
   }
   // derelict stalls: frames only, no canopy
   for (let i = 0; i < 3; i++) {
@@ -1550,12 +1558,22 @@ function buildMilitaryOutpost(group, W, spot) {
 }
 
 // ------------------------------------------------------------------ assembly
+let _prevPlacesGroup = null;
 export function buildPlaces(scene, W, THREE) {
   T = THREE; Wref = W;
+  if (_prevPlacesGroup && _prevPlacesGroup.parent) {
+    _prevPlacesGroup.parent.remove(_prevPlacesGroup);
+    const seen = new Set();
+    _prevPlacesGroup.traverse((o) => {
+      if (o.geometry && !seen.has(o.geometry)) { seen.add(o.geometry); o.geometry.dispose(); }
+      const mats = Array.isArray(o.material) ? o.material : o.material ? [o.material] : [];
+      for (const m of mats) if (!seen.has(m)) { seen.add(m); if (m.map) m.map.dispose(); m.dispose(); }
+    });
+  }
   ANIM.wheels.length = 0; ANIM.carousels.length = 0; ANIM.drops.length = 0;
   ANIM.blink.length = 0; ANIM.fires.length = 0; ANIM.socks.length = 0;
   PLACED.length = 0; PLACES_FOOTPRINTS.length = 0;
-  MATS.clear(); GEOS.clear();
+  MATS.clear(); GEOS.clear(); TEX_CACHE.clear(); SIGN_MATS.clear();
   const rng = mulberry32(20261210);
   const group = new T.Group();
   group.name = 'places';
@@ -1567,16 +1585,16 @@ export function buildPlaces(scene, W, THREE) {
   if (plazas[2]) { const s = { x: plazas[2].x, y: W.terrainHeight(plazas[2].x, plazas[2].z), z: plazas[2].z }; record('Church', s.x, s.z, 20, { y: +s.y.toFixed(1), roadCentre: +roadCentreDist(W, s.x, s.z).toFixed(1), tier: -1, moved: 0 }); buildChurch(group, W, s); }
 
   // --- city: fixed west/south apron landmarks (verified clear by probe)
-  buildStadium(group, W, place(W, 'Stadium', 1200, 1700, { fixed: true, half: 75, r: 80 }), rng);
-  buildAmusementPark(group, W, place(W, 'Amusement Park', 1290, 1600, { fixed: true, half: 60, r: 65 }), rng);
+  buildStadium(group, W, place(W, 'Stadium', 1200, 1700, { fixed: true, half: 75, r: 100 }), rng);
+  buildAmusementPark(group, W, place(W, 'Amusement Park', 1290, 1450, { fixed: true, half: 60, r: 85 }), rng);   // slab disjoint from the stadium's
   buildFootball(group, W, place(W, 'Football Ground', 1400, 2200, { fixed: true, half: 55, r: 60 }));
   buildBasketball(group, W, place(W, 'Basketball Court', 1420, 1950, { fixed: true, half: 16, r: 20 }));
 
   // --- city: finder-placed landmarks (planned spots sit on streets/buildings)
   buildUniversity(group, W, place(W, 'University', 2100, 1450, { half: 36, searchR: 450 }));
-  buildMall(group, W, place(W, 'Shopping Mall', 1950, 1550, { half: 36, searchR: 450 }), rng);
+  buildMall(group, W, place(W, 'Shopping Mall', 1950, 1550, { half: 36, r: 52, searchR: 450 }), rng);
   buildHospital(group, W, place(W, 'Hospital', 1650, 1900, { half: 22, searchR: 450 }));
-  buildPrison(group, W, place(W, 'Prison', 2400, 1500, { half: 36, searchR: 450 }));
+  buildPrison(group, W, place(W, 'Prison', 2400, 1500, { half: 36, r: 48, searchR: 450 }));
   buildCemetery(group, W, place(W, 'Cemetery', 2300, 2100, { half: 26, searchR: 450 }), rng);
   buildBusTerminal(group, W, place(W, 'Bus Terminal', 1750, 2100, { half: 26, searchR: 450 }));
   buildPolice(group, W, place(W, 'Police Station', 1700, 1500, { half: 16, searchR: 450 }), rng);
@@ -1602,13 +1620,13 @@ export function buildPlaces(scene, W, THREE) {
   buildPowerStation(group, W, place(W, 'Power Station', 2100, 1000, { fixed: true, half: 45, r: 55 }));
   buildResearchLab(group, W, place(W, 'Research Lab', 1850, 950, { fixed: true, half: 35, r: 40 }));
   buildAutoFactory(group, W, place(W, 'Automobile Factory', 2000, 800, { half: 36, searchR: 120, maxSlope: 6 }), rng);
-  buildLogistics(group, W, place(W, 'Logistics Center', 1750, 750, { half: 42, searchR: 120, maxSlope: 6 }), rng);
+  buildLogistics(group, W, place(W, 'Logistics Center', 1750, 750, { half: 42, r: 70, searchR: 120, maxSlope: 6 }), rng);
   buildWarehouseRow(group, W, place(W, 'Warehouse Row', 1900, 700, { half: 62, searchR: 120, maxSlope: 8 }));
   buildWaterTreatment(group, W, place(W, 'Water Treatment Plant', -700, 1300, { fixed: true, half: 40, r: 45 }));
-  buildNuclear(group, W, place(W, 'Nuclear Plant (fictional)', 2500, 1400, { fixed: true, half: 55, r: 65 }));
+  buildNuclear(group, W, place(W, 'Nuclear Plant (fictional)', 2550, 1350, { fixed: true, half: 55, r: 86 }));   // slab disjoint from the prison's
 
   // --- mountains
-  buildObservatory(group, W, place(W, 'Frostpeak Observatory', PEAKS[0].x, PEAKS[0].z, { half: 14, searchR: 25, maxSlope: 8, score: 'high' }));
+  buildObservatory(group, W, place(W, 'Frostpeak Observatory', PEAKS[0].x, PEAKS[0].z, { half: 14, searchR: 25, maxSlope: 12, score: 'high' }));
   buildCommsTower(group, W, place(W, 'Communications Tower', 700, -1900, { fixed: true, half: 12, r: 15 }));
   buildRadioTower(group, W, place(W, 'Radio Tower 1', 1200, -2100, { half: 8, searchR: 40, maxSlope: 5 }), 70, 'RADIO TOWER', 0.3);
   buildRadioTower(group, W, place(W, 'Radio Tower 2', -800, -2600, { fixed: true, half: 8, r: 12 }), 60, 'RADIO TOWER', 0.9);
@@ -1618,7 +1636,7 @@ export function buildPlaces(scene, W, THREE) {
   buildWatchtower(group, W, place(W, 'Old Watchtower (ruin)', -600, -1600, { fixed: true, half: 8, r: 12 }), true);
   buildCamp(group, W, place(W, 'Mountain Camp 1', 800, -2100, { fixed: true, half: 14, r: 18 }), rng, 3);
   buildCamp(group, W, place(W, 'Mountain Camp 2', -300, -2000, { fixed: true, half: 14, r: 18 }), rng, 2);
-  buildMine(group, W, place(W, 'Mining Complex', -600, -2200, { fixed: true, half: 30, r: 38 }), rng);
+  buildMine(group, W, place(W, 'Mining Complex', -600, -2200, { fixed: true, half: 30, r: 48 }), rng);
   buildCave(group, W, place(W, 'Cave 1 (Frostpeak)', 900, -2400, { fixed: true, half: 12, r: 16 }), true);
   buildCave(group, W, place(W, 'Cave 2 (North Ridge)', 650, -1850, { fixed: true, half: 12, r: 16 }), false);
   buildBunker(group, W, place(W, 'Bunker Entrance', -1000, -2400, { fixed: true, half: 20, r: 26 }));
@@ -1635,7 +1653,7 @@ export function buildPlaces(scene, W, THREE) {
   buildVillage(group, W, rng);
   buildGhostTown(group, W, place(W, 'Ghost Town', -1470, 540, { fixed: true, half: 40, r: 48 }), rng);
   buildMarket(group, W, place(W, 'Roadside Market (bypass)', 1470, 780, { fixed: true, half: 14, r: 18 }), rng, 4);
-  buildMarket(group, W, place(W, 'Roadside Market (village)', -560, 860, { fixed: true, half: 14, r: 18 }), rng, 3);
+  buildMarket(group, W, place(W, 'Roadside Market (village)', -560, 860, { fixed: true, half: 14, r: 18, allowOverlap: true }), rng, 3);   // inside the village footprint by design
   buildMansion(group, W, place(W, 'Luxury Mansion', 2200, 1300, { half: 32, searchR: 450 }), rng);
 
   // --- forest
@@ -1654,21 +1672,24 @@ export function buildPlaces(scene, W, THREE) {
   buildAbandonedStation(group, W, place(W, 'Abandoned Railway Station', -1800, 1000, { fixed: true, half: 22, r: 28 }), rng);
   buildMilitaryOutpost(group, W, place(W, 'Forgotten Military Outpost', 2600, -1500, { fixed: true, half: 22, r: 28 }));
 
+  _prevPlacesGroup = group;
   scene.add(group);
   return group;
 }
 
 export function updatePlaces(dt, t) {
+  if (!Number.isFinite(dt) || !Number.isFinite(t)) return;
+  const wrap = (a) => ((a % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
   for (const w of ANIM.wheels) {
-    w.group.rotation.z += dt * 0.07;
+    w.group.rotation.z = wrap(w.group.rotation.z + dt * 0.07);
     for (const c of w.cabins) c.rotation.z = -w.group.rotation.z;
   }
-  for (const r of ANIM.carousels) r.rotation.y += dt * 0.6;
+  for (const r of ANIM.carousels) r.rotation.y = wrap(r.rotation.y + dt * 0.6);
   for (const d of ANIM.drops) {
     const p = ((t * 0.12 + d.phase) % 1 + 1) % 1;
     d.car.position.y = p < 0.75 ? d.baseY + (p / 0.75) * (d.top - d.baseY) : d.top - ((p - 0.75) / 0.25) * (d.top - d.baseY);
   }
-  for (const b of ANIM.blink) b.mesh.visible = ((t + b.phase) % 1.6) < 0.9;
+  for (const b of ANIM.blink) b.mesh.visible = (((t + b.phase) % 1.6) + 1.6) % 1.6 < 0.9;
   for (const f of ANIM.fires) f.mesh.material.emissiveIntensity = 1.6 + Math.sin(t * 7 + f.phase * 9) * 0.5;
   for (const s of ANIM.socks) s.mesh.rotation.y = Math.sin(t * 0.5) * 0.4;
 }

@@ -128,6 +128,7 @@ let preloadPromise = null;
 // In-flight single-car loads, so a car started by preloadGlbCar() is never
 // fetched twice when preloadGlbCars() starts while it is still loading.
 const IN_FLIGHT = new Map();
+const FAILED = new Set();   // a failed shape is never fetched twice (see preloadGlbCar contract)
 
 /** Build one template group from a loaded GLTF scene. See the header for the hierarchy. */
 function buildTemplate(scene, cfg, isStatic = false) {
@@ -141,34 +142,54 @@ function buildTemplate(scene, cfg, isStatic = false) {
   shell.position.y = -PIVOT;
   body.add(shell);
 
+  // Collect every mesh, nested under groups included, with its world transform.
+  scene.updateMatrixWorld(true);
+  const allMeshes = [];
+  scene.traverse((o) => { if (o.isMesh) allMeshes.push(o); });
+  const worldPos = new Map(allMeshes.map((o) => [o, new THREE.Vector3().setFromMatrixPosition(o.matrixWorld)]));
   if (isStatic) {
     // Mint cars: one mesh, centred on the origin, wheels baked in. The whole
     // mesh goes in the shell, lifted so its bottom sits on the ground, and
     // scaled to the target car. wheels/frontWheels stay empty: car.js then
     // spins/steers nothing, and body roll/pitch moves the whole car (a few
     // degrees, like a rigid toy car) instead of just the shell.
-    for (const node of [...scene.children]) {
-      if (!node.isMesh) continue;
-      node.castShadow = true;
-      node.receiveShadow = true;
-      node.position.set(0, cfg.target.H / 2, 0);
-      node.rotation.set(0, 0, 0);
-      node.scale.set(sx, sy, sz);
-      // Part-separate the single mesh once (body/wheels/lights/glass are all
-      // one mesh here): the attribute lives on the shared template geometry,
-      // so every clone of this car inherits it.
-      classifyGlbParts(node.geometry, node.material, 'mint');
-      shell.add(node);
+    if (allMeshes.length <= 1) {
+      for (const node of allMeshes) {
+        node.castShadow = true;
+        node.receiveShadow = true;
+        node.position.set(0, cfg.target.H / 2, 0);
+        node.rotation.set(0, 0, 0);
+        node.scale.set(sx, sy, sz);
+        classifyGlbParts(node.geometry, node.material, 'mint');
+        shell.add(node);
+      }
+    } else {
+      // Multi-mesh: one shared transform for every part (relative placement
+      // kept), centred on x/z with the union bounds' bottom on the ground.
+      const holder = new THREE.Group();
+      const bb = new THREE.Box3().setFromObject(scene);
+      for (const node of allMeshes) {
+        node.castShadow = true;
+        node.receiveShadow = true;
+        const wp = new THREE.Vector3(), wq = new THREE.Quaternion(), ws = new THREE.Vector3();
+        node.matrixWorld.decompose(wp, wq, ws);
+        node.position.copy(wp); node.quaternion.copy(wq); node.scale.copy(ws);
+        classifyGlbParts(node.geometry, node.material, 'mint');
+        holder.add(node);
+      }
+      holder.scale.set(sx, sy, sz);
+      if (isFinite(bb.min.y)) holder.position.set(-(bb.min.x + bb.max.x) / 2 * sx, -bb.min.y * sy, -(bb.min.z + bb.max.z) / 2 * sz);
+      shell.add(holder);
     }
     return markShared(root);
   }
 
   // The GLB nodes are the meshes themselves (body, spoiler, wheel-*), each
   // carrying its translation. Reparent them into the Velocity Isle hierarchy.
-  for (const node of [...scene.children]) {
-    if (!node.isMesh) continue;
+  for (const node of allMeshes) {
     node.castShadow = true;
     node.receiveShadow = true;
+    node.position.copy(worldPos.get(node));   // nested nodes: world, not parent-local, placement
     const name = (node.name || '').toLowerCase();
     // Part-separate once, on the shared template geometry (see above).
     classifyGlbParts(node.geometry, node.material, name.startsWith('wheel-') ? 'wheel' : 'body');
@@ -208,16 +229,18 @@ function buildTemplate(scene, cfg, isStatic = false) {
  * or in-flight shape is never fetched twice.
  */
 export function preloadGlbCar(shape) {
-  const cfg = GLB_CARS[shape] || MINT_CARS[shape];
-  if (!cfg || TEMPLATES.has(shape)) return Promise.resolve(TEMPLATES);
+  const cfg = Object.prototype.hasOwnProperty.call(GLB_CARS, shape) ? GLB_CARS[shape]
+    : Object.prototype.hasOwnProperty.call(MINT_CARS, shape) ? MINT_CARS[shape] : null;
+  if (!cfg || TEMPLATES.has(shape) || FAILED.has(shape)) return Promise.resolve(TEMPLATES);
   if (IN_FLIGHT.has(shape)) return IN_FLIGHT.get(shape);
   const loader = new GLTFLoader();
   loader.setMeshoptDecoder(MeshoptDecoder);
   const p = (async () => {
     try {
       const gltf = await loader.loadAsync(`./assets/models/${cfg.file}`);
-      TEMPLATES.set(shape, buildTemplate(gltf.scene, cfg, !!MINT_CARS[shape]));
+      TEMPLATES.set(shape, buildTemplate(gltf.scene, cfg, Object.prototype.hasOwnProperty.call(MINT_CARS, shape)));
     } catch (e) {
+      FAILED.add(shape);
       console.warn(`[glbcars] ${cfg.file} failed to load, ${shape} stays procedural:`, e);
     } finally {
       IN_FLIGHT.delete(shape);
@@ -768,6 +791,7 @@ function exhaustAssets() {
     EXHAUST_TIP = new THREE.CylinderGeometry(0.068, 0.068, 0.12, 12);
     EXHAUST_MAT = new THREE.MeshStandardMaterial({ color: 0x2a2d30, metalness: 0.85, roughness: 0.35 });
     EXHAUST_TIP_MAT = new THREE.MeshStandardMaterial({ color: 0x17181a, metalness: 0.9, roughness: 0.25 });
+    for (const o of [EXHAUST_PIPE, EXHAUST_TIP, EXHAUST_MAT, EXHAUST_TIP_MAT]) o.userData.shared = true;
   }
   return { pipe: EXHAUST_PIPE, tip: EXHAUST_TIP, mat: EXHAUST_MAT, tipMat: EXHAUST_TIP_MAT };
 }
@@ -783,11 +807,22 @@ function exhaustAssets() {
  * never replaces it.
  */
 export function attachExhausts(group, shape) {
-  const count = EXHAUST_COUNT[shape] || 2;
+  if (group.userData.exhaustTips) return group.userData.exhaustTips;   // never duplicate pipes
+  const count = Object.prototype.hasOwnProperty.call(EXHAUST_COUNT, shape) ? EXHAUST_COUNT[shape] : 2;
   const { pipe, tip, mat, tipMat } = exhaustAssets();
   const body = group.userData.body || null;
-  const bodyBox = new THREE.Box3().setFromObject(body || group);
-  const groupBox = body ? new THREE.Box3().setFromObject(group) : bodyBox;
+  group.updateMatrixWorld(true);
+  const toLocal = (box) => {
+    if (box.isEmpty() || !isFinite(box.min.x)) return box;
+    const inv = group.matrixWorld.clone().invert();
+    const out = new THREE.Box3();
+    for (const x of [box.min.x, box.max.x]) for (const y of [box.min.y, box.max.y]) for (const z of [box.min.z, box.max.z])
+      out.expandByPoint(new THREE.Vector3(x, y, z).applyMatrix4(inv));
+    return out;
+  };
+  const bodyBox = toLocal(new THREE.Box3().setFromObject(body || group));
+  const groupBox = body ? toLocal(new THREE.Box3().setFromObject(group)) : bodyBox;
+  if (bodyBox.isEmpty() || !isFinite(bodyBox.min.x) || !isFinite(groupBox.min.z)) { group.userData.exhaustTips = []; return []; }
   const minZ = groupBox.min.z;                              // rearmost point (bumper or wing)
   const halfW = (bodyBox.max.x - bodyBox.min.x) / 2, cx = (bodyBox.max.x + bodyBox.min.x) / 2;
   const y = Math.max(0.22, Math.min(0.45, bodyBox.min.y + 0.12));   // just under the rear bumper

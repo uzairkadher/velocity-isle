@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 const clamp = THREE.MathUtils.clamp;
-function wrapAngle(a) { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.PI) a += Math.PI * 2; return a; }
+function wrapAngle(a) { return ((a + Math.PI) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2) - Math.PI; }
 
 /**
  * Drive an AI-controlled car for one frame.
@@ -10,15 +10,16 @@ function wrapAngle(a) { while (a > Math.PI) a -= Math.PI * 2; while (a < -Math.P
 export function driveAI(car, ctx, dt) {
   const { track, cars } = ctx;
   const inp = car.input;
-  if (!ctx.live) { inp.throttle = 0; inp.brake = 0; inp.steer = 0; return; }
+  inp.nitro = false; // AI/autopilot never boosts (a finished player may still hold the key)
+  if (!ctx.live) { inp.throttle = 0; inp.brake = 0; inp.steer = 0; inp.handbrake = false; return; }
 
   // Un-stick routine: reverse briefly while steering the other way.
   if (car.reverseTimer > 0) {
     car.reverseTimer -= dt;
-    inp.throttle = 0; inp.brake = 1; inp.steer = -(car.lastSteer || 0.5); inp.handbrake = false;
+    inp.throttle = 0; inp.brake = 1; inp.steer = -(car.lastSteer || (track.lateral(car.pos, car.trackIdx) >= 0 ? 0.5 : -0.5)); inp.handbrake = false;
     return;
   }
-  if (car.stuckTimer > 1.6) { car.reverseTimer = 1.1; car.stuckTimer = 0; }
+  if (car.stuckTimer > 1.6) { car.reverseTimer = 1.1; car.stuckTimer = 0; inp.throttle = 0; inp.brake = 0; inp.steer = 0; inp.handbrake = false; return; }
 
   const speed = car.speed;
   const lookM = clamp(7 + speed * 0.42, 9, 42);
@@ -64,17 +65,16 @@ export function driveAI(car, ctx, dt) {
   const curv = Math.max(track.maxCurvatureAhead(idx, braking), 0.0004);
   const latAcc = car.stats.grip * 2.6 * (0.6 + 0.3 * car.aiSkill);
   let cornerSpeed = Math.sqrt(latAcc / curv);
-  let target = Math.min(car.stats.maxSpeed * (0.82 + 0.2 * car.aiSkill), cornerSpeed);
-  // Dynamic mode: a per-car pace multiplier calibrated against the player's lap times
-  if (car.paceScale !== undefined) target *= car.paceScale;
-
-  // Rubber banding relative to best human (keeps races close but never blatant)
-  if (ctx.bestPlayerProgress !== null && ctx.bestPlayerProgress !== undefined) {
+  // Pace (dynamic calibration / rubber banding) scales straight-line speed
+  // only: scaling the corner limit too orders a catching-up AI up to 30%
+  // above what its tyres hold, and it understeers off instead of catching up.
+  let pace = car.paceScale !== undefined ? car.paceScale : 1;
+  if (ctx.bestPlayerProgress !== null && ctx.bestPlayerProgress !== undefined && !ctx.dynamic) {
     const gap = car.progress - ctx.bestPlayerProgress; // samples
-    if (ctx.dynamic) { /* handled by the per-car pace scale */ }
-    else if (gap > 120) target *= 0.94;
-    else if (gap < -140) target *= 1.06;
+    if (gap > 120) pace *= 0.94;
+    else if (gap < -140) pace *= 1.06;
   }
+  let target = Math.min(car.stats.maxSpeed * (0.82 + 0.2 * car.aiSkill) * pace, cornerSpeed * Math.min(1, pace));
 
   if (speed > target + 1.5 || slowFor > 2) {
     inp.throttle = 0;

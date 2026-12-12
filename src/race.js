@@ -79,7 +79,11 @@ export class Race {
 
   _setupGhost() {
     this.ghost = null;
-    this.ghostData = this.config.ghost || null; // { samples: [[x,z,heading],...], step, lapTime }
+    // Stored ghost data is untrusted: a corrupt/legacy shape must disable the
+    // ghost, not throw (or NaN) inside update.
+    const g = this.config.ghost;
+    this.ghostData = (g && Array.isArray(g.samples) && g.samples.length >= 10 && g.step > 0 && Number.isFinite(g.step)
+      && Number.isFinite(g.lapTime) && g.samples.every(s => Array.isArray(s) && s.length >= 3 && s.every(v => Number.isFinite(v)))) ? g : null;
     this.recording = null;
     this.bestRecording = null;
     if (this.config.mode !== 'timetrial') return;
@@ -237,23 +241,26 @@ export class Race {
     this.players.forEach((car, i) => {
       if (i === 0) this.input.vf = car.vf;
       const r = this.input.read(car.scheme, car.pad, i);
-      if (car.finished && this.track.open) { car.input.throttle = 0; car.input.steer = 0; car.input.brake = car.vf > 1 ? 1 : 0; car.input.handbrake = car.vf <= 1; car.parked = car.speed < 0.5; }
-      else if (car.finished) { car.autopilot = true; car.aiSkill = 0.7; }
+      if (car.finished && this.track.open) { car.input.throttle = 0; car.input.steer = 0; car.input.brake = car.vf > 1 ? 1 : 0; car.input.handbrake = car.vf <= 1; car.input.nitro = false; car.parked = car.speed < 0.5; }
+      else if (car.finished) { car.autopilot = true; car.aiSkill = 0.7; car.input.nitro = false; }
       else { car.input.throttle = r.throttle; car.input.brake = r.brake; car.input.steer = r.steer; car.input.handbrake = r.handbrake; car.input.nitro = r.nitro; }
       if (r.reset && live && !car.finished) this.resetCar(car);
     });
     let bestPlayerProgress = null;
     for (const p of this.players) if (bestPlayerProgress === null || p.progress > bestPlayerProgress) bestPlayerProgress = p.progress;
-    const ctx = { track: this.track, cars: this.cars, live, bestPlayerProgress, time: this.time, dynamic: this.dynamic };
+    const ctx = this._ctx || (this._ctx = { track: this.track, cars: this.cars, live, bestPlayerProgress, time: this.time, dynamic: this.dynamic });
+    ctx.live = live; ctx.bestPlayerProgress = bestPlayerProgress; ctx.time = this.time;
     for (const car of this.cars) {
-      if (car.finished && this.track.open) { car.input.throttle = 0; car.input.steer = 0; car.input.brake = car.vf > 1 ? 1 : 0; car.input.handbrake = car.vf <= 1; car.parked = car.speed < 0.5; continue; }
+      if (car.finished && this.track.open) { car.input.throttle = 0; car.input.steer = 0; car.input.brake = car.vf > 1 ? 1 : 0; car.input.handbrake = car.vf <= 1; car.input.nitro = false; car.parked = car.speed < 0.5; continue; }
       if (!car.isPlayer || car.autopilot) driveAI(car, ctx, dt);
     }
 
     // Physics (sub-step for stability at high speed)
     const steps = 2, sdt = dt / steps;
+    const env = this._env || (this._env = { track: this.track, live });
+    env.live = live;
     for (let s = 0; s < steps; s++) {
-      for (const car of this.cars) car.update(sdt, { track: this.track, live });
+      for (const car of this.cars) car.update(sdt, env);
       this._collideCars();
     }
 
@@ -271,23 +278,33 @@ export class Race {
     // Cameras, audio, fx
     this.players.forEach((car, i) => {
       const cam = this.cameras[i];
-      if (car.wallHit > 4) { cam.userData.shake = Math.min(0.6, car.wallHit * 0.05); if (!this.attract) this.audio.impact(car.wallHit); }
+      // wallHitPeak spans both physics substeps (wallHit alone is per-substep,
+      // so a first-substep hit used to be overwritten before this read).
+      if (car.wallHitPeak > 4) { cam.userData.shake = Math.min(0.6, car.wallHitPeak * 0.05); if (!this.attract) this.audio.impact(car.wallHitPeak); }
       if (car.carHit > 1.5) { cam.userData.shake = Math.max(cam.userData.shake, crashShake(car.carHit)); if (!this.attract) this.audio.impact(car.carHit); }
-      car.carHit = 0;
       this._updateCamera(cam, car, dt);
       const v = this.engineVoices[i];
       const vg = (this.players.length > 1 ? 0.7 : 1) * (car.finished ? 0.25 : 1);
       if (v) this.audio.updateEngine(v, clamp(car.speed / car.stats.maxSpeed, 0, 1), car.input.throttle, car.drifting || (car.input.handbrake && car.speed > 5), vg);
       if (v) this.audio.updateRoad(v, car.speed, car.offroad, vg);
     });
+    for (const car of this.cars) { car.carHit = 0; car.wallHitPeak = 0; } // consumed; AI included
     // the AI cars nearest player 1's camera
     const cam0 = this.cameras[0], e = cam0.matrixWorld.elements, rl = Math.hypot(e[0], e[2]) || 1;
-    const others = [];
-    this.cars.forEach((c, i) => { if (!c.isPlayer) others.push({ key: 'ai' + i, x: c.pos.x, z: c.pos.z, speedFrac: clamp(c.speed / c.stats.maxSpeed, 0, 1), throttle: c.input.throttle }); });
+    const others = this._others || (this._others = []);
+    let oi = 0;
+    this.cars.forEach((c, i) => {
+      if (c.isPlayer) return;
+      const o = others[oi] || (others[oi] = {});
+      o.key = 'ai' + i; o.x = c.pos.x; o.z = c.pos.z;
+      o.speedFrac = clamp(c.speed / c.stats.maxSpeed, 0, 1); o.throttle = c.input.throttle;
+      oi++;
+    });
+    others.length = oi;
     if (!this.attract) this.audio.updateCrowd(others, { x: cam0.position.x, z: cam0.position.z, rx: e[0] / rl, rz: e[2] / rl }, this.players.length > 1 ? 0.7 : 1);
 
     // Shadow camera follows the players, snapped to shadow-map texels so edges don't shimmer
-    const focus = this.players.length === 1 ? this.players[0].pos.clone() : this.players[0].pos.clone().add(this.players[1].pos).multiplyScalar(0.5);
+    const focus = this.tmp.copy(this.players[0].pos); if (this.players.length > 1) focus.add(this.players[1].pos).multiplyScalar(0.5);
     aimSun(this.sun, focus);
     if (this.players.length > 1) {
       const d = this.players[0].pos.distanceTo(this.players[1].pos);
@@ -350,7 +367,10 @@ export class Race {
     }
     const sector = tr.sectorOf(car.trackIdx);
     const C = tr.sectorCount;
-    if (car.nextSector < C && sector === car.nextSector) car.nextSector++;
+    // Advance over a sector the sampling jumped across (tight/self-approaching
+    // layouts), but only a small forward jump: a big one is reversing over
+    // the line or a teleport, and must not arm the lap counter.
+    if (car.nextSector < C && sector >= car.nextSector && sector - car.nextSector <= 2) car.nextSector = Math.min(C, sector + 1);
     else if (car.nextSector === C && sector === 0 && !car.finished) {
       // crossed the start/finish line in the right direction
       if (car.lap >= 1) {
@@ -388,14 +408,14 @@ export class Race {
   }
 
   _rank() {
-    const sorted = [...this.cars].sort((a, b) => {
+    if (!this.ranking || this.ranking.length !== this.cars.length) this.ranking = [...this.cars];
+    const sorted = this.ranking.sort((a, b) => {
       if (a.finished && b.finished) return a.finishTime - b.finishTime;
       if (a.finished) return -1;
       if (b.finished) return 1;
       return b.progress - a.progress;
     });
     sorted.forEach((c, i) => c.rank = i + 1);
-    this.ranking = sorted;
   }
 
   /**
@@ -410,9 +430,17 @@ export class Race {
     for (const q of this.players) if (!p || q.progress > p.progress) p = q;
     if (!p) return;
     this.timeline = this.timeline || [];
-    if (this.timeline.length === 0 || this.time - this.timeline[this.timeline.length - 1][0] >= 0.2) this.timeline.push([this.time, p.progress]);
+    if (this.timeline.length === 0 || this.time - this.timeline[this.timeline.length - 1][0] >= 0.2) {
+      // Keep progress monotonic for the binary search: reversing/resetting
+      // drops progress, so drop entries at/after it (the latest time the
+      // player was at each progress is the one that counts).
+      while (this.timeline.length && this.timeline[this.timeline.length - 1][1] >= p.progress) this.timeline.pop();
+      this.timeline.push([this.time, p.progress]);
+    }
     // gaps are clamped to +/-15 s, so history older than 20 s is never read: prune it
-    while (this.timeline.length > 2 && this.time - this.timeline[0][0] > 20) this.timeline.shift();
+    let prune = 0;
+    while (this.timeline.length - prune > 2 && this.time - this.timeline[prune][0] > 20) prune++;
+    if (prune) this.timeline.splice(0, prune);
     const spacing = this.track.spacing;
     const vRef = Math.max(8, p.speed);
     for (const car of this.cars) {
@@ -467,7 +495,7 @@ export class Race {
     r.setScissorTest(false);
   }
 
-  setPaused(p) { this.paused = p; if (p) this.audio.stopEngines(); else if (!this.attract) this._setupAudio(); }
+  setPaused(p) { if (p === this.paused) return; this.paused = p; if (p) this.audio.stopEngines(); else if (!this.attract) this._setupAudio(); } // idempotent: a double resume must not stack engine voices
 
   dispose() {
     this.audio.stopEngines();

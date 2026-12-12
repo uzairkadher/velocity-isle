@@ -29,13 +29,16 @@ export function preloadRoadTextures() {
         load('asphalt_03_rough_512.jpg'),
       ]);
       diff.colorSpace = THREE.SRGBColorSpace;
-      for (const t of [bump, rough]) { t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping; }
+      for (const t of [diff, bump, rough]) { t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping; }
       roadTextures.diff = diff;
       roadTextures.bump = bump;
       roadTextures.rough = rough;
       roadTexturesReady = true;
     } catch (e) {
       console.warn('[roadtex] asphalt textures failed to load, roads stay flat:', e);
+      promise = null;   // a transient failure may be retried by a later preload call
+    } finally {
+      roadTexturesReady = true;   // settled either way (see the flag's contract above)
     }
     return roadTextures;
   })();

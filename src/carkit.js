@@ -18,9 +18,10 @@ const val = (f, z) => (typeof f === 'function' ? f(z) : f);
 /** Monotone cubic (Fritsch–Carlson) interpolant through (xs, ys): smooth, no overshoot. */
 function monotone(xs, ys) {
   const n = xs.length;
+  if (n === 0) return () => 0;
   if (n === 1) return () => ys[0];
   const d = [], m = new Array(n).fill(0);
-  for (let i = 0; i < n - 1; i++) d.push((ys[i + 1] - ys[i]) / (xs[i + 1] - xs[i]));
+  for (let i = 0; i < n - 1; i++) { const dx = xs[i + 1] - xs[i]; d.push(dx > 0 && isFinite(dx) ? (ys[i + 1] - ys[i]) / dx : 0); }
   m[0] = d[0]; m[n - 1] = d[n - 2];
   for (let i = 1; i < n - 1; i++) m[i] = d[i - 1] * d[i] <= 0 ? 0 : (d[i - 1] + d[i]) / 2;
   for (let i = 0; i < n - 1; i++) {
@@ -31,14 +32,19 @@ function monotone(xs, ys) {
   return (x) => {
     if (x <= xs[0]) return ys[0];
     if (x >= xs[n - 1]) return ys[n - 1];
-    let i = 0; while (x > xs[i + 1]) i++;
-    const h = xs[i + 1] - xs[i], t = (x - xs[i]) / h, t2 = t * t, t3 = t2 * t;
+    let i = 0; while (i < n - 2 && x > xs[i + 1]) i++;
+    const h = xs[i + 1] - xs[i];
+    if (!(h > 0)) return ys[i];
+    const t = (x - xs[i]) / h, t2 = t * t, t3 = t2 * t;
     return (2 * t3 - 3 * t2 + 1) * ys[i] + (t3 - 2 * t2 + t) * h * m[i] + (-2 * t3 + 3 * t2) * ys[i + 1] + (t3 - t2) * h * m[i + 1];
   };
 }
 
 /** Resample a 2D polyline to n+1 points evenly spaced by arc length. */
 function resample(pts, n) {
+  if (!pts.length) return [];
+  n = Math.max(1, Math.floor(n) || 1);
+  if (pts.length === 1) return Array.from({ length: n + 1 }, () => [...pts[0]]);
   const cum = [0];
   for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
   const L = cum[cum.length - 1] || 1e-6;
@@ -360,6 +366,14 @@ export function mergeByMaterial(parent, { fold = false } = {}) {
   const doomed = [];
   parent.traverse(o => {
     if (!o.isMesh || o.userData.keep) return;
+    // Material arrays, instancing/skinning, invisible meshes and grouped or
+    // partial-draw geometry cannot be merged faithfully: leave them in place.
+    if (Array.isArray(o.material) || o.isInstancedMesh || o.isSkinnedMesh || o.isBatchedMesh || o.visible === false) return;
+    for (let a = o.parent; a && a !== parent; a = a.parent) if (a.visible === false) return;
+    if (!o.geometry?.attributes?.position) return;
+    if (o.geometry.groups?.length > 1) return;
+    const dr = o.geometry.drawRange;
+    if (dr && (dr.start !== 0 || dr.count !== Infinity)) return;
     const m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
     const fk = fold ? foldKey(o.material) : null;
     const key = fk ? 'fold:' + fk : o.material;
@@ -375,6 +389,10 @@ export function mergeByMaterial(parent, { fold = false } = {}) {
     let nv = 0, ni = 0;
     for (const { g } of list) { nv += g.attributes.position.count; ni += g.index ? g.index.count : g.attributes.position.count; }
     const pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3), idx = new Uint32Array(ni);
+    const hasUv = list.every(({ g }) => g.attributes.uv), hasCol = list.every(({ g }) => g.attributes.color);
+    const uvA = hasUv ? new Float32Array(nv * 2) : null;
+    const colItem = hasCol ? list[0].g.attributes.color.itemSize : 0;
+    const colA = hasCol && list.every(({ g }) => g.attributes.color.itemSize === colItem) ? new Float32Array(nv * colItem) : null;
     const surf = fk ? surfaceArrays(nv, physical) : null;
     let vo = 0, io = 0, shadow = false;
     for (const { g, m, shadow: s, mat: partMat } of list) {
@@ -383,9 +401,12 @@ export function mergeByMaterial(parent, { fold = false } = {}) {
       nm.getNormalMatrix(m);
       const flip = m.determinant() < 0;
       const P = g.attributes.position, N = g.attributes.normal;
+      const U = g.attributes.uv, C = g.attributes.color;
       for (let i = 0; i < P.count; i++) {
         v.fromBufferAttribute(P, i).applyMatrix4(m); pos[(vo + i) * 3] = v.x; pos[(vo + i) * 3 + 1] = v.y; pos[(vo + i) * 3 + 2] = v.z;
         v.fromBufferAttribute(N, i).applyMatrix3(nm).normalize(); nor[(vo + i) * 3] = v.x; nor[(vo + i) * 3 + 1] = v.y; nor[(vo + i) * 3 + 2] = v.z;
+        if (uvA) { uvA[(vo + i) * 2] = U.getX(i); uvA[(vo + i) * 2 + 1] = U.getY(i); }
+        if (colA) for (let k = 0; k < colItem; k++) colA[(vo + i) * colItem + k] = C.getComponent(i, k);
       }
       const I = g.index, cnt = I ? I.count : P.count;
       for (let t = 0; t < cnt; t += 3) {
@@ -398,6 +419,8 @@ export function mergeByMaterial(parent, { fold = false } = {}) {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    if (uvA) geo.setAttribute('uv', new THREE.BufferAttribute(uvA, 2));
+    if (colA && !surf) geo.setAttribute('color', new THREE.BufferAttribute(colA, colItem));
     if (surf) setSurfaceAttributes(geo, surf);
     geo.setIndex(new THREE.BufferAttribute(idx, 1));
     geo.computeBoundingSphere();
@@ -734,6 +757,8 @@ export class Kit {
   }
 
   finish() {
+    if (this._finished) return this.root;
+    this._finished = true;
     mergeByMaterial(this.shell, { fold: true });
     this.root.userData.style = this.style;
     return this.root;

@@ -18,7 +18,7 @@ const ROAD_ORDER = ['dirt', 'lane', 'street', 'road', 'highway'];
 export const ROUTE_COLOR = '#ff6b1a';
 
 export const MARKER_COLORS = { hub: '#ffd23f', event: '#ff6b1a', stage: '#2fcf78', trap: '#2f7bff', drift: '#00e5c7', zone: '#00c2e8', board: '#3ddc84', custom: '#ffd23f', series: '#e8b923', garage: '#00e5c7', dealer: '#ffffff', tuning: '#ff6b1a' };
-export const markerCategory = (m) => m.kind === 'event' ? (m.track.kind === 'stage' ? 'stage' : 'event') : m.kind === 'garage' ? (m.type === 'hq' || !m.type ? 'garage' : m.type) : m.kind;
+export const markerCategory = (m) => m.kind === 'event' ? (m.track && m.track.kind === 'stage' ? 'stage' : 'event') : m.kind === 'garage' ? (['dealer', 'tuning'].includes(m.type) ? m.type : 'garage') : (MARKER_COLORS[m.kind] ? m.kind : 'event');
 
 // ------------------------------------------------------------------ Terrain layer
 const T = {
@@ -134,7 +134,8 @@ export function strokeRoads(ctx, world, scale, opts = {}) {
   for (const pass of ['casing', 'fill']) {
     for (const kind of ROAD_ORDER) {
       const st = ROAD_STYLE[kind];
-      const roads = world.roads.filter(r => r.kind === kind);
+      if (!world._roadsByKind) { world._roadsByKind = {}; for (const r of world.roads) (world._roadsByKind[r.kind] ||= []).push(r); }
+      const roads = world._roadsByKind[kind] || [];
       if (!roads.length) continue;
       ctx.strokeStyle = pass === 'casing' ? st.casing : st.fill;
       for (const road of roads) {
@@ -170,7 +171,8 @@ export function drawPropFootprints(ctx, props, view, scale) {
   for (const p of props) {
     if (!p.map) continue;
     if (p.x < view.x0 - 30 || p.x > view.x1 + 30 || p.z < view.z0 - 30 || p.z > view.z1 + 30) continue;
-    ctx.fillStyle = PROP_MAP_COLORS[p.kind](p);
+    const propColor = PROP_MAP_COLORS[p.kind]; if (!propColor) continue;
+    ctx.fillStyle = propColor(p);
     ctx.strokeStyle = 'rgba(0,0,0,0.45)'; ctx.lineWidth = 1 / scale;
     if (p.kind === 'silo' || p.kind === 'watertower') {
       ctx.beginPath(); ctx.arc(p.x, p.z, p.w / 2, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
@@ -198,9 +200,12 @@ export function strokeRoute(ctx, world, idxs, scale, widthPx = 6) {
  * Marker badge in screen space: a coloured disc with a white glyph. `state` is
  * { done, locked, selected, hover }. `r` is the radius in px.
  */
+/** roundRect with a rect fallback for older Safari. */
+export function rr(ctx, x, y, w, h, r) { if (ctx.roundRect) ctx.roundRect(x, y, w, h, r); else ctx.rect(x, y, w, h); }
+
 export function drawMarkerIcon(ctx, x, y, m, state = {}, r = 11) {
   const cat = m.kind === 'board' ? 'board' : m.kind === 'custom' ? 'custom' : markerCategory(m);
-  const color = MARKER_COLORS[cat];
+  const color = MARKER_COLORS[cat] || '#ff6b1a';
   ctx.save();
   ctx.translate(x, y);
   if (state.selected || state.hover) {
@@ -214,12 +219,12 @@ export function drawMarkerIcon(ctx, x, y, m, state = {}, r = 11) {
   }
   if (cat === 'board') {
     ctx.fillStyle = color; ctx.strokeStyle = '#0b3d22'; ctx.lineWidth = 1.5;
-    ctx.beginPath(); ctx.roundRect(-r * 0.6, -r * 0.6, r * 1.2, r * 1.2, 2); ctx.fill(); ctx.stroke();
+    ctx.beginPath(); rr(ctx, -r * 0.6, -r * 0.6, r * 1.2, r * 1.2, 2); ctx.fill(); ctx.stroke();
     ctx.restore();
     return;
   }
   const R = cat === 'hub' || cat === 'series' || cat === 'garage' || cat === 'dealer' || cat === 'tuning' ? r * 1.25 : r;
-  ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 4; ctx.shadowOffsetY = 1;
+  if (!state.noShadow) { ctx.shadowColor = 'rgba(0,0,0,0.5)'; ctx.shadowBlur = 4; ctx.shadowOffsetY = 1; }
   ctx.fillStyle = color;
   ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.fill();
   ctx.shadowColor = 'transparent';
@@ -247,7 +252,7 @@ export function drawMarkerIcon(ctx, x, y, m, state = {}, r = 11) {
     ctx.restore();
   } else if (cat === 'dealer') {
     // a car, side on
-    ctx.beginPath(); ctx.roundRect(-g * 1.05, -g * 0.15, g * 2.1, g * 0.6, g * 0.15); ctx.fill();
+    ctx.beginPath(); rr(ctx, -g * 1.05, -g * 0.15, g * 2.1, g * 0.6, g * 0.15); ctx.fill();
     ctx.beginPath(); ctx.moveTo(-g * 0.55, -g * 0.15); ctx.lineTo(-g * 0.3, -g * 0.6); ctx.lineTo(g * 0.4, -g * 0.6); ctx.lineTo(g * 0.7, -g * 0.15); ctx.closePath(); ctx.fill();
     ctx.fillStyle = MARKER_COLORS.dealer;
     for (const x of [-g * 0.55, g * 0.55]) { ctx.beginPath(); ctx.arc(x, g * 0.45, g * 0.28, 0, Math.PI * 2); ctx.fill(); }
@@ -269,7 +274,7 @@ export function drawMarkerIcon(ctx, x, y, m, state = {}, r = 11) {
     }
   } else if (cat === 'trap') {
     // speed camera
-    ctx.beginPath(); ctx.roundRect(-g * 0.95, -g * 0.55, g * 1.5, g * 1.1, 2); ctx.fill();
+    ctx.beginPath(); rr(ctx, -g * 0.95, -g * 0.55, g * 1.5, g * 1.1, 2); ctx.fill();
     ctx.beginPath(); ctx.moveTo(g * 0.55, -g * 0.3); ctx.lineTo(g * 1.05, -g * 0.6); ctx.lineTo(g * 1.05, g * 0.6); ctx.lineTo(g * 0.55, g * 0.3); ctx.closePath(); ctx.fill();
     ctx.fillStyle = MARKER_COLORS.trap; ctx.beginPath(); ctx.arc(-g * 0.2, 0, g * 0.32, 0, Math.PI * 2); ctx.fill();
   } else if (cat === 'drift') {
@@ -363,6 +368,7 @@ export class WorldMap {
    * @param {object} o { hz, app, fromPause, onClose() }
    */
   constructor(host, o) {
+    this.host = host;
     this.hz = o.hz; this.app = o.app; this.world = o.hz.world;
     this.onClose = o.onClose; this.fromPause = !!o.fromPause;
     this.filters = this.hz.mapFilters = { ...Object.fromEntries(FILTERS.map(f => [f.id, true])), ...(this.hz.mapFilters || {}) };
@@ -466,7 +472,7 @@ export class WorldMap {
   _bind() {
     const c = this.canvas;
     this.listeners = [];
-    const on = (el, ev, fn, opt) => { el.addEventListener(ev, fn, opt); this.listeners.push([el, ev, fn, opt]); };
+    const on = (el, ev, fn, opt) => { const f = (e) => { if (!this.disposed) fn(e); }; el.addEventListener(ev, f, opt); this.listeners.push([el, ev, f, opt]); };
     on(window, 'resize', () => this.resize());
     on(c, 'contextmenu', (e) => { e.preventDefault(); if (this.hz.waypoint) { this._setWaypoint(null); } });
     on(c, 'pointerdown', (e) => {
@@ -474,8 +480,8 @@ export class WorldMap {
       this.pointers.set(e.pointerId, { x: e.offsetX, y: e.offsetY });
       this.padMode = false;
       if (e.button !== 0) return;
-      this.dragging = { x: e.offsetX, y: e.offsetY, vx: this.view.x, vz: this.view.z, moved: 0 };
-      if (this.pointers.size === 2) this.pinch = this._pinchState();
+      if (!this.dragging) this.dragging = { id: e.pointerId, x: e.offsetX, y: e.offsetY, vx: this.view.x, vz: this.view.z, moved: 0 };
+      if (this.pointers.size === 2) { this.pinch = this._pinchState(); if (this.dragging) this.dragging.moved = 99; }
     });
     on(c, 'pointermove', (e) => {
       const p = this.pointers.get(e.pointerId);
@@ -487,7 +493,7 @@ export class WorldMap {
         if (this.dragging) this.dragging.moved = 99;
         return;
       }
-      if (this.dragging) {
+      if (this.dragging && e.pointerId === this.dragging.id) {
         const dx = e.offsetX - this.dragging.x, dy = e.offsetY - this.dragging.y;
         this.dragging.moved = Math.max(this.dragging.moved, Math.hypot(dx, dy));
         if (this.dragging.moved > 4) {
@@ -503,34 +509,47 @@ export class WorldMap {
       this._updateHover();
     });
     const up = (e) => {
+      const wasPinch = !!this.pinch;
       this.pointers.delete(e.pointerId);
       if (this.pointers.size < 2) this.pinch = null;
-      if (this.dragging && e.type === 'pointerup' && this.dragging.moved <= 4) this._clickAt(e.offsetX, e.offsetY, false);
-      this.dragging = null;
+      if (this.dragging && e.pointerId === this.dragging.id) {
+        if (e.type === 'pointerup' && this.dragging.moved <= 4) this._clickAt(e.offsetX, e.offsetY, false);
+        this.dragging = null;
+        // pinch ended with one finger left: that finger keeps panning
+        if (wasPinch && this.pointers.size === 1) {
+          const [id, p] = [...this.pointers.entries()][0];
+          this.dragging = { id, x: p.x, y: p.y, vx: this.view.x, vz: this.view.z, moved: 99 };
+        }
+      }
       c.style.cursor = '';
     };
     on(c, 'pointerup', up); on(c, 'pointercancel', up);
     on(c, 'pointerleave', () => { this.mouse = null; this._updateHover(); });
     on(c, 'dblclick', (e) => this._clickAt(e.offsetX, e.offsetY, true));
     on(c, 'wheel', (e) => { e.preventDefault(); this._zoomAt(e.offsetX, e.offsetY, Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+    on(window, 'blur', () => this.keys.clear());
     on(window, 'keydown', (e) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const onButton = e.target && e.target.tagName === 'BUTTON';
       if (e.code === 'KeyM' || e.code === 'Tab') {
         e.preventDefault();
         this.close();
         return;
       }
-      if (e.code === 'KeyC' || e.code === 'Space') { e.preventDefault(); this.centerOnPlayer(); }
-      if (e.code === 'KeyG') this.nearestGarage();
-      if (e.code === 'Enter' || e.code === 'NumpadEnter') { if (this.selected) this._setWaypoint(this.hz.waypoint === this.selected ? null : this.selected); }
-      if (e.code === 'KeyF' && this.selected) this._fastTravel(this.selected);
-      if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.code === 'KeyE') this._zoomAt(this.w / 2, this.h / 2, 1.35);
-      if (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.code === 'KeyQ') this._zoomAt(this.w / 2, this.h / 2, 1 / 1.35);
+      if (!e.repeat) {
+        if (e.code === 'KeyC' || (e.code === 'Space' && !onButton)) { e.preventDefault(); this.centerOnPlayer(); }
+        if (e.code === 'KeyG') this.nearestGarage();
+        if ((e.code === 'Enter' || e.code === 'NumpadEnter') && !onButton) { if (this.selected) this._setWaypoint(this._isWaypoint(this.selected) ? null : this.selected); }
+        if (e.code === 'KeyF' && this.selected) this._fastTravel(this.selected);
+        if (e.code === 'Equal' || e.code === 'NumpadAdd' || e.code === 'KeyE') this._zoomAt(this.w / 2, this.h / 2, 1.35);
+        if (e.code === 'Minus' || e.code === 'NumpadSubtract' || e.code === 'KeyQ') this._zoomAt(this.w / 2, this.h / 2, 1 / 1.35);
+      }
       this.keys.add(e.code);
     });
     on(window, 'keyup', (e) => this.keys.delete(e.code));
-    this.root.querySelector('[data-close]').addEventListener('click', () => this.close());
-    this.root.querySelector('[data-nearest]').addEventListener('click', () => this.nearestGarage());
-    this.root.querySelector('[data-missions]').addEventListener('click', (e) => {
+    on(this.root.querySelector('[data-close]'), 'click', () => this.close());
+    on(this.root.querySelector('[data-nearest]'), 'click', () => this.nearestGarage());
+    on(this.root.querySelector('[data-missions]'), 'click', (e) => {
       const b = e.target.closest('[data-accept-mission]');
       if (!b || b.disabled) return;
       const sys = this.hz.systems;
@@ -539,28 +558,31 @@ export class WorldMap {
     this._filtersPop = this.root.querySelector('[data-filters-pop]');
     this._missionsPop = this.root.querySelector('[data-missions-pop]');
     this._missionsBtn = this.root.querySelector('[data-missions-btn]');
-    this.root.querySelector('[data-filters-btn]').addEventListener('click', () => {
+    on(this.root.querySelector('[data-filters-btn]'), 'click', () => {
       this.app.audio.click();
       this._missionsPop.classList.add('hidden');
       this._filtersPop.classList.toggle('hidden');
     });
-    this._missionsBtn.addEventListener('click', () => {
+    on(this._missionsBtn, 'click', () => {
       this.app.audio.click();
       this._filtersPop.classList.add('hidden');
       if (this._missionsPop.classList.contains('hidden')) this._renderMissions();
       this._missionsPop.classList.toggle('hidden');
     });
-    this.root.querySelector('[data-missions-close]').addEventListener('click', () => {
+    on(this.root.querySelector('[data-missions-close]'), 'click', () => {
       this.app.audio.click();
       this._missionsPop.classList.add('hidden');
     });
-    this.root.querySelectorAll('[data-zoom]').forEach(b => b.addEventListener('click', () => this._zoomAt(this.w / 2, this.h / 2, +b.dataset.zoom > 0 ? 1.5 : 1 / 1.5)));
-    this.root.querySelector('[data-center]').addEventListener('click', () => this.centerOnPlayer());
-    this.root.querySelectorAll('[data-filter]').forEach(b => b.addEventListener('click', () => {
+    this.root.querySelectorAll('[data-zoom]').forEach(b => on(b, 'click', () => this._zoomAt(this.w / 2, this.h / 2, +b.dataset.zoom > 0 ? 1.5 : 1 / 1.5)));
+    on(this.root.querySelector('[data-center]'), 'click', () => this.centerOnPlayer());
+    this.root.querySelectorAll('[data-filter]').forEach(b => on(b, 'click', () => {
       const id = b.dataset.filter;
       this.filters[id] = !this.filters[id];
       b.classList.toggle('on', this.filters[id]);
       this.app.audio.click();
+      this._visCache = null;
+      this.dirtyBase = true;
+      if (this.selected && !this._visibleMarkers().includes(this.selected) && this.selected.kind !== 'custom') { this.selected = null; this._renderSel(); }
       this._updateHover();
     }));
   }
@@ -633,6 +655,8 @@ export class WorldMap {
 
   // ------------------------------------------------------------ Picking & selection
   _visibleMarkers() {
+    const key = FILTERS.map(f => this.filters[f.id] ? 1 : 0).join('') + ':' + this.hz.prog.boards.length;
+    if (this._visCache && this._visKey === key) return this._visCache;
     const W = this.world, out = [];
     for (const m of W.markers) {
       const cat = markerCategory(m);
@@ -640,7 +664,13 @@ export class WorldMap {
       out.push(m);
     }
     if (this.filters.board) for (const b of W.boards) if (!this.hz.prog.boards.includes(b.id)) out.push(b);
+    this._visKey = key; this._visCache = out;
     return out;
+  }
+
+  _isWaypoint(m) {
+    const wp = this.hz.waypoint;
+    return !!wp && (wp === m || (m.kind === 'custom' && wp.kind === 'custom' && wp.idx === m.idx));
   }
 
   _pick(sx, sy) {
@@ -702,18 +732,30 @@ export class WorldMap {
     const pt = this.padMode ? { x: this.w / 2, y: this.h / 2 } : this.mouse;
     if (pt) {
       const w = this.toWorld(pt.x, pt.y);
-      this.where.textContent = coastDist(w.x, w.z) > 0 ? W.regionAt(w.x, w.z).name : 'The sea';
+      const where = coastDist(w.x, w.z) > 0 ? W.regionAt(w.x, w.z).name : 'The sea';
+      if (this.where.textContent !== where) this.where.textContent = where;
     }
     if (this.hover && pt) {
       const m = this.hover;
-      this.tip.innerHTML = `<b>${m.kind === 'custom' ? 'Waypoint' : m.name}</b><span>${this._kindName(m)}</span>${m.kind !== 'board' && m.kind !== 'custom' ? `<em>${this._discovered(m) ? this.hz.markerBest(m) : 'Undiscovered: drive near it to unlock fast travel'}</em>` : ''}`;
+      if (this._tipFor !== m) {
+        this._tipFor = m;
+        this.tip.innerHTML = `<b>${m.kind === 'custom' ? 'Waypoint' : m.name}</b><span>${this._kindName(m)}</span>${m.kind !== 'board' && m.kind !== 'custom' ? `<em>${this._discovered(m) ? this.hz.markerBest(m) : 'Undiscovered: drive near it to unlock fast travel'}</em>` : ''}`;
+      }
       this.tip.classList.remove('hidden');
-      const tx = Math.min(this.w - 260, pt.x + 18), ty = Math.max(70, pt.y - 10);
+      const tx = Math.max(8, Math.min(this.w - 260, pt.x + 18)), ty = Math.min(this.h - 96, Math.max(70, pt.y - 10));
       this.tip.style.transform = `translate(${tx}px, ${ty}px)`;
       this.canvas.style.cursor = 'pointer';
     } else {
+      this._tipFor = null;
       this.tip.classList.add('hidden');
-      if (!this.dragging) this.canvas.style.cursor = this.mouse && this._roadAt(this.mouse.x, this.mouse.y) ? 'crosshair' : 'grab';
+      if (!this.dragging && this.mouse) {
+        // road picking is the expensive part: only re-check after real movement
+        const last = this._roadCheckAt;
+        if (!last || Math.hypot(this.mouse.x - last.x, this.mouse.y - last.y) > 8) {
+          this._roadCheckAt = { ...this.mouse };
+          this.canvas.style.cursor = this._roadAt(this.mouse.x, this.mouse.y) ? 'crosshair' : 'grab';
+        }
+      } else if (!this.dragging) this.canvas.style.cursor = 'grab';
     }
   }
 
@@ -722,7 +764,7 @@ export class WorldMap {
       hub: 'Festival hub', trap: 'Speed trap', drift: 'Drift zone', zone: 'Speed zone', board: 'Bonus board', custom: m.name,
       series: 'Championship', garage: { hq: 'Garage · switch car, paint, upgrade', dealer: 'Dealership · buy cars', tuning: 'Tuning shop · upgrades' }[m.type] || 'Garage',
       event: m.track ? (m.track.kind === 'stage' ? 'Point-to-point stage' : 'Circuit race') : 'Event',
-    }[m.kind];
+    }[m.kind] || 'Place';
   }
 
   /** H6 — mission offers on the map: list + accept, so missions are playable.
@@ -739,7 +781,7 @@ export class WorldMap {
     if (this._missionsBtn) { this._missionsBtn.classList.toggle('has-active', !!active); this._missionsBtn.textContent = active ? 'Missions • Active' : 'Missions'; }
     let html = '<h4>Missions</h4>';
     if (active) {
-      html += `<div class="meta" style="margin-top:6px">Active: <b>${typeName(active.type)}</b> · ${hud ? `${hud.dist} m away · ${hud.timeLeft}s left` : ''} · reward ${active.reward} coins</div>`
+      html += `<div class="meta" style="margin-top:6px">Active: <b>${typeName(active.type)}</b> · <span data-mission-live>${hud ? `${hud.dist} m away · ${hud.timeLeft}s left` : ''}</span> · reward ${active.reward} coins</div>`
         + `<div class="meta">Follow the gold beam to the target.</div>`;
     }
     const offers = sys.getMissions();
@@ -747,6 +789,15 @@ export class WorldMap {
     for (const m of offers) {
       html += `<div class="row between" style="padding:5px 0;border-top:1px solid rgba(255,255,255,.08)"><div><b>${typeName(m.type)}</b> <span class="meta">${m.dist} m · ${m.timeLimit}s</span><div class="meta">Reward ${m.reward} coins</div></div><button class="small primary" data-accept-mission="${m.id}" ${active ? 'disabled' : ''}>Accept</button></div>`;
     }
+    // Rebuilding innerHTML every second eats clicks/focus: only rebuild when
+    // the offer set changes; the live distance/time line updates in place.
+    const sig = (active ? active.id || active.type : '') + '|' + offers.map(m => m.id).join(',');
+    if (this._missionsSig === sig && box.innerHTML) {
+      const live = box.querySelector('[data-mission-live]');
+      if (live && hud) live.textContent = `${hud.dist} m away · ${hud.timeLeft}s left`;
+      return;
+    }
+    this._missionsSig = sig;
     box.innerHTML = html;
   }
 
@@ -758,7 +809,7 @@ export class WorldMap {
       return;
     }
     const d = Math.hypot(m.x - hz.car.pos.x, m.z - hz.car.pos.z);
-    const isWp = hz.waypoint && (hz.waypoint === m || (m.kind === 'custom' && hz.waypoint.kind === 'custom' && hz.waypoint.idx === m.idx));
+    const isWp = this._isWaypoint(m);
     const route = isWp ? hz.route : (m.idx !== undefined ? this.world.route(hz.car.trackIdx, m.idx) : null);
     const fmt = (v) => v >= 1000 ? (v / 1000).toFixed(1) + ' km' : Math.round(v) + ' m';
     const region = this.world.regionAt(m.x, m.z).name;
@@ -796,6 +847,7 @@ export class WorldMap {
       this._renderMissions();
     }
     this._input(dt);
+    if (this.disposed) return;   // input closed/fast-travelled the map
     this._draw();
     this.raf = requestAnimationFrame(() => this._frame());
   }
@@ -818,8 +870,8 @@ export class WorldMap {
       const ry = Math.abs(gp.axes[3] || 0) > 0.2 ? -gp.axes[3] : 0;
       zoom = rt - lt + ry;
       const just = (b) => { const down = !!(gp.buttons[b] && gp.buttons[b].pressed); const was = this.padPrev[b]; this.padPrev[b] = down; return down && !was; };
-      if (just(0)) { this.padMode = true; this._clickAt(this.w / 2, this.h / 2, false); if (this.selected) this._setWaypoint(this.hz.waypoint === this.selected ? null : this.selected); }
-      if (just(2) && this.selected) this._fastTravel(this.selected);
+      if (just(0)) { this.padMode = true; this._clickAt(this.w / 2, this.h / 2, false); if (this.selected) this._setWaypoint(this._isWaypoint(this.selected) ? null : this.selected); }
+      if (just(2) && this.selected) { this._fastTravel(this.selected); if (this.disposed) return; }
       if (just(3)) this.centerOnPlayer();
       if (just(1) || just(8)) { this.close(); return; }
     }
@@ -954,7 +1006,7 @@ export class WorldMap {
       if (m === this.hover || m === this.selected) continue;
       this._drawMarker(ctx, m, R);
     }
-    for (const m of [this.selected, this.hover]) if (m && m.kind !== 'custom' && list.includes(m)) this._drawMarker(ctx, m, R, true);
+    for (const m of [this.selected, this.hover]) if (m && m.kind !== 'custom' && (m.kind === 'hub' || this.filters[markerCategory(m)] !== false)) this._drawMarker(ctx, m, R, true);
     // waypoint pin
     const wp = hz.waypoint;
     if (wp) {
@@ -982,14 +1034,16 @@ export class WorldMap {
   }
 
   _drawMarker(ctx, m, R, emph = false) {
-    const p = this.toScreen(m.x, m.z);
-    if (p.x < -20 || p.y < -20 || p.x > this.w + 20 || p.y > this.h + 20) return;
+    const px = this.w / 2 + (m.x - this.view.x) * this.view.scale;
+    const py = this.h / 2 + (m.z - this.view.z) * this.view.scale;
+    if (px < -20 || py < -20 || px > this.w + 20 || py > this.h + 20) return;
+    const p = { x: px, y: py };
     const hz = this.hz;
     let done = false;
     if (m.kind === 'event') done = !!hz.prog.events[m.id];
     else if (m.kind === 'trap' || m.kind === 'drift' || m.kind === 'zone') done = hz._stars((hz.prog[m.kind + 's'] || {})[m.id] || 0, m.stars) === 3;
     const locked = m.kind !== 'board' && !this._discovered(m);
-    drawMarkerIcon(ctx, p.x, p.y, m, { done, locked, selected: m === this.selected, hover: m === this.hover }, m.kind === 'board' ? R * 0.75 : (emph ? R * 1.15 : R));
+    drawMarkerIcon(ctx, p.x, p.y, m, { done, locked, selected: m === this.selected, hover: m === this.hover, noShadow: true }, m.kind === 'board' ? R * 0.75 : (emph ? R * 1.15 : R));
   }
 
   _updateScaleBar() {
@@ -1013,5 +1067,7 @@ export class WorldMap {
     this.disposed = true;
     cancelAnimationFrame(this.raf);
     for (const [el, ev, fn, opt] of this.listeners || []) el.removeEventListener(ev, fn, opt);
+    this.listeners = [];
+    if (this.host) this.host.innerHTML = '';
   }
 }

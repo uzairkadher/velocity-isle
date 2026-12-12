@@ -98,6 +98,11 @@ export class AudioSystem {
    */
   updateEngine(h, speedFrac, throttle, skid, distanceGain = 1) {
     if (!h || !this.ctx) return;
+    const clamp01 = (x) => isFinite(x) ? Math.min(1, Math.max(0, x)) : 0;
+    speedFrac = clamp01(speedFrac); throttle = clamp01(throttle);
+    distanceGain = isFinite(distanceGain) ? Math.max(0, distanceGain) : 0;
+    if (!isFinite(h.rpm)) h.rpm = 0.12;
+    if (!isFinite(h.detune) || h.detune <= 0) h.detune = 1;
     const t = this.ctx.currentTime;
     const dt = h.t ? Math.min(0.1, Math.max(0, t - h.t)) : 1 / 60;
     h.t = t;
@@ -127,7 +132,8 @@ export class AudioSystem {
    */
   updateRoad(h, speed, rough, gain = 1) {
     if (!h || !h.wind || !this.ctx) return;
-    const t = this.ctx.currentTime, v = Math.max(0, speed);
+    if (!isFinite(gain)) gain = 0;
+    const t = this.ctx.currentTime, v = isFinite(speed) ? Math.max(0, speed) : 0;
     const w = Math.max(0, (v - 8) / 62);                                  // 0 at ~30 km/h, 1 at ~250 km/h
     h.wind.gain.gain.setTargetAtTime(Math.min(1.2, w * w) * 0.05 * gain, t, 0.15);
     h.wind.filter.frequency.setTargetAtTime(350 + v * 14, t, 0.15);
@@ -171,13 +177,14 @@ export class AudioSystem {
   }
 
   stopEngines() {
+    for (const id of this._timers || []) clearTimeout(id);
+    this._timers = [];
+    const safe = (fn) => { try { fn(); } catch { /* each node guarded: one already-stopped osc must not abandon the rest */ } };
     for (const h of this.engines) {
       // the noise layers loop forever unless they are stopped too (they kept running after every race and pause)
-      try {
-        h.o1.stop(); h.o2.stop(); h.o3.stop(); h.gain.disconnect();
-        for (const l of h.layers) { l.src.stop(); l.gain.disconnect(); }
-        if (h.panner) h.panner.disconnect();
-      } catch (e) { /* ignore */ }
+      safe(() => h.o1.stop()); safe(() => h.o2.stop()); safe(() => h.o3.stop()); safe(() => h.gain.disconnect());
+      for (const l of h.layers || []) { safe(() => l.src.stop()); safe(() => l.gain.disconnect()); safe(() => l.filter?.disconnect()); }
+      if (h.panner) safe(() => h.panner.disconnect());
     }
     this.engines = [];
     this.crowd.clear();
@@ -204,7 +211,9 @@ export class AudioSystem {
   }
 
   beep(freq = 880, dur = 0.12, type = 'square', vol = 0.25) {
-    if (!this.ctx) return;
+    if (!this.ctx || !isFinite(freq) || freq <= 0) return;
+    dur = isFinite(dur) && dur > 0 ? dur : 0.12;
+    vol = isFinite(vol) ? Math.min(1, Math.max(0.001, vol)) : 0.25;
     const c = this.ctx, t = c.currentTime;
     const o = c.createOscillator(); o.type = type; o.frequency.value = freq;
     const g = c.createGain(); g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
@@ -213,21 +222,22 @@ export class AudioSystem {
 
   impact(strength = 1) {
     if (!this.ctx) return;
+    if (!isFinite(strength)) strength = 1;
     const c = this.ctx, t = c.currentTime;
     const len = 0.18;
-    const buf = c.createBuffer(1, c.sampleRate * len, c.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length);
-    const src = c.createBufferSource(); src.buffer = buf;
+    const src = c.createBufferSource(); src.buffer = this._noiseBuffer();   // reuse, with a decay envelope
+    const env = c.createGain();
+    env.gain.setValueAtTime(1, t); env.gain.exponentialRampToValueAtTime(0.001, t + len);
     const f = c.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = 500;
-    const g = c.createGain(); g.gain.value = Math.min(0.6, 0.15 + strength * 0.03);
-    src.connect(f); f.connect(g); g.connect(this.master); src.start(t);
+    const g = c.createGain(); g.gain.value = Math.min(0.6, Math.max(0, 0.15 + strength * 0.03));
+    src.connect(f); f.connect(env); env.connect(g); g.connect(this.master); src.start(t, Math.random() * 0.5); src.stop(t + len + 0.02);
   }
 
   countdown(n) { this.beep(n === 0 ? 1320 : 660, n === 0 ? 0.5 : 0.18, 'square', 0.22); }
-  lap() { this.beep(1046, 0.1, 'sine', 0.25); setTimeout(() => this.beep(1568, 0.16, 'sine', 0.25), 110); }
+  _later(fn, ms) { (this._timers ??= []).push(setTimeout(fn, ms)); }
+  lap() { this.beep(1046, 0.1, 'sine', 0.25); this._later(() => this.beep(1568, 0.16, 'sine', 0.25), 110); }
   click() { this.beep(520, 0.05, 'triangle', 0.12); }
-  finish() { [0, 120, 240, 360].forEach((d, i) => setTimeout(() => this.beep([784, 988, 1175, 1568][i], 0.25, 'triangle', 0.25), d)); }
+  finish() { [0, 120, 240, 360].forEach((d, i) => this._later(() => this.beep([784, 988, 1175, 1568][i], 0.25, 'triangle', 0.25), d)); }
 }
 
 function hashKey(k) {

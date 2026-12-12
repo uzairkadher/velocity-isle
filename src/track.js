@@ -131,7 +131,9 @@ export class Track {
       let d = b - a;
       while (d > Math.PI) d -= Math.PI * 2;
       while (d < -Math.PI) d += Math.PI * 2;
-      this.samples[i].curv = d / (SPACING * 4);
+      // Open stages clamp W at the ends, so the real span there is < 4 samples.
+      const span = this.open ? Math.max(1, W(i + 2) - W(i - 2)) : 4;
+      this.samples[i].curv = d / (SPACING * span);
     }
     this.length = N * SPACING;
     // bounds for minimap
@@ -256,6 +258,7 @@ export class Track {
 
   /** Road height under a world position (uses the nearest-sample hint for speed). */
   heightAtPos(pos, idx) {
+    idx = Math.max(0, Math.min(this.samples.length - 1, idx | 0)); // same guard as lateral/_param
     const N = this.samples.length;
     let f = Math.max(-1, Math.min(1, this._param(pos, idx)));
     // Catmull-Rom through the four surrounding samples so the height is C1-continuous
@@ -269,6 +272,7 @@ export class Track {
 
   /** Road slope (dy/ds) under a world position, interpolated between samples. */
   slopeAtPos(pos, idx) {
+    idx = Math.max(0, Math.min(this.samples.length - 1, idx | 0));
     const N = this.samples.length;
     const s = this.samples[idx];
     const f = Math.max(-1, Math.min(1, this._param(pos, idx)));

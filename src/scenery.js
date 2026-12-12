@@ -26,7 +26,7 @@ export function buildScenery(track, quality = 'high') {
   // Terrain: a height-mapped ground that hugs the road and rolls away from it, in flat
   // colour with light and dark bands across the track near the road (see bands.js)
   const terrainSize = extent + 1100;
-  const cellsN = Math.min(highQ ? 420 : 300, Math.round(terrainSize / (highQ ? 9 : 14)));
+  const cellsN = Math.min(highQ ? 420 : 200, Math.round(terrainSize / (highQ ? 9 : 20)));   // low: far fewer per-vertex height/nearest calls on phones
   const terrainGeo = new THREE.PlaneGeometry(terrainSize, terrainSize, cellsN, cellsN);
   terrainGeo.rotateX(-Math.PI / 2);
   const tp = terrainGeo.attributes.position;
@@ -49,7 +49,7 @@ export function buildScenery(track, quality = 'high') {
   const hAt = (x, z) => track.terrainHeight(x, z);
 
   // Water for coastal
-  if (th.water !== null) {
+  if (th.water != null) {
     const water = new THREE.Mesh(
       new THREE.PlaneGeometry(3000, 1400),
       new THREE.MeshStandardMaterial({ color: th.water, roughness: 0.15, metalness: 0.4, transparent: true, opacity: 0.92 })
@@ -66,7 +66,7 @@ export function buildScenery(track, quality = 'high') {
   if (th.biome) {
     const area = (extent + 500) * (extent + 500) / (1500 * 1500);
     const count = Math.round(Math.min(1600, Math.max(200, (highQ ? 420 : 160) * area)));
-    const ok = (x, z, margin) => farFromTrack(x, z, margin) && !(th.water !== null && z > b.maxZ + 60);
+    const ok = (x, z, margin) => farFromTrack(x, z, margin) && !(th.water != null && z > b.maxZ + 60);
     const positions = [];
     let tries = 0;
     while (positions.length < count && tries < count * 20) {
@@ -91,7 +91,7 @@ export function buildScenery(track, quality = 'high') {
         const near = track.nearestGlobal(x, z);
         const wall = track.samples[near.idx]?.wall ?? track.wallOffset;
         if (near.dist < wall + (tree ? 5.5 : 1.8)) continue;   // too close to another part of the track
-        if (th.water !== null && z > b.maxZ + 60) continue;
+        if (th.water != null && z > b.maxZ + 60) continue;
         (tree ? roadside : under).push([x, z, (tree ? 0.85 : 0.8) + rand() * (tree ? 0.55 : 0.9), rand() * Math.PI * 2, hAt(x, z)]);
       }
     }
@@ -161,7 +161,8 @@ const NEON = [0xff2d95, 0x00e5ff, 0x00e5c7, 0xff8a00, 0x39ff88];
  * window repeat in its texture coordinates, so they share three materials.
  */
 function addBuildings(g, boxes, rand) {
-  const winTex = [makeWindowTexture('warm'), makeWindowTexture('cool'), makeWindowTexture('mixed')];
+  if (!boxes.length) return;   // do not create textures/materials for an empty build
+  const winTex = [makeWindowTexture('warm', rand), makeWindowTexture('cool', rand), makeWindowTexture('mixed', rand)];
   for (const t of winTex) t.wrapS = t.wrapT = THREE.RepeatWrapping;
   const towerMats = winTex.map(tex => new THREE.MeshStandardMaterial({ vertexColors: true, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 1.1, roughness: 0.45, metalness: 0.25 }));
   const towers = winTex.map(() => []);
@@ -268,7 +269,7 @@ function addStreetLights(g, track, highQ) {
     head.position.set(hx, y + 7.75, hz); head.rotation.y = s.heading + Math.PI / 2; holder.add(head);
     const halo = new THREE.Sprite(haloMat); halo.position.set(hx, y + 7.6, hz); halo.scale.set(5, 5, 1); g.add(halo);
     pools.push([hx, y + 0.17, hz]);
-    if (highQ && (Math.floor(i / step) % 4 === 0)) {
+    if (highQ && (Math.floor(i / step) % 4 === 0) && pools.length <= 32) {   // cap real point lights (<=8)
       const pl = new THREE.PointLight(0xffc46b, 70, 40, 2);
       pl.position.set(hx, y + 7, hz);
       g.add(pl);
@@ -327,19 +328,19 @@ function buildGrandstand(th, rand) {
 }
 
 /** Lit windows on a dark facade; palette 'warm', 'cool' or 'mixed'. */
-function makeWindowTexture(palette = 'warm') {
+function makeWindowTexture(palette = 'warm', rand = Math.random) {
   const c = document.createElement('canvas');
   c.width = 32; c.height = 32;
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, 32, 32);
   const pick = () => {
-    const r = Math.random();
-    if (palette === 'warm') return `rgb(255,${190 + Math.random() * 60 | 0},${110 + Math.random() * 80 | 0})`;
-    if (palette === 'cool') return r < 0.8 ? `rgb(${170 + Math.random() * 60 | 0},${225 + Math.random() * 30 | 0},255)` : 'rgb(255,240,210)';
+    const r = rand();
+    if (palette === 'warm') return `rgb(255,${190 + rand() * 60 | 0},${110 + rand() * 80 | 0})`;
+    if (palette === 'cool') return r < 0.8 ? `rgb(${170 + rand() * 60 | 0},${225 + rand() * 30 | 0},255)` : 'rgb(255,240,210)';
     return r < 0.5 ? 'rgb(255,214,150)' : r < 0.75 ? 'rgb(140,230,255)' : r < 0.9 ? 'rgb(255,120,200)' : 'rgb(200,160,255)';
   };
   for (let y = 0; y < 32; y += 8) for (let x = 0; x < 32; x += 8) {
-    if (Math.random() < 0.5) { ctx.fillStyle = pick(); ctx.fillRect(x + 2, y + 2, 4, 4); }
+    if (rand() < 0.5) { ctx.fillStyle = pick(); ctx.fillRect(x + 2, y + 2, 4, 4); }
   }
   const tex = new THREE.CanvasTexture(c);
   tex.magFilter = THREE.NearestFilter;

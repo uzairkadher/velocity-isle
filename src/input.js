@@ -24,7 +24,7 @@ function computeIsTouch() {
 
 export const SCHEMES = {
   wasd: { name: 'WASD', up: ['KeyW'], down: ['KeyS'], left: ['KeyA'], right: ['KeyD'], hb: ['ShiftLeft', 'Space'], reset: ['KeyR'], nitro: ['KeyN'] },
-  arrows: { name: 'Arrow keys', up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'], hb: ['ShiftRight', 'ControlRight', 'Slash'], reset: ['Period'], nitro: ['KeyN'] },
+  arrows: { name: 'Arrow keys', up: ['ArrowUp'], down: ['ArrowDown'], left: ['ArrowLeft'], right: ['ArrowRight'], hb: ['ShiftRight', 'ControlRight', 'Slash'], reset: ['Period'], nitro: ['Comma'] },
 };
 
 /** Touch-control preferences (saved in profile.settings.touch). */
@@ -48,7 +48,7 @@ const PEDALS_W = 194, PEDALS_H = 224; // the pedal block, before scaling (see .t
 /** Fixed control options. Gamepads are added dynamically from `connectedPads()`. */
 const BASE_CONTROLS = [
   { id: 'wasd', name: 'Keyboard · WASD', scheme: 'wasd', pad: -1, keys: 'W A S D · Shift · N nitro' },
-  { id: 'arrows', name: 'Keyboard · Arrows', scheme: 'arrows', pad: -1, keys: '↑ ← ↓ → · R-Shift · N nitro' },
+  { id: 'arrows', name: 'Keyboard · Arrows', scheme: 'arrows', pad: -1, keys: '↑ ← ↓ → · R-Shift · , nitro' },
   { id: 'touch', name: 'Touch', scheme: 'none', pad: -1, keys: 'Slide to steer · pedals', touchOnly: true },
 ];
 
@@ -87,13 +87,13 @@ export function connectedPads() {
 
 /** All selectable controls right now (keyboard, touch, one entry per connected gamepad). */
 export function listControls() {
-  const pads = connectedPads().map(p => ({ id: `pad${p.index}`, name: `${p.name}`, sub: `#${p.index + 1}`, scheme: 'none', pad: p.index, keys: 'Stick · RT/LT · B' }));
+  const pads = connectedPads().map(p => ({ id: `pad${p.index}`, name: `${p.name}`, sub: `#${p.index + 1}`, scheme: 'none', pad: p.index, keys: 'Stick · RT/LT · B · LB nitro' }));
   return [...BASE_CONTROLS.slice(0, 2), ...pads, BASE_CONTROLS[2]];
 }
 
 export function getControl(id) {
   const m = /^pad(\d+)$/.exec(id || '');
-  if (m) return { id, name: `Gamepad ${+m[1] + 1}`, scheme: 'none', pad: +m[1], keys: 'Stick · RT/LT · B' };
+  if (m) return { id, name: `Gamepad ${+m[1] + 1}`, scheme: 'none', pad: +m[1], keys: 'Stick · RT/LT · B · LB nitro' };
   return BASE_CONTROLS.find(c => c.id === id) || BASE_CONTROLS[0];
 }
 export function padConnected(i) { return connectedPads().some(p => p.index === i); }
@@ -103,14 +103,15 @@ export class Input {
     this.keys = new Set();
     this.pressed = new Set();
     window.addEventListener('keydown', (e) => {
-      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT')) return;
+      if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
       if (!this.keys.has(e.code)) this.pressed.add(e.code);
       this.keys.add(e.code);
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault();
     });
     window.addEventListener('keyup', (e) => this.keys.delete(e.code));
-    window.addEventListener('blur', () => this.keys.clear());
+    window.addEventListener('blur', () => { this.keys.clear(); this.pressed.clear(); });
     this.padPressed = new Map();
+    this.padSeen = new Set(); // pads read this frame; their edge state latches in endFrame()
     const announce = () => window.dispatchEvent(new CustomEvent('controls-changed', { detail: connectedPads() }));
     window.addEventListener('gamepadconnected', (e) => { console.info('[gamepad] connected:', e.gamepad && e.gamepad.id, 'index', e.gamepad && e.gamepad.index); announce(); });
     window.addEventListener('gamepaddisconnected', (e) => { console.info('[gamepad] disconnected:', e.gamepad && e.gamepad.id); announce(); });
@@ -132,7 +133,18 @@ export class Input {
   refreshDevice() { this._isTouch = computeIsTouch(); }
 
   /** Call once per frame after consuming. */
-  endFrame() { this.pressed.clear(); this.touch.reset = false; this.touch.pause = false; }
+  endFrame() {
+    this.pressed.clear(); this.touch.reset = false; this.touch.pause = false;
+    // Latch gamepad button state once per frame, after every reader has seen
+    // the edge: the pause poll and the race/roam read in the same frame must
+    // both observe a Start/Y press (consuming it in read() ate pad reset).
+    for (const i of this.padSeen) {
+      const pad = this.gamepad(i);
+      this.padPressed.set(`${i}:start`, !!pad?.buttons[9]?.pressed);
+      this.padPressed.set(`${i}:y`, !!pad?.buttons[3]?.pressed);
+    }
+    this.padSeen.clear();
+  }
 
   justPressed(code) { return this.pressed.has(code); }
   down(code) { return this.keys.has(code); }
@@ -166,14 +178,12 @@ export class Input {
       out.throttle = Math.max(out.throttle, rt, pad.buttons[0]?.pressed ? 1 : 0);
       out.brake = Math.max(out.brake, lt, pad.buttons[2]?.pressed ? 1 : 0);
       out.handbrake = out.handbrake || !!pad.buttons[1]?.pressed || !!pad.buttons[5]?.pressed;
-      const start = !!pad.buttons[9]?.pressed;
-      const key = `${padIndex}:start`;
-      if (start && !this.padPressed.get(key)) out.pause = true;
-      this.padPressed.set(key, start);
-      const y = !!pad.buttons[3]?.pressed;
-      const keyY = `${padIndex}:y`;
-      if (y && !this.padPressed.get(keyY)) out.reset = true;
-      this.padPressed.set(keyY, y);
+      out.nitro = out.nitro || !!pad.buttons[4]?.pressed; // LB
+      // Edge vs last frame's latched state; read() must not consume it, or
+      // the first reader each frame (the pause poll) eats reset for the rest.
+      this.padSeen.add(padIndex);
+      if (pad.buttons[9]?.pressed && !this.padPressed.get(`${padIndex}:start`)) out.pause = true;
+      if (pad.buttons[3]?.pressed && !this.padPressed.get(`${padIndex}:y`)) out.reset = true;
     }
 
     if (playerIndex === 0 && this.touchVisible) {
@@ -429,6 +439,18 @@ export class Input {
   setTouchPrefs(prefs) {
     const p = this.touchPrefs = { ...TOUCH_DEFAULTS, ...(prefs || {}) };
     if (!TOUCH_LAYOUTS.includes(p.steer)) p.steer = 'drag';
+    // Corrupt save values must not invert steering or NaN the layout: clamp
+    // to the ranges the settings UI offers (ui.js sens 0.6-1.6, size 0.8-1.3).
+    p.sens = Number.isFinite(p.sens) ? Math.max(0.6, Math.min(1.6, p.sens)) : TOUCH_DEFAULTS.sens;
+    p.size = Number.isFinite(p.size) ? Math.max(0.8, Math.min(1.3, p.size)) : TOUCH_DEFAULTS.size;
+    for (const k of ['autoGas', 'swap', 'haptics', 'fullscreen', 'chosen']) p[k] = !!p[k];
+    if (p.pos && typeof p.pos === 'object' && !Array.isArray(p.pos)) {
+      const pos = {};
+      for (const [k, v] of Object.entries(p.pos)) {
+        if (Array.isArray(v) && Number.isFinite(v[0]) && Number.isFinite(v[1])) pos[k] = [Math.max(0, Math.min(1, v[0])), Math.max(0, Math.min(1, v[1]))];
+      }
+      p.pos = Object.keys(pos).length ? pos : null;
+    } else p.pos = null;
     const el = this.touchEl;
     for (const m of TOUCH_LAYOUTS) el.classList.toggle('mode-' + m, p.steer === m);
     el.classList.toggle('swap', !!p.swap);
