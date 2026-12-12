@@ -225,6 +225,28 @@ export const platform = {
   reportGameCompletedPercentage(pct) {
     callSafe('reportGameCompletedPercentage', pct);
   },
+  /**
+   * Leaderboard stub (Gate 2): submit a personal record under a game-side
+   * board key. No-op returning false on web and while PLATFORM_CONFIG has
+   * no dashboard id for the key - no invented ids, no fake rankings. When
+   * ids exist, the adapter receives (boardId, value); the CrazyGames
+   * adapter still needs its SDK call verified against the official docs
+   * before it stops being a no-op (see crazygames.js).
+   */
+  submitScore(boardKey, value) {
+    if (typeof boardKey !== 'string' || !boardKey || !Number.isFinite(value)) return false;
+    const id = PLATFORM_CONFIG.leaderboardIds?.[boardKey];
+    if (typeof id !== 'string' || !id) return false;
+    try { return call('submitScore', id, value) === true; } catch { return false; }
+  },
+  /** Leaderboard stub: null on web / unconfigured boards (never fake rows). */
+  getLeaderboard(boardKey) {
+    if (typeof boardKey !== 'string' || !boardKey) return null;
+    const id = PLATFORM_CONFIG.leaderboardIds?.[boardKey];
+    if (typeof id !== 'string' || !id) return null;
+    try { return call('getLeaderboard', id) ?? null; } catch { return null; }
+  },
+  leaderboard(boardKey) { return this.getLeaderboard(boardKey); },
   /** A mid-session sign-in (the SDK reloads the page on logout). */
   onLogin(cb) {
     if (!initDone) { queuedListeners.push(['onLogin', cb]); return; }

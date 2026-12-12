@@ -123,6 +123,9 @@ export function createWebPlatform(hooks = {}) {
     },
     /** AUD6-INFO-10: no portal on plain web, so no completion to report. */
     reportGameCompletedPercentage() {},
+    /** No portal boards on plain web: local records only. */
+    submitScore() { return false; },
+    getLeaderboard() { return null; },
     /** No sign-in on plain web. */
     onLogin() {},
     onMute() {},

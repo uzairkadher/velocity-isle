@@ -551,6 +551,16 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
       playing = false;
     },
     happytime: () => guard(() => sdk.game.happytime()),
+    /**
+     * Leaderboards: deliberately a guarded no-op. No board ids exist yet
+     * (PLATFORM_CONFIG.leaderboardIds is empty, so platform/index.js never
+     * even calls this), and the SDK leaderboard call shape has not been
+     * verified against the official CrazyGames docs in this repo. Owner
+     * step: create boards in the dashboard, supply ids in config, verify
+     * the SDK shape, then implement the real call here. Do not invent it.
+     */
+    submitScore() { return false; },
+    getLeaderboard() { return null; },
 
     // AUD5-INFO-01: return the outcome so callers can tell whether the ad
     // ran (true), failed or was skipped (false) — it used to swallow it.
