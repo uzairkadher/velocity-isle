@@ -10,36 +10,57 @@
 //  - Everything cross-origin (Google Fonts, CrazyGames SDK): never cached here;
 //    the browser's own HTTP cache handles those.
 //
-// The cache name bumps with every ?v= deploy (v7 now). Registration is in
+// The cache name bumps with every ?v= deploy (v8 now). Registration is in
 // main.js (after the menu shows) and is best-effort: if it fails, the game
 // works exactly as before, just without the offline cache.
-const CACHE = 'velocity-isle-v7';
+const CACHE = 'velocity-isle-v8';
 const CORE = [
   './',
   './index.html',
-  './style.css?v=7',
-  './dist/main.js?v=7',
+  './style.css?v=8',
+  './dist/main.js?v=8',
   './vendor/three.module.js',
   './site.webmanifest',
 ];
 
+// The entries the game cannot boot offline without. Derived from CORE so a
+// version bump only has to update CORE/CACHE above.
+const CRITICAL = CORE.filter((u) => u.endsWith('index.html') || u.includes('style.css') || u.includes('dist/main.js'));
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     // Per-item: one missing file (e.g. no manifest in a portal zip) must not
-    // reject the whole precache and leave an empty core cache.
+    // reject the whole precache and leave an empty core cache. But a worker
+    // whose critical precache failed (transiently broken deploy) must not
+    // activate over the previous working one: it waits instead, and the old
+    // worker/cache keep serving until a good deploy arrives. A first-ever
+    // install has no incumbent, so it activates regardless.
     caches.open(CACHE)
-      .then((cache) => Promise.all(CORE.map((u) => cache.add(u).catch(() => {}))))
+      .then((cache) => Promise.all(CORE.map((u) => cache.add(u).then(() => true, () => false))))
+      .then((results) => {
+        const criticalOk = CRITICAL.every((u) => results[CORE.indexOf(u)]);
+        if (criticalOk) return self.skipWaiting();
+      })
       .catch(() => {})
-      .then(() => self.skipWaiting())
   );
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys()
-      // Cache Storage is origin-wide: only delete THIS game's old caches,
-      // never other apps'/games' caches sharing the origin.
-      .then((keys) => Promise.all(keys.filter((k) => k.startsWith('velocity-isle-') && k !== CACHE).map((k) => caches.delete(k))))
+    // Only delete the previous cache once this cache actually holds the
+    // critical entries; otherwise keep it as the offline fallback (fetch
+    // matching is by exact versioned URL, so it cannot serve stale files
+    // to a new page).
+    caches.open(CACHE)
+      .then((cache) => Promise.all(CRITICAL.map((u) => cache.match(u))))
+      .then((hits) => {
+        if (!hits.every(Boolean)) return undefined;
+        return caches.keys()
+          // Cache Storage is origin-wide: only delete THIS game's old caches,
+          // never other apps'/games' caches sharing the origin.
+          .then((keys) => Promise.all(keys.filter((k) => k.startsWith('velocity-isle-') && k !== CACHE).map((k) => caches.delete(k))));
+      })
+      .catch(() => {})
       .then(() => self.clients.claim())
   );
 });
@@ -57,17 +78,24 @@ self.addEventListener('fetch', (event) => {
   // Local development / other hosts: match by path suffix instead of the repo prefix.
   const isAsset = isVersionedAsset || path.includes('/dist/') || path.includes('/vendor/') || path.includes('/assets/') || path.includes('style.css');
   if (isDoc && !isAsset) {
-    // Documents: network first, cache fallback.
-    const net = fetch(request).then((res) => {
+    // Documents: network first, cache fallback — on a network failure AND on
+    // an error response (a transient 500 must not replace a cached game).
+    // The cached index is only a fallback for the game document itself, not
+    // for other pages (an offline showroom.html must not serve the game).
+    const cachedDoc = async () =>
+      (await caches.match(request, { ignoreSearch: true })) ||
+      (path.endsWith('/') || path.endsWith('/index.html') || (request.mode === 'navigate' && !path.endsWith('.html'))
+        ? caches.match('./index.html', { ignoreSearch: true })
+        : undefined);
+    const net = fetch(request).then(async (res) => {
       if (res && res.ok) {   // never cache an error page as the offline fallback
         const copy = res.clone();
         event.waitUntil(caches.open(CACHE).then((c) => c.put(request, copy)).catch(() => {}));
+        return res;
       }
-      return res;
+      return (await cachedDoc()) || res;
     });
-    event.respondWith(net.catch(async () =>
-      (await caches.match(request, { ignoreSearch: true })) ||
-      caches.match('./index.html', { ignoreSearch: true })));
+    event.respondWith(net.catch(async () => (await cachedDoc()) || Response.error()));
     return;
   }
   if (isAsset) {
@@ -87,14 +115,19 @@ self.addEventListener('fetch', (event) => {
     }));
     return;
   }
-  // Other same-origin GETs (manifest, icons): serve the precache, else network.
+  // Other same-origin GETs (manifest, icons): stale-while-revalidate, so an
+  // update without a cache-name bump still lands on the next load.
   event.respondWith(
-    caches.match(request, { ignoreSearch: true }).then((hit) => hit || fetch(request).then((res) => {
-      if (res && res.ok) {
-        const copy = res.clone();
-        event.waitUntil(caches.open(CACHE).then((c) => c.put(request, copy)).catch(() => {}));
-      }
-      return res;
-    }))
+    caches.match(request, { ignoreSearch: true }).then((hit) => {
+      const fetched = fetch(request).then((res) => {
+        if (res && res.ok) {
+          const copy = res.clone();
+          event.waitUntil(caches.open(CACHE).then((c) => c.put(request, copy)).catch(() => {}));
+        }
+        return res;
+      });
+      if (hit) { event.waitUntil(fetched.catch(() => {})); return hit; }
+      return fetched;
+    })
   );
 });

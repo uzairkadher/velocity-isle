@@ -6,7 +6,10 @@
        module graph and the SDK load. The platform layer measures loadingStart against
        it, so the loading measurement covers startup instead of starting at App boot. -->
   <script>window.__viBootT0 = performance.now();</script>
-  <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover" />
+  <!-- No user-scalable=no: pinch zoom stays available in menus/About (WCAG 1.4.4).
+       Driving surfaces set touch-action:none in style.css, and body uses
+       touch-action:manipulation, so double-tap zoom cannot interfere with play. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Velocity Isle – Free 3D Racing Game in Your Browser (No Download)</title>
   <meta name="description" content="Free 3D car racing game you play in your browser, no download. Open-world free roam, 16 circuits, 2-player split screen, drifting and touch controls." />
   <link rel="canonical" href="https://uzairkadher.github.io/velocity-isle/" />
@@ -50,17 +53,38 @@
   <!-- ?v= bump on every deploy: the entry files are the ones a phone browser
        can hold past GitHub Pages' 10-minute cache, so a new version forces a
        fresh fetch of the CSS and the module graph's root (see FIX2-REPORT). -->
-  <link rel="stylesheet" href="./style.css?v=7" />
+  <link rel="stylesheet" href="./style.css?v=8" />
   <!-- without JavaScript the loading screen would never clear: show the About section instead -->
-  <noscript><style>#loading { display: none; }</style></noscript>
+  <noscript><style>#loading { display: none; } #about { display: block !important; }</style></noscript>
   <script type="importmap">
     { "imports": { "three": "./vendor/three.module.js", "three/addons/": "./vendor/addons/" } }
   </script>
   <link rel="modulepreload" href="./vendor/three.module.js" />
-  <link rel="modulepreload" href="./dist/main.js?v=7" />
-  <!-- CrazyGames SDK v3: async so it never blocks the page. The platform layer in
-       src/platform/ uses it on CrazyGames and falls back to the web platform elsewhere. -->
-  <script async src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
+  <link rel="modulepreload" href="./dist/main.js?v=8" />
+  <!-- CrazyGames SDK v3: requested ONLY where it can be usable — a crazygames.com
+       host, a page embedded by CrazyGames (referrer), localhost (the SDK's local
+       demo environment), or an explicit ?platform=crazygames / ?useLocalSdk=true.
+       On the plain web build no SDK request is made at all. The injected tag is
+       async so it never blocks the page; src/platform/ falls back to web if the
+       SDK is missing, blocked or reports the disabled environment. -->
+  <script>
+    (function () {
+      try {
+        var q = new URLSearchParams(location.search);
+        if (q.get('platform') === 'web') return;
+        var host = location.hostname;
+        var refHost = '';
+        try { refHost = document.referrer ? new URL(document.referrer).hostname : ''; } catch (e) { /* opaque referrer */ }
+        var onPortal = /(^|\.)crazygames\.com$/.test(host) || /(^|\.)crazygames\.com$/.test(refHost);
+        var local = host === 'localhost' || host === '127.0.0.1';
+        if (!onPortal && !local && q.get('platform') !== 'crazygames' && q.get('useLocalSdk') !== 'true') return;
+        var s = document.createElement('script');
+        s.async = true;
+        s.src = 'https://sdk.crazygames.com/crazygames-sdk-v3.js';
+        document.head.appendChild(s);
+      } catch (e) { /* no SDK: the web platform is used */ }
+    })();
+  </script>
   <script type="application/ld+json">
   {
     "@context": "https://schema.org",
@@ -109,7 +133,9 @@
     <h1 class="logo">VELOCITY <span>ISLE</span></h1>
     <p class="tagline">Free 3D car racing game in your browser</p>
     <div class="bar" aria-hidden="true"></div>
-    <div class="sub" role="status">Loading engine…</div>
+    <!-- No role=status here: the percentage text changes per resource and would
+         chatter in a screen reader. The play-loading phase line keeps role=status. -->
+    <div class="sub">Loading engine…</div>
     <div class="skel-wrap" aria-hidden="true">
       <div class="skel row"><span class="skel"></span><span class="skel"></span></div>
       <div class="skel btn"></div>
@@ -136,8 +162,8 @@
        lands for 8 s it says so instead of looking stuck. -->
   <script>
     (function () {
-      var TOTAL = 270312; // PERF-TOTAL: expected menu wire bytes (gzipped JS+CSS); updated by tools/build-dist.mjs
-      var loaded = 0, lastName = '', stallTimer = null;
+      var TOTAL = 275837; // PERF-TOTAL: expected menu wire bytes (gzipped JS+CSS); updated by tools/build-dist.mjs
+      var loaded = 0, lastName = '', stallTimer = null, lastProgressAt = Date.now(), bootStartAt = Date.now();
       var sub = document.querySelector('#loading .sub');
       function fmt(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.round(n / 1024) + ' KB'; }
       function render() {
@@ -156,6 +182,7 @@
             var name = (e.name.split('/').pop() || '').split('?')[0];
             if (name) lastName = name;
           }
+          lastProgressAt = Date.now();
           render(); armStall();
         });
         po.observe({ type: 'resource', buffered: true });
@@ -164,8 +191,13 @@
       window.__viLoadDone = function () { try { po.disconnect(); } catch (e) {} clearTimeout(stallTimer); clearTimeout(watchdog); };
       // Boot watchdog: if the module graph never runs (old Safari import maps,
       // a stale/missing dist file), say so instead of loading forever.
-      var watchdog = setTimeout(function () {
+      var watchdog = setTimeout(function checkBoot() {
         if (window.__viBooted || !document.getElementById('loading')) return;
+        // Slow-but-working boots (resources still landing, or the module graph
+        // already running) get more time instead of a false failure message;
+        // a genuinely hung boot still reports, by 60 s at the latest.
+        var progressing = Date.now() - lastProgressAt < 10000 || window.__viModuleStarted;
+        if (progressing && Date.now() - bootStartAt < 60000) { watchdog = setTimeout(checkBoot, 5000); return; }
         if (sub) sub.textContent = 'Velocity Isle could not start. Please reload the page, or try a current version of Chrome, Edge, Firefox or Safari.';
       }, 20000);
     })();
@@ -173,7 +205,9 @@
 
   <!-- About the game: plain HTML so it works without JavaScript; the game moves it behind the
        "About Velocity Isle" button on the main menu (see UI.initAbout in src/ui.js). -->
-  <section id="about" aria-labelledby="about-title">
+  <!-- hidden until the menu opens it: its links must not be tabbable behind the
+       loading overlay. The noscript style in <head> unhides it without JS. -->
+  <section id="about" class="hidden" aria-labelledby="about-title">
     <div class="about-panel">
       <noscript>
         <p class="notice">Velocity Isle needs JavaScript and WebGL to run. Please enable JavaScript (or use a
@@ -251,6 +285,6 @@
     </div>
   </section>
 
-  <script type="module" src="./dist/main.js?v=7"></script>
+  <script type="module" src="./dist/main.js?v=8"></script>
 </body>
 </html>

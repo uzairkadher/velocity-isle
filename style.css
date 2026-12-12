@@ -31,6 +31,7 @@
   --bad: #ff6b1a;
   --scrim: #0a141a;
   font-family: "Instrument Sans", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  color-scheme: dark;   /* dark scrollbars/form controls to match the UI */
 }
 
 * { box-sizing: border-box; }
@@ -38,7 +39,7 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); c
 /* No text selection or callout anywhere in the game: on touch screens a
  * long-press must not select UI text or open the magnifier. The only text
  * field (driver names in race setup) is exempted below. */
-body { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+body { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; } /* manipulation: pinch zoom stays, double-tap zoom cannot fire in menus */
 input[type="text"] { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
 canvas#game { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
 .hidden { display: none !important; }
@@ -57,7 +58,7 @@ canvas#game { position: fixed; inset: 0; width: 100%; height: 100%; display: blo
 
 /* ---------- UI Layer ---------- */
 #ui-layer { position: fixed; inset: 0; z-index: 20; pointer-events: none; }
-.screen { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: auto; overflow: auto; padding: 24px; }
+.screen { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: auto; overflow: auto; padding: max(24px, env(safe-area-inset-top, 0px)) max(24px, env(safe-area-inset-right, 0px)) max(24px, env(safe-area-inset-bottom, 0px)) max(24px, env(safe-area-inset-left, 0px)); }
 .screen.transparent { background: transparent; }
 .screen:not(.transparent) { background: rgba(10, 20, 26, 0.5); }
 .screen.empty { display: none; }
@@ -108,10 +109,16 @@ select, input[type=text], input[type=range] { font: inherit; color: var(--text);
 select option { color: #111; }
 input[type=range] { padding: 0; accent-color: var(--accent); }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; }
-.chip { padding: 8px 12px; border-radius: 12px; border: 1px solid var(--panel-border); background: rgba(255,255,255,.04); font-size: 14px; font-weight: 600; cursor: pointer; }
+.chip { position: relative; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--panel-border); background: rgba(255,255,255,.04); font-size: 14px; font-weight: 600; cursor: pointer; }
+/* Enlarged hit area without enlarging the visual (button-fit layout is
+   deliberate): chips/swatches gain ~8-10 px of tappable height/width. Full
+   44 px would overlap neighbouring swatches in the tight colour rows. */
+.chip::after { content: ''; position: absolute; inset: -4px 0; }
+.swatch::after { content: ''; position: absolute; inset: -5px; border-radius: 50%; }
+.chip:focus-visible, .swatch:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .chip.active { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .chip.disabled { opacity: .4; cursor: not-allowed; }
-.swatch { width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+.swatch { position: relative; flex: none; width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
 .swatch.active { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .card { background: var(--surface-low); border: 1px solid var(--panel-border); border-radius: 16px; padding: 16px; }
@@ -147,10 +154,10 @@ kbd { font-family: "Instrument Sans", sans-serif; font-weight: 700; background: 
 #hud-divider.vertical { top: 0; bottom: 0; left: calc(50% - 2px); width: 4px; }
 #hud-divider.horizontal { left: 0; right: 0; top: calc(50% - 2px); height: 4px; }
 
-.hud .top-left { position: absolute; top: 16px; left: 16px; display: flex; flex-direction: column; gap: 6px; }
-.hud .top-right { position: absolute; top: 16px; right: 16px; text-align: right; }
-.hud .bottom-right { position: absolute; bottom: 20px; right: 20px; text-align: right; }
-.hud .bottom-left { position: absolute; bottom: 20px; left: 20px; }
+.hud .top-left { position: absolute; top: max(16px, env(safe-area-inset-top, 0px)); left: max(16px, env(safe-area-inset-left, 0px)); display: flex; flex-direction: column; gap: 6px; }
+.hud .top-right { position: absolute; top: max(16px, env(safe-area-inset-top, 0px)); right: max(16px, env(safe-area-inset-right, 0px)); text-align: right; }
+.hud .bottom-right { position: absolute; bottom: max(20px, env(safe-area-inset-bottom, 0px)); right: max(20px, env(safe-area-inset-right, 0px)); text-align: right; }
+.hud .bottom-left { position: absolute; bottom: max(20px, env(safe-area-inset-bottom, 0px)); left: max(20px, env(safe-area-inset-left, 0px)); }
 .hud .pos { font-family: "Lexend", "Instrument Sans", sans-serif; font-size: 56px; font-weight: 800; font-style: italic; line-height: 1; text-shadow: 0 4px 16px rgba(0,0,0,.6); }
 .hud .pos .of { font-size: 18px; font-weight: 600; font-style: normal; color: rgba(255,255,255,.7); margin-left: 8px; vertical-align: baseline; }
 .hud .lap { font-size: 18px; font-weight: 700; text-shadow: 0 2px 8px rgba(0,0,0,.6); }
@@ -180,7 +187,7 @@ kbd { font-family: "Instrument Sans", sans-serif; font-weight: 700; background: 
 .hud.half-left .minimap, .hud.half-right .minimap { width: 110px; height: 110px; }
 .hud.half-top .minimap, .hud.half-bottom .minimap { width: 110px; height: 110px; left: 20px; bottom: 16px; transform: none; }
 .hud.half-top .bottom-left, .hud.half-bottom .bottom-left { left: 140px; }
-.hud .standings { position: absolute; top: 16px; right: 16px; font-size: 13px; background: rgba(10,20,26,.55); border-radius: 12px; padding: 6px 10px; font-variant-numeric: tabular-nums; }
+.hud .standings { position: absolute; top: max(16px, env(safe-area-inset-top, 0px)); right: max(16px, env(safe-area-inset-right, 0px)); font-size: 13px; background: rgba(10,20,26,.55); border-radius: 12px; padding: 6px 10px; font-variant-numeric: tabular-nums; }
 .hud .standings div { display: flex; gap: 8px; }
 .hud .standings div.me { color: var(--accent-2); font-weight: 700; }
 .hud .standings div span:first-child { width: 20px; text-align: right; color: var(--muted); }
@@ -201,7 +208,7 @@ kbd { font-family: "Instrument Sans", sans-serif; font-weight: 700; background: 
 
 .progress { height: 10px; background: rgba(255,255,255,.08); border-radius: 12px; overflow: hidden; }
 .progress i { display: block; height: 100%; background: var(--accent); }
-.toast { pointer-events: none; position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--panel-border); padding: 12px 18px; border-radius: 12px; z-index: 40; font-weight: 600; animation: fadein .3s; }
+.toast { pointer-events: none; position: fixed; bottom: max(24px, env(safe-area-inset-bottom, 0px)); left: 50%; transform: translateX(-50%); background: var(--panel); border: 1px solid var(--panel-border); padding: 12px 18px; border-radius: 12px; z-index: 40; font-weight: 600; animation: fadein .3s; }
 /* Ad-request veil: blocks the results screen while a midgame ad request is
  * pending, so the player cannot click through while the platform decides.
  * Above the panels (z 20) and the About overlay (z 30), below toasts (z 40). */
@@ -312,11 +319,11 @@ kbd { display: inline-block; line-height: 1.3; margin: 0; }
 
 /* reset / pause / full screen: small and out of the thumbs' reach so they are never hit by
    accident. Races: either side of the minimap at the top. Free roam: in a row with MAP. */
-.tc-sys { position: absolute; top: 8px; left: calc(50% + 66px); display: flex; gap: 8px; pointer-events: auto; }
+.tc-sys { position: absolute; top: max(8px, env(safe-area-inset-top, 0px)); left: calc(50% + 66px); display: flex; gap: 8px; pointer-events: auto; }
 .tc-fs { position: absolute; top: 8px; right: calc(50% + 66px); pointer-events: auto; }
 #touch-controls.roam .tc-sys { left: auto; top: 46px; right: calc(var(--edge) + 72px); }
 #touch-controls.roam .tc-fs { top: 46px; right: calc(var(--edge) + 176px); }
-.tc-btn { width: 44px; height: 40px; padding: 0; justify-content: center; border-radius: 12px; font-size: 16px; background: rgba(10,20,26,.6); border: 1px solid rgba(255,255,255,.3); touch-action: none; }
+.tc-btn { width: 44px; height: 44px; min-height: 44px; padding: 0; justify-content: center; border-radius: 12px; font-size: 16px; background: rgba(10,20,26,.6); border: 1px solid rgba(255,255,255,.3); touch-action: none; }
 .tc-btn.on { background: rgba(255,255,255,.4); }
 .tc-btn:hover { transform: none; }
 
@@ -548,7 +555,7 @@ button.roam { border-color: rgba(0,229,199,.35); }
 .hz-mode { font-size: 11px; letter-spacing: .25em; text-transform: uppercase; color: rgba(255,255,255,.75); }
 .hz-region { font-size: 30px; font-weight: 900; font-style: italic; line-height: 1.1; }
 .hz-road { font-size: 14px; color: rgba(255,255,255,.8); min-height: 18px; }
-.hz-top-right { position: absolute; top: 16px; right: 16px; text-align: right; text-shadow: 0 2px 8px rgba(0,0,0,.6); transition: opacity .6s; }
+.hz-top-right { position: absolute; top: max(16px, env(safe-area-inset-top, 0px)); right: max(16px, env(safe-area-inset-right, 0px)); text-align: right; text-shadow: 0 2px 8px rgba(0,0,0,.6); transition: opacity .6s; }
 .hz-top-right.quiet { opacity: .4; }
 .hz-level { font-size: 14px; letter-spacing: .15em; font-weight: 800; }
 .hz-level b { font-size: 22px; color: var(--accent-2); }
@@ -560,7 +567,7 @@ button.roam { border-color: rgba(0,229,199,.35); }
 .hz-gain { position: absolute; right: 4px; top: 100%; margin-top: 2px; font-style: normal; font-weight: 800; font-size: 14px; color: var(--good); opacity: 0; white-space: nowrap; }
 .hz-gain.pop { animation: gainpop 1.8s ease-out; }
 @keyframes gainpop { 0% { opacity: 0; transform: translateY(-4px); } 12% { opacity: 1; transform: translateY(0); } 70% { opacity: 1; } 100% { opacity: 0; transform: translateY(8px); } }
-.hz-guide { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); width: min(560px, calc(100% - 32px)); display: flex; gap: 12px; align-items: center; background: rgba(10,20,26,.88); border: 1px solid var(--panel-border); border-radius: 12px; padding: 10px 14px; pointer-events: auto; animation: fadein .3s; text-shadow: none; }
+.hz-guide { position: absolute; top: max(16px, env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); width: min(560px, calc(100% - 32px)); display: flex; gap: 12px; align-items: center; background: rgba(10,20,26,.88); border: 1px solid var(--panel-border); border-radius: 12px; padding: 10px 14px; pointer-events: auto; animation: fadein .3s; text-shadow: none; }
 .hz-guide > div { flex: 1; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: rgba(255,255,255,.85); }
 .hz-guide b { font-size: 15px; color: #fff; }
 .hz-guide button { flex: none; font-size: 11px; padding: 5px 9px; }
@@ -577,8 +584,8 @@ button.roam { border-color: rgba(0,229,199,.35); }
 .hz-waypoint .info { font-size: 12px; color: rgba(255,255,255,.75); }
 .hz-waypoint .info b { color: #fff; }
 @media (max-width: 760px) { .hz-radar { width: 170px; height: 170px; } .hz-waypoint { bottom: 204px; min-width: 0; } }
-.hz-prompt { position: absolute; bottom: 110px; left: 50%; transform: translateX(-50%); background: rgba(10,20,26,.7); border: 1px solid rgba(255,107,26,.6); border-radius: 12px; padding: 10px 16px; font-size: 16px; white-space: nowrap; animation: fadein .3s; }
-.hz-live { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); display: flex; align-items: baseline; gap: 10px; padding: 4px 16px; border-radius: 12px; background: rgba(10,20,26,.85); border: 1px solid rgba(255,107,26,.45); white-space: nowrap; }
+.hz-prompt { position: absolute; bottom: 110px; left: 50%; transform: translateX(-50%); background: rgba(10,20,26,.7); border: 1px solid rgba(255,107,26,.6); border-radius: 12px; padding: 10px 16px; font-size: 16px; white-space: normal; text-align: center; max-width: calc(100% - 32px); animation: fadein .3s; }
+.hz-live { position: absolute; top: max(16px, env(safe-area-inset-top, 0px)); left: 50%; transform: translateX(-50%); display: flex; align-items: baseline; gap: 10px; padding: 4px 16px; border-radius: 12px; background: rgba(10,20,26,.85); border: 1px solid rgba(255,107,26,.45); white-space: nowrap; max-width: calc(100% - 32px); overflow: hidden; }
 .hz-live.hidden { display: none; }
 .hz-live .label { font-size: 11px; letter-spacing: .25em; color: var(--accent-2); font-weight: 800; }
 .hz-live .score { font-size: 24px; font-weight: 900; font-style: italic; font-variant-numeric: tabular-nums; }
@@ -636,7 +643,7 @@ button.roam { border-color: rgba(0,229,199,.35); }
 .hzmap-chip.on { opacity: 1; border-color: rgba(255,255,255,.35); }
 .hzmap-chip canvas { width: 22px; height: 22px; }
 .hzmap-zoom { position: absolute; right: 16px; bottom: 40px; display: flex; flex-direction: column; gap: 6px; }
-.hzmap-zoom button { width: 40px; height: 40px; padding: 0; border-radius: 12px; background: rgba(10,20,26,.9); justify-content: center; align-items: center; text-align: center; line-height: 0; }
+.hzmap-zoom button { width: 44px; height: 44px; min-height: 44px; padding: 0; border-radius: 12px; background: rgba(10,20,26,.9); justify-content: center; align-items: center; text-align: center; line-height: 0; }
 .hzmap-zoom button:hover:not(:disabled) { transform: none; }
 .hzmap-zoom button svg { display: block; flex: none; }
 .hzmap-scale { position: absolute; left: 20px; bottom: 44px; font-size: 12px; font-weight: 700; color: #fff; text-shadow: 0 1px 3px #000; }
@@ -674,7 +681,7 @@ button.roam { border-color: rgba(0,229,199,.35); }
 .hz-xptext { font-size: 11px; color: rgba(255,255,255,.75); margin: -2px 0 6px; font-variant-numeric: tabular-nums; }
 
 /* ---------- About (static HTML in index.html; an overlay opened from the main menu) ---------- */
-#about { position: fixed; inset: 0; z-index: 30; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 24px 16px; background: rgba(10, 20, 26, .92); }
+#about { position: fixed; inset: 0; z-index: 30; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: max(24px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(24px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); background: rgba(10, 20, 26, .92); }
 #about .about-panel { max-width: 720px; margin: 0 auto; background: var(--panel); border: 1px solid var(--panel-border); border-radius: 16px; padding: 28px 32px; line-height: 1.6; }
 #about h2 { margin: 0 0 12px; font-family: "Lexend", "Instrument Sans", sans-serif; font-size: 32px; font-weight: 800; font-style: italic; letter-spacing: -.25px; }
 #about h3 { margin: 26px 0 10px; font-size: 14px; text-transform: uppercase; letter-spacing: .15em; color: var(--muted); }
@@ -703,7 +710,7 @@ button.roam { border-color: rgba(0,229,199,.35); }
 /* ---------- Garages: menus over the 3D room (src/garage3d.js) ---------- */
 body.in-garage #hud-layer { display: none; }
 .screen.garage3d { padding: 0; overflow: hidden; display: block; pointer-events: none; }
-.gx { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); grid-template-rows: auto 1fr auto; gap: 0 24px; padding: 18px 22px; }
+.gx { position: absolute; inset: 0; display: grid; grid-template-columns: minmax(300px, 380px) minmax(0, 1fr); grid-template-rows: auto 1fr auto; gap: 0 24px; padding: max(18px, env(safe-area-inset-top, 0px)) max(22px, env(safe-area-inset-right, 0px)) max(18px, env(safe-area-inset-bottom, 0px)) max(22px, env(safe-area-inset-left, 0px)); }
 .gx > * { pointer-events: auto; }
 .gx-top { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: flex-start; pointer-events: none; text-shadow: 0 2px 10px rgba(10,20,26,.6); }
 .gx-top h2 { margin: 2px 0 0; font-size: 26px; font-weight: 800; }
@@ -746,7 +753,7 @@ body.in-garage #hud-layer { display: none; }
    A landscape phone keeps the desktop side panel instead — a 44vh sheet there is
    ~170 px tall and hides the upgrade buttons (see the landscape block below). */
 @media (max-width: 900px) and (min-height: 521px), (max-width: 560px) and (max-height: 520px) {
-  .gx { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto auto; padding: 12px max(12px, env(safe-area-inset-right, 0px)) 12px max(12px, env(safe-area-inset-left, 0px)); }
+  .gx { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr auto auto; padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); }
   .gx-top h2 { font-size: 20px; }
   .gx-side { grid-row: 4; max-height: 46vh; max-height: 46dvh; margin-top: 8px; padding: 14px 16px; display: flex; flex-direction: column; }
   /* on a phone the sheet holds only the actions (paint, respray, buy, upgrades):
@@ -774,7 +781,7 @@ body.in-garage #hud-layer { display: none; }
    paint + all four upgrades fit in the ~320 px of panel height. The grid
    columns stay as the base lays them out (panel left, 3D + strip right). */
 @media (max-height: 520px) and (min-width: 561px) {
-  .gx { grid-template-columns: minmax(280px, 320px) minmax(0, 1fr); gap: 0 14px; padding: 10px 14px; }
+  .gx { grid-template-columns: minmax(280px, 320px) minmax(0, 1fr); gap: 0 14px; padding: max(10px, env(safe-area-inset-top, 0px)) max(14px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left, 0px)); }
   .gx-top h2 { font-size: 20px; }
   .gx-side { margin-top: 8px; padding: 8px 14px; }
   .gx-head h1 { font-size: 20px; }
@@ -812,7 +819,7 @@ body.in-garage #hud-layer { display: none; }
    and pause menu go two-column so every button fits without scrolling, and the main action of a
    screen (Drive, Start race, Start driving) stays pinned to the bottom of its panel. */
 @media (max-height: 500px) {
-  .screen { padding: 8px max(12px, env(safe-area-inset-right, 0px)) 8px max(12px, env(safe-area-inset-left, 0px)); }
+  .screen { padding: max(8px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(8px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); }
   .panel { padding: 14px 18px; border-radius: 14px; max-height: calc(100vh - 16px); max-height: calc(100dvh - 16px); }
   .panel h1 { font-size: 26px; }
   .panel h2 { font-size: 20px; margin-bottom: 8px; }
@@ -999,7 +1006,7 @@ body.in-garage #touch-controls { display: none; }
   /* garage: the Drive button stays one line */
   .gx-actions .primary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 14px; }
   /* narrow phones: tighter outer padding buys every screen ~24 px of room */
-  .screen { padding: 16px; }
+  .screen { padding: max(16px, env(safe-area-inset-top, 0px)) max(16px, env(safe-area-inset-right, 0px)) max(16px, env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px)); }
   .panel { padding: 16px; }
   #about .about-backbar { margin: -16px -16px 12px; padding: 8px 16px; }
   .layout-card svg { max-height: 18px; }
@@ -1025,7 +1032,7 @@ body.in-garage #touch-controls { display: none; }
 
 /* ---------- Very small phones: garage swatches fit one row, menu tighter ---------- */
 @media (max-width: 380px) {
-  .screen { padding: 12px; }
+  .screen { padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px)); }
   .panel { max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); }
   .touch-fields .layout-help { display: none; }
   .rs-colors { gap: 2px; }
@@ -1148,3 +1155,18 @@ body.in-garage #touch-controls { display: none; }
 .legal h3 { margin: 22px 0 8px; font-size: 15px; text-transform: uppercase; letter-spacing: .15em; color: var(--muted); }
 .legal h3:first-of-type { margin-top: 14px; }
 .legal p { margin: 0 0 10px; }
+
+/* Reduced motion: neutralise every animation/transition (countdown pop, ad
+   spinner, toasts, guide/gain fades, button scale), not just the loading bar
+   and skeletons above. Near-zero durations keep end states correct. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+    scroll-behavior: auto !important;
+  }
+  /* The coin-gain label is timed by its animation: keep the fade, drop the rise. */
+  .hz-gain.pop { animation: gainfade 1.8s ease-out !important; }
+  @keyframes gainfade { 0% { opacity: 0; } 12% { opacity: 1; } 70% { opacity: 1; } 100% { opacity: 0; } }
+}
