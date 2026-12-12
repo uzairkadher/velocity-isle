@@ -239,7 +239,15 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
             storage.lastError = { op: 'set', key: k, message: `cloud save budget exceeded (${total} > ${CLOUD_BUDGET} chars)`, at: Date.now() };
             // Same local fallback + pending marker as the exception path:
             // an over-budget write must not simply be lost.
-            try { fallback.setItem(k, str); markPending(k); clearPendingDelete(k); } catch { /* lastError already set */ }
+            // W6-3: only mark pending when the local copy actually landed;
+            // a quota-failed write would leave the older mirror in place
+            // marked newer than cloud, and the next read would re-push the
+            // stale copy over the newer cloud save. Cloud stays authoritative.
+            let localOk = false;
+            try { localOk = fallback.setItem(k, str) !== false; } catch { localOk = false; }
+            if (localOk) markPending(k);
+            else { try { fallback.removeItem(k); } catch { /* ignore */ } clearPending(k); }
+            clearPendingDelete(k);
             return false;
           }
         }
@@ -261,7 +269,13 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
         return true;
       } catch (e) {
         storage.lastError = { op: 'set', key: k, message: String(e?.message || e), at: Date.now() };
-        try { fallback.setItem(k, v); markPending(k); clearPendingDelete(k); } catch { /* lastError already set */ }
+        // W6-3: same as the over-budget branch — no pending marker (and no
+        // stale local copy left behind) when the local write itself failed.
+        let localOk = false;
+        try { localOk = fallback.setItem(k, str) !== false; } catch { localOk = false; }
+        if (localOk) markPending(k);
+        else { try { fallback.removeItem(k); } catch { /* ignore */ } clearPending(k); }
+        clearPendingDelete(k);
         return false;
       }
     },
@@ -367,7 +381,10 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
         // cached, so the next explicit refresh retries. A getUser() null
         // (guest) is cached; the auth listener clears it on sign-in.
         if (!sdk?.user?.isUserAccountAvailable) return { user: null, cacheable: false };
-        return { user: (await sdk.user.getUser()) ?? null, cacheable: true };
+        // W6-7: bounded like load/init/hasAdblock — a hanging getUser()
+        // must not wedge username/avatar for the session; the catch in
+        // fetchUser clears userPromise so the next refresh retries.
+        return { user: (await withTimeout(sdk.user.getUser(), timeout)) ?? null, cacheable: true };
       })();
     }
     const p = userPromise;
@@ -435,6 +452,7 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
           },
           adFinished: () => {
             if (lateStarted) { lateEnd(); return; }
+            if (!started) return;   // W6-9: a finish with no start grants nothing; the waiting timer settles it
             end(true);
           },
           adError: (e) => {
@@ -482,13 +500,20 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
         // candidate past platform/index.js's abort, after loadingStart and
         // migration already ran. A timeout just means no ads this session.
         try { api.canShowAds = !(await withTimeout(sdk.ad.hasAdblock(), timeout)); } catch { api.canShowAds = false; }
-        if (token?.aborted) { sdk = null; api.canShowAds = false; return false; }
+        if (token?.aborted) {
+          // W6-10: loadingStart already fired and migration ran; close the
+          // portal lifecycle before abandoning the candidate, or the portal
+          // sees a load that never stops (loadingStop would go to web).
+          if (loadingStarted) { guard(() => sdk.game.loadingStop()); loadingStarted = false; }
+          sdk = null; api.canShowAds = false; return false;
+        }
         // AUD6-INFO-03: a mid-session sign-in clears the cached portal user
         // so the next username()/avatar() read re-fetches once. Clear the
         // in-flight fetch too, or it would resolve and re-cache the old user.
         guard(() => sdk.user.addAuthListener?.(() => { cachedUser = undefined; userPromise = null; userGen++; }));
         return true;
       } catch {
+        if (loadingStarted && sdk) { guard(() => sdk.game.loadingStop()); loadingStarted = false; }   // W6-10
         sdk = null;
         return false;
       }
@@ -569,9 +594,11 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
     onMute(cb) {
       if (!sdk) return false;
       if (muteListeners.has(cb)) return true;   // one SDK listener per callback
-      muteListeners.add(cb);
       guard(() => cb(!!sdk.game.settings.muteAudio));
-      guard(() => sdk.game.addSettingsChangeListener((s) => cb(!!s.muteAudio)));
+      // W6-8: mark registered only after the SDK call succeeds, or a throw
+      // would dedupe the callback forever with no retry path.
+      try { sdk.game.addSettingsChangeListener((s) => cb(!!s.muteAudio)); } catch { return false; }
+      muteListeners.add(cb);
       return true;
     },
 
@@ -579,8 +606,8 @@ export default function createCrazyGamesPlatform(hooks = {}, deps = {}) {
     onLogin(cb) {
       if (!sdk) return false;
       if (loginListeners.has(cb)) return true;   // one SDK listener per callback
+      try { sdk.user.addAuthListener((user) => user?.username && cb(user.username)); } catch { return false; }   // W6-8
       loginListeners.add(cb);
-      guard(() => sdk.user.addAuthListener((user) => user?.username && cb(user.username)));
       return true;
     },
   };

@@ -95,6 +95,19 @@ export const platform = {
   get isCrazyGames() {
     return impl.name === 'crazygames';
   },
+  /** W6-2: true on a crazygames.com host or a page embedded by CrazyGames
+   * (referrer), independent of whether the SDK loaded. Portal rules that
+   * bind the page itself (no custom fullscreen, no service worker on the
+   * portal origin) gate on this, not on adapter success. Localhost and
+   * ?platform=crazygames testing are deliberately excluded: there the
+   * web fallbacks (fullscreen, SW) stay available when the SDK is absent. */
+  get onCrazyGamesHost() {
+    try {
+      if (/(^|\.)crazygames\.com$/.test(location.hostname)) return true;
+      const refHost = document.referrer ? new URL(document.referrer).hostname : '';
+      return /(^|\.)crazygames\.com$/.test(refHost);
+    } catch { return false; }
+  },
   get canShowAds() {
     return !!impl.canShowAds;
   },

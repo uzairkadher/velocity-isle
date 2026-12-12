@@ -7,9 +7,16 @@ export function safeStorage() {
   try {
     const s = window.localStorage;
     const probe = '__storage_probe__' + Math.random().toString(36).slice(2);
+    // W6-4: separate read from write. A full-but-readable local storage
+    // throws QuotaExceededError on the probe write; dropping to memory
+    // then orphans the player's existing save for the session. Only a
+    // failing read (blocked storage) means memory; a failing write still
+    // returns the local store, and individual setItem calls report false.
     const prior = s.getItem(probe);
-    s.setItem(probe, '1');
-    if (prior === null) s.removeItem(probe); else s.setItem(probe, prior);
+    try {
+      s.setItem(probe, '1');
+      if (prior === null) s.removeItem(probe); else s.setItem(probe, prior);
+    } catch { /* write-blocked/full: reads still serve the existing save */ }
     return {
       mode: 'local', // VEL-003: real browser storage — saves survive reload
       getItem: (k) => { try { return s.getItem(String(k)); } catch { return null; } },
