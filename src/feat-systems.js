@@ -1753,14 +1753,24 @@ export class Systems {
     if (!this._spoiler) {
       const T = this.THREE;
       const g = new T.Group();
-      const wing = boxMesh(T, 1.7, 0.08, 0.45, 0x111111); wing.position.set(0, 1.05, -2.1); g.add(wing);
-      for (const sx of [-0.6, 0.6]) {
-        const strut = boxMesh(T, 0.08, 0.35, 0.08, 0x111111);
-        strut.position.set(sx, 0.85, -2.1); g.add(strut);
-      }
+      g.userData.wing = boxMesh(T, 1, 0.08, 0.45, 0x111111); g.add(g.userData.wing);
+      g.userData.struts = [-1, 1].map(() => { const s = boxMesh(T, 0.08, 1, 0.08, 0x111111); g.add(s); return s; });
       car.mesh.add(g);
       this._spoiler = g;
     }
+    // Fit the wing to the current car's rear deck (anchors from its real
+    // dims): the limo/formula rear is 2.5 m back, the monster deck is
+    // over 2 m up; a fixed wing floated mid-body on both. Refit on every
+    // toggle so a garage car swap never leaves the old car's wing size.
+    const a = car.mesh.userData.anchors || { spoilerSpan: 1.7, spoilerY: 1.05, spoilerZ: -2.1 };
+    const wing = this._spoiler.userData.wing;
+    wing.scale.x = a.spoilerSpan;
+    wing.position.set(0, a.spoilerY, a.spoilerZ);
+    this._spoiler.userData.struts.forEach((s, i) => {
+      const h = Math.max(0.18, a.spoilerY * 0.32);
+      s.scale.y = h;
+      s.position.set((i ? 1 : -1) * a.spoilerSpan * 0.35, a.spoilerY - h / 2, a.spoilerZ);
+    });
     this.spoilerOn = !this.spoilerOn;
     this._spoiler.visible = this.spoilerOn;
     this.toast(this.spoilerOn ? 'Spoiler fitted' : 'Spoiler removed');

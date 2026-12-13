@@ -94,7 +94,7 @@ export class GarageStage {
     pm.dispose();
 
     this.camera = new THREE.PerspectiveCamera(35, 1, 0.1, 200);
-    this.pitch = 0.2; this.dist = 11.5;
+    this.pitch = 0.2; this.dist = 11.5; this.ty = 0.6; this._fitShape = null;
     this.spin = 0.9;           // the turntable's angle
     this.vel = 0;              // its spin speed after you let go (rad/s)
     this.idle = 0;             // seconds since you last touched it: it starts turning by itself again
@@ -252,6 +252,16 @@ export class GarageStage {
       this.meshes.delete(oldest);
     }
     if (!sameShape) this.pop = 0;   // a new car drops in; a repaint just swaps
+    // Frame the whole car: the monster truck is 3.2 m tall and the limo /
+    // formula car 5.6 m long, so the fixed distance cropped them. Fit on
+    // shape change only, so a player's zoom survives a repaint.
+    if (this._fitShape !== shape) {
+      this._fitShape = shape;
+      const bb = new THREE.Box3().setFromObject(m);
+      const size = new THREE.Vector3(); bb.getSize(size);
+      this.dist = Math.max(9.5, Math.min(13, Math.max(size.z, size.x) * 1.9 + size.y * 0.75));
+      this.ty = Math.max(0.6, Math.min(1.55, (bb.min.y + bb.max.y) / 2));
+    }
   }
 
   /** Screen space the menus cover, in CSS px: the car is framed in the rest. */
@@ -283,7 +293,7 @@ export class GarageStage {
     const e = 1 - Math.pow(1 - this.pop, 3);
     this.pivot.position.y = 0.14 + (1 - e) * 0.6;
     this.pivot.scale.setScalar(0.94 + 0.06 * e);
-    const d = this.dist * this.fit, ty = 0.6;
+    const d = this.dist * this.fit, ty = this.ty;
     this.camera.position.set(Math.sin(YAW) * Math.cos(this.pitch) * d, ty + Math.sin(this.pitch) * d, Math.cos(YAW) * Math.cos(this.pitch) * d);
     this.camera.lookAt(0, ty, 0);
   }

@@ -179,10 +179,13 @@ export class Race {
     // headlights for players at night
     if (this.theme.night) {
       for (const car of this.players) {
-        for (const sx of [-0.6, 0.6]) {
+        // Anchors from the car's real dims: a van/monster lamp sits far
+        // higher and further forward than a formula car's.
+        const a = car.mesh.userData.anchors || { headlightX: 0.6, headlightY: 0.7, headlightZ: 2 };
+        for (const sx of [-a.headlightX, a.headlightX]) {
           const spot = new THREE.SpotLight(0xfff6d5, 60, 70, 0.45, 0.5, 1.2);
-          spot.position.set(sx, 0.7, 2);
-          spot.target.position.set(sx, 0.2, 30);
+          spot.position.set(sx, a.headlightY, a.headlightZ);
+          spot.target.position.set(sx, 0.2, a.headlightZ + 28);
           car.mesh.add(spot); car.mesh.add(spot.target);
         }
       }

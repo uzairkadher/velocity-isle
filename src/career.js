@@ -326,11 +326,25 @@ export function paintOf(profile, carId = profile.selected) {
   return Number.isInteger(idx) && idx >= 0 && idx < PLAYER_COLORS.length ? idx : 0;
 }
 
+/**
+ * The respray a player actually chose for a car, or null for the baked
+ * factory finish. Rendering uses this: a car with no saved paint shows
+ * its authored texture, and only a saved respray (per-car paint, or a
+ * non-default legacy colorIndex from before per-car paint) tints it.
+ * paintOf above stays for UI defaults that need some index.
+ */
+export function explicitPaintOf(profile, carId = profile.selected) {
+  const v = profile.paint && profile.paint[carId];
+  if (Number.isInteger(v) && v >= 0 && v < PLAYER_COLORS.length) return v;
+  const legacy = profile.colorIndex;
+  return Number.isInteger(legacy) && legacy > 0 && legacy < PLAYER_COLORS.length ? legacy : null;
+}
+
 /** Respray a car you own: PAINT_COST coins. Returns { ok, cloudOk } (see buyUpgrade):
  * ok is false (and nothing changes) if it is already that colour or you can't pay. */
 export function setPaint(profile, carId, index) {
   if (!profile.cars?.includes(carId) || !Number.isInteger(index) || index < 0 || index >= PLAYER_COLORS.length) return { ok: false, cloudOk: true };
-  if (paintOf(profile, carId) === index || profile.money < PAINT_COST) return { ok: false, cloudOk: true };
+  if (explicitPaintOf(profile, carId) === index || profile.money < PAINT_COST) return { ok: false, cloudOk: true };
   profile.money -= PAINT_COST;
   profile.paint = profile.paint || {};
   profile.paint[carId] = index;

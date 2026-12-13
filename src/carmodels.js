@@ -1,10 +1,11 @@
-// Car models. Each one is modelled on a real car's dimensions, proportions and signature
-// details, built from the primitives in carkit.js. Templates are built once per shape and
-// cloned per car, with paint, livery colours, brake lights and race numbers swapped per car.
+// Car models: rough procedural stand-ins for the twelve Mint GLB bodies
+// (see glbcars.js), built from the primitives in carkit.js. Templates are
+// built once per shape and cloned per car, with paint, brake lights and
+// number plates swapped per car. Colour null = baked factory finish.
 import * as THREE from 'three';
 import { readSurface } from './surface.js';
 import { Kit, detail, sharedMaterials, rect, quad, ellipse, roundRect, ellipsePts } from './carkit.js';
-import { isGlbShape, glbReady, buildGlbCarMesh, isTrafficShape, trafficReady, buildTrafficCarMesh, attachExhausts } from './glbcars.js';
+import { isGlbShape, glbReady, buildGlbCarMesh, isTrafficShape, trafficReady, buildTrafficCarMesh, attachExhausts, MINT_CARS, carAnchors } from './glbcars.js';
 import { markShared } from './scenekit.js';  // AUD7-INFO-01: flag template assets shared
 
 const MODELS = {};
@@ -80,922 +81,134 @@ function surfaceTube(k, pts, X, r, mat, side = 1, n = 80) {
   k.tube(out, r, mat, n, false, 8);
 }
 
-/* ================================================================ Supercar
- * Mid-engine V10 wedge: 4.52 m long, 1.93 m wide, 1.17 m tall, 2.62 m wheelbase. */
-MODELS.super = (k) => {
-  const M = k.M;
-  k.style = 'arcade';
-  const W = { fz: 1.31, rz: -1.31, fr: 0.33, rr: 0.345, fx: 0.815, rx: 0.805, fw: 0.25, rw: 0.31 };
-  const body = k.loft([
-    [-2.20, 0.84, 0.34, 0.70, 0.90, 6],
-    [-2.17, 0.93, 0.28, 0.67, 0.93, 6],
-    [-2.00, 0.965, 0.20, 0.64, 0.95, 6, 0.03],
-    [-1.31, 0.98, 0.16, 0.60, 0.97, 6, 0.08],
-    [-0.60, 0.955, 0.15, 0.56, 0.93, 6, 0.05],
-    [0.30, 0.95, 0.15, 0.55, 0.84, 6, 0.03],
-    [0.90, 0.955, 0.15, 0.55, 0.79, 6, 0.06],
-    [1.31, 0.97, 0.15, 0.55, 0.74, 6, 0.12],
-    [1.90, 0.935, 0.13, 0.44, 0.58, 6, 0.07],
-    [2.18, 0.85, 0.11, 0.36, 0.46, 6, 0.03],
-    [2.30, 0.64, 0.12, 0.31, 0.385, 5],
-  ], {
-    arches: [k.arch(W.fz, W.fr, W.fx, W.fw), k.arch(W.rz, W.rr, W.rx, W.rw)],
-    dents: [{ z0: -1.0, z1: -0.52, y0: 0.3, y1: (z) => 0.64 - (z + 1.0) * 0.35, depth: 0.09, s: 0.025 }],
-  });
-  k.skin(body, M.paint);
-  const cab = k.loft([
-    [-1.55, 0.48, 0.80, 0.86, 0.90, 3],
-    [-1.00, 0.60, 0.78, 0.87, 1.02, 3],
-    [-0.35, 0.64, 0.76, 0.87, 1.155, 3.2],
-    [0.10, 0.66, 0.74, 0.86, 1.16, 3.2],
-    [0.50, 0.70, 0.72, 0.84, 1.05, 3],
-    [0.97, 0.745, 0.70, 0.80, 0.81, 3],
-    [1.04, 0.72, 0.70, 0.79, 0.79, 3],
-  ], { n: 32, kb: 22, ka: 3 });
-  k.skin(cab, M.paint);
-  // glass
-  k.top(cab, quad([0.13, -0.52], [1.0, -0.72], [0.13, 0.52], [1.0, 0.72]), M.glass);
-  k.side(cab, quad([-0.42, 0.975], [0.9, 0.84], [-0.36, 1.075], [0.16, 1.105]), M.glass);
-  k.top(cab, rect(-1.5, -0.78, -0.40, 0.40), M.grille, { off: 0.003 });
-  for (let i = 0; i < 6; i++) k.top(cab, rect(-1.47 + i * 0.12, -1.44 + i * 0.12, -0.40, 0.40), M.gloss, { off: 0.009, nu: 1 });
-  // doors, sills, side intake
-  shut(k, body, 0.74, 0.24, 0.8, -0.05); shut(k, body, -0.52, 0.24, 0.9, 0.02);
-  k.side(body, rect(-0.95, 0.92, 0.14, 0.24), M.carbon, { off: 0.006 });
-  k.side(body, quad([-1.0, 0.31], [-0.52, 0.31], [-1.0, 0.63], [-0.68, 0.6]), M.grille, { off: 0.002 });
-  // headlights: slim and swept with a Y-shaped daytime light
-  sym(s => {
-    k.top(body, quad([2.12, s * 0.3], [2.24, s * 0.56], [1.95, s * 0.4], [2.08, s * 0.84]), M.lens, { off: 0.006 });
-    k.top(body, quad([2.0, s * 0.42], [2.12, s * 0.8], [1.97, s * 0.43], [2.09, s * 0.82]), M.drl, { off: 0.011 });
-    k.top(body, quad([2.13, s * 0.33], [2.2, s * 0.49], [2.11, s * 0.35], [2.18, s * 0.51]), M.drl, { off: 0.011 });
-  });
-  // front: corner intakes with a centre blade, centre intake, splitter
-  k.side(body, quad([1.96, 0.14], [2.27, 0.14], [2.0, 0.34], [2.22, 0.32]), M.grille, { off: 0.003 });
-  k.side(body, quad([2.08, 0.14], [2.12, 0.14], [2.1, 0.34], [2.13, 0.33]), M.paint, { off: 0.008, nu: 1 });
-  k.fascia(roundRect(-0.44, 0.15, 0.44, 0.29, 0.03), 2.30, 1, M.grille, 0.04);
-  k.plate([[-0.9, 2.0], [0.9, 2.0], [0.86, 2.2], [0.55, 2.33], [-0.55, 2.33], [-0.86, 2.2]], 0.075, 0.025, M.trim);
-  // rear: mesh panel, bold Y-shaped light clusters in black bezels with a glow, hex exhausts, diffuser, ducktail
-  k.fascia(roundRect(-0.8, 0.37, 0.8, 0.66, 0.05), -2.20, -1, M.grille, 0.04);
-  k.fascia2([[0.16, 0.69], [0.82, 0.69], [0.86, 0.865], [0.18, 0.865]], -2.20, -1, M.gloss, 0.03, [], 0.008);
-  k.fascia2([[0.2, 0.715], [0.8, 0.715], [0.83, 0.84], [0.22, 0.84]], -2.20, -1, M.tail, 0.03, [], 0.016);
-  k.fascia2([[0.54, 0.55], [0.66, 0.55], [0.76, 0.715], [0.64, 0.715]], -2.20, -1, M.tail, 0.03, [], 0.016);
-  sym(s => k.glow(s * 0.52, 0.76, -2.20, 0.95, 0.42, -1));
-  sym(s => {
-    k.cyl(0.075, 0.075, 0.12, s * 0.17, 0.56, -2.21, M.chrome, 'z', 6, true).rotation.z = Math.PI / 6;
-    k.cyl(0.06, 0.06, 0.02, s * 0.17, 0.56, -2.16, M.grille, 'z', 6).rotation.z = Math.PI / 6;
-  });
-  k.plate([[-0.82, -2.26], [0.82, -2.26], [0.85, -1.6], [-0.85, -1.6]], 0.1, 0.02, M.trim);
-  for (let i = -3; i <= 3; i++) k.box(0.012, 0.22, 0.5, i * 0.22, 0.22, -1.99, M.carbon);
-  k.prof([[-2.25, 0.885], [-2.03, 0.935], [-2.03, 0.965], [-2.23, 0.925]], 1.62, 0, M.paint, 0.01);
-  k.mirrorPod(1.02, 0.84, 0.64, 0.2, 0.075, 0.12);
-  wheelSet(k, body, { ...W, rim: 0.7, style: 'y', rimMat: M.gunmetal, caliper: M.caliperYellow });
+/* ================================================================ fallback bodies
+ * Rough parametric silhouettes of the twelve current classes (van, pickup,
+ * rally hatch, muscle coupe, patrol sedan, dune buggy, roadster, limo,
+ * monster truck, supercar, hypercar, formula car), sized from the same
+ * measured dims/wheel data as the GLB bodies. These are only the stand-in
+ * shown while a GLB streams in or if it fails to load, so they match the
+ * class, stance and wheel positions, not the surface detail. */
+const FALLBACK = {
+  classic: { bodyW: 2.3, sill: 0.25, belt: 1.15, top: 2.15, boxy: 7, flatTop: true, glassBand: true },
+  raiden: { bodyW: 2.05, sill: 0.45, belt: 1.05, top: 1.12, cab: [-0.1, 1.4, 0.92, 2.05], bed: true },
+  muscle: { bodyW: 1.95, sill: 0.22, belt: 0.85, top: 0.95, cab: [-1.55, 0.75, 0.82, 1.68], spoiler: 1.55, lampPod: true },
+  pony: { bodyW: 2.15, sill: 0.25, belt: 0.9, top: 1.0, cab: [-1.15, 0.6, 0.88, 1.48] },
+  rally: { bodyW: 2.0, sill: 0.22, belt: 0.85, top: 0.95, cab: [-1.25, 0.85, 0.86, 1.68], lightBar: true, pushBar: true },
+  groupb: { bodyW: 1.5, sill: 0.45, belt: 0.8, top: 0.9, open: true, cage: true, noArches: true },
+  mamba: { bodyW: 1.65, sill: 0.22, belt: 0.75, top: 0.85, open: true },
+  super: { bodyW: 1.55, sill: 0.2, belt: 0.75, top: 0.85, cab: [-2.05, 1.25, 0.72, 1.12] },
+  kaze: { bodyW: 1.95, sill: 1.55, belt: 2.2, top: 2.35, cab: [-0.95, 0.95, 0.88, 3.15], stacks: true, noArches: true },
+  v12: { bodyW: 2.5, sill: 0.18, belt: 0.75, top: 0.9, cab: [-1.05, 0.75, 0.85, 1.32], spoiler: 1.25 },
+  centro: { bodyW: 2.0, sill: 0.18, belt: 0.7, top: 0.85, cab: [-0.95, 0.85, 0.78, 1.16] },
+  formula: { bodyW: 0.85, sill: 0.12, belt: 0.45, top: 0.62, open: true, wings: true, noArches: true },
 };
 
-/* ================================================================ V12 targa supercar
- * Mid-engine V12 targa: 4.48 m long, 1.99 m wide, 1.12 m tall, 2.58 m wheelbase,
- * 18-inch wheels. Covered headlamps on the front wings, twin bonnet vents, narrow canopy
- * with a black hardtop, twin humps over a slatted engine cover, deep side intakes, a
- * full-width wing growing out of the rear wings and four round lamps in a black mesh tail. */
-MODELS.v12 = (k) => {
-  const M = k.M;
-  k.style = 'arcade';
-  const W = { fz: 1.25, rz: -1.33, fr: 0.315, rr: 0.335, fx: 0.81, rx: 0.8, fw: 0.245, rw: 0.335 };
-  const body = k.loft([
-    [-2.24, 0.86, 0.32, 0.70, 0.86, 6],
-    [-2.20, 0.95, 0.26, 0.70, 0.90, 6],
-    [-2.00, 0.985, 0.20, 0.68, 0.935, 6, 0.05],
-    [-1.33, 0.993, 0.15, 0.63, 0.95, 6, 0.11],
-    [-0.70, 0.97, 0.14, 0.58, 0.90, 6, 0.10],
-    [0.00, 0.95, 0.14, 0.54, 0.78, 6, 0.06],
-    [0.70, 0.955, 0.14, 0.52, 0.75, 6, 0.1],
-    [1.25, 0.975, 0.14, 0.54, 0.76, 6, 0.17],
-    [1.80, 0.94, 0.13, 0.45, 0.62, 6, 0.11],
-    [2.10, 0.84, 0.12, 0.38, 0.47, 5, 0.05],
-    [2.24, 0.62, 0.14, 0.32, 0.38, 4],
-  ], {
-    arches: [k.arch(W.fz, W.fr, W.fx, W.fw), k.arch(W.rz, W.rr, W.rx, W.rw)],
-    dents: [{ z0: -1.02, z1: -0.5, y0: 0.3, y1: (z) => 0.62 - (z + 1.02) * 0.2, depth: 0.1, s: 0.025 }],
-  });
-  k.skin(body, M.paint);
-  archLips(k, body, M.paint, 0.012);
-  const cab = k.loft([
-    [-0.95, 0.56, 0.78, 0.86, 0.93, 3],
-    [-0.55, 0.60, 0.76, 0.87, 1.06, 3],
-    [-0.20, 0.62, 0.74, 0.86, 1.115, 3.2],
-    [0.15, 0.64, 0.72, 0.85, 1.12, 3.2],
-    [0.50, 0.68, 0.70, 0.83, 1.03, 3],
-    [0.95, 0.73, 0.68, 0.78, 0.80, 3],
-    [1.02, 0.70, 0.68, 0.77, 0.77, 3],
-  ], { n: 32, kb: 22, ka: 3 });
-  k.skin(cab, M.paint);
-  // glass and the black hardtop
-  k.top(cab, quad([0.16, -0.54], [0.98, -0.7], [0.16, 0.54], [0.98, 0.7]), M.glass);
-  k.side(cab, quad([-0.5, 0.95], [0.9, 0.82], [-0.42, 1.05], [0.16, 1.09]), M.glass);
-  k.top(cab, rect(-0.62, 0.17, -0.5, 0.5), M.gloss, { off: 0.003 });
-  // twin humps behind the seats flowing back over the engine cover
-  sym(s => k.prof([[-0.52, 0.92], [-0.64, 1.01], [-0.9, 1.005], [-1.45, 0.965], [-1.96, 0.93], [-1.96, 0.84], [-0.52, 0.84]], 0.27, s * 0.27, M.paint, 0.1));
-  // slatted engine cover between the humps
-  k.top(body, rect(-1.95, -0.98, -0.12, 0.12), M.grille, { off: 0.004 });
-  for (let i = 0; i < 7; i++) k.top(body, rect(-1.92 + i * 0.135, -1.87 + i * 0.135, -0.12, 0.12), M.gloss, { off: 0.012, nu: 1 });
-  // doors, sills, deep side intakes, small intake on the rear wing
-  shut(k, body, 0.86, 0.22, 0.7, -0.06); shut(k, body, -0.45, 0.22, 0.86, 0.03);
-  k.side(body, rect(-0.95, 0.95, 0.13, 0.21), M.carbon, { off: 0.006 });
-  k.side(body, quad([-1.02, 0.31], [-0.5, 0.31], [-1.02, 0.62], [-0.72, 0.58]), M.grille, { off: 0.002 });
-  sym(s => k.top(body, quad([-1.15, s * 0.74], [-0.8, s * 0.72], [-1.15, s * 0.9], [-0.8, s * 0.86]), M.grille, { off: 0.003 }));
-  // front: lamps under clear covers on the wings, twin bonnet vents, oval mouth, splitter
-  sym(s => {
-    k.top(body, ellipse(1.98, s * 0.64, 0.2, 0.13, s * -0.2), M.lens, { off: 0.006, nu: 8, nv: 24 });
-    k.top(body, ellipse(2.05, s * 0.6, 0.065, 0.06), M.lamp, { off: 0.011, nu: 4, nv: 16 });
-    k.top(body, ellipse(1.92, s * 0.69, 0.065, 0.06), M.lamp, { off: 0.011, nu: 4, nv: 16 });
-    k.top(body, ellipse(1.52, s * 0.27, 0.3, 0.085, s * 0.12), M.grille, { off: 0.006, nu: 8, nv: 24 });
-    for (const t of [-0.12, 0, 0.12]) k.top(body, ellipse(1.52 + t, s * (0.27 + t * 0.12), 0.012, 0.075, s * 0.12), M.paint, { off: 0.01, nu: 2, nv: 12 });
-    k.top(body, ellipse(2.12, s * 0.48, 0.05, 0.03), M.amber, { off: 0.008, nu: 3, nv: 12 });
-  });
-  k.fascia(ellipsePts(0, 0.25, 0.44, 0.085, 28), 2.24, 1, M.grille, 0.05, [], 0.004);
-  sym(s => k.fascia(ellipsePts(s * 0.62, 0.23, 0.12, 0.06, 18), 2.1, 1, M.grille, 0.05, [], 0.03));
-  k.plate([[-0.88, 1.9], [0.88, 1.9], [0.82, 2.15], [0.5, 2.27], [-0.5, 2.27], [-0.82, 2.15]], 0.085, 0.02, M.trim);
-  // rear: black mesh panel, four round lamps, plate, twin centre exhausts, diffuser
-  const RZ = -2.24;
-  k.fascia(roundRect(-0.86, 0.36, 0.86, 0.80, 0.09), RZ, -1, M.grille, 0.04);
-  sym(s => {
-    for (const x of [0.43, 0.67]) {
-      k.fascia(ellipsePts(s * x, 0.645, 0.098, 0.098, 24), RZ, -1, M.trim, 0.03, [], 0.012);
-      k.fascia(ellipsePts(s * x, 0.645, 0.082, 0.082, 24), RZ, -1, M.tail, 0.03, [], 0.02);
+function fallbackCar(shape) {
+  return (k) => {
+    const M = k.M;
+    const cfg = FALLBACK[shape];
+    const dims = MINT_CARS[shape].dims, wh = MINT_CARS[shape].wheels;
+    const L = dims.L, hw = cfg.bodyW / 2;
+    k.style = 'arcade';
+    const zf = [-0.5, -0.46, -0.25, 0, 0.25, 0.44, 0.5];
+    const wf = [0.82, 0.97, 1, 1, 0.99, 0.94, 0.78];
+    const tf = cfg.flatTop ? [1, 1, 1, 1, 1, 0.92, 0.55] : [0.75, 0.95, 1, 1, 0.95, 0.7, 0.35];
+    const stations = zf.map((f, i) => [
+      f * L, hw * wf[i], cfg.sill, cfg.belt,
+      cfg.belt + (cfg.top - cfg.belt) * tf[i], cfg.boxy ?? 5,
+    ]);
+    const arches = cfg.noArches ? [] : [
+      k.arch(wh.front.z, wh.front.r, wh.front.x, wh.front.w),
+      k.arch(wh.rear.z, wh.rear.r, wh.rear.x, wh.rear.w),
+    ];
+    const body = k.loft(stations, { arches });
+    k.skin(body, M.paint);
+    if (!cfg.noArches) { liner(k, body, wh.front.z, wh.front.r, wh.front.x); liner(k, body, wh.rear.z, wh.rear.r, wh.rear.x); }
+    wheelSet(k, cfg.noArches ? null : body, {
+      fx: wh.front.x, fz: wh.front.z, fr: wh.front.r, fw: wh.front.w,
+      rx: wh.rear.x, rz: wh.rear.z, rr: wh.rear.r, rw: wh.rear.w, style: 'arcade',
+    });
+    // glasshouse / open cockpit
+    if (cfg.cab) {
+      const [z0, z1, cw, ct] = cfg.cab;
+      const cab = k.loft([
+        [z0, cw * 0.8, cfg.belt - 0.05, cfg.belt + 0.12, cfg.belt + (ct - cfg.belt) * 0.55, 5],
+        [z0 + (z1 - z0) * 0.25, cw, cfg.belt - 0.05, cfg.belt + 0.15, ct, 5],
+        [z1 - (z1 - z0) * 0.25, cw, cfg.belt - 0.05, cfg.belt + 0.15, ct, 5],
+        [z1, cw * 0.82, cfg.belt - 0.05, cfg.belt + 0.12, cfg.belt + (ct - cfg.belt) * 0.5, 5],
+      ], { n: 24, kb: 16, ka: 3 });
+      k.skin(cab, M.glass);
+      k.box(cw * 1.7, 0.07, (z1 - z0) * 0.52, 0, ct + 0.01, (z0 + z1) / 2, M.paint);
+      k.mirrorPod(cw + 0.08, cfg.belt + 0.32, z1 - 0.25);
     }
-    k.glow(s * 0.55, 0.645, RZ, 0.7, 0.42, -1);
-    k.cyl(0.055, 0.055, 0.14, s * 0.1, 0.43, -2.26, M.chrome, 'z', 16, true);
-  });
-  k.decal(0.36, 0.11, 0, 0.54, RZ - 0.025, M.plate, 'z', -1);
-  k.plate([[-0.84, -2.3], [0.84, -2.3], [0.86, -1.7], [-0.86, -1.7]], 0.11, 0.02, M.trim);
-  for (let i = -2; i <= 2; i++) k.box(0.012, 0.2, 0.45, i * 0.26, 0.22, -2.05, M.carbon);
-  // full-width wing rising out of the rear wings
-  k.foil(0.4, 0.1, 1.86, 0, 1.0, -2.02, 0.07, M.paint);
-  sym(s => k.prof([[-2.24, 0.88], [-1.82, 0.93], [-1.84, 1.02], [-2.22, 1.04]], 0.07, s * 0.9, M.paint, 0.02));
-  k.mirrorPod(1.0, 0.84, 0.55, 0.18, 0.08, 0.12);
-  wheelSet(k, body, { ...W, rim: 0.68, style: 'five', rimMat: M.alu, caliper: M.caliperBlack });
-};
-
-/* ================================================================ Pony car
- * Modern V8 pony car: 4.84 m long, 1.92 m wide, 1.38 m tall,
- * 2.85 m wheelbase, 20-inch wheels. A black band across the nose holding the headlamps,
- * a big lower grille, a raised SS bonnet bulge, chopped slit-like side glass, a gill on
- * the rear wing, twin square lamps each side in a black tail band, ducktail and quad pipes. */
-MODELS.pony = (k) => {
-  const M = k.M;
-  k.style = 'arcade';
-  const W = { fz: 1.42, rz: -1.43, fr: 0.364, rr: 0.364, fx: 0.815, rx: 0.825, fw: 0.25, rw: 0.28 };
-  const body = k.loft([
-    [-2.42, 0.82, 0.40, 0.74, 0.96, 6],
-    [-2.36, 0.90, 0.34, 0.74, 1.0, 6],
-    [-2.10, 0.95, 0.30, 0.76, 1.04, 6, 0.02],
-    [-1.43, 0.962, 0.27, 0.76, 1.05, 6, 0.05],
-    [-0.70, 0.935, 0.26, 0.74, 1.02, 6, 0.03],
-    [0.30, 0.93, 0.26, 0.73, 1.0, 6, 0.03],
-    [1.42, 0.95, 0.27, 0.74, 1.0, 6, -0.035],
-    [2.10, 0.93, 0.30, 0.72, 0.955, 6, -0.025],
-    [2.34, 0.89, 0.33, 0.70, 0.91, 6],
-    [2.42, 0.83, 0.35, 0.68, 0.88, 6],
-  ], {
-    arches: [k.arch(W.fz, W.fr, W.fx, W.fw), k.arch(W.rz, W.rr, W.rx, W.rw)],
-  });
-  k.skin(body, M.paint);
-  archLips(k, body, M.paint, 0.014);
-  const cab = k.loft([
-    [-1.80, 0.62, 0.90, 1.0, 1.02, 3],
-    [-1.45, 0.66, 0.90, 1.02, 1.17, 3.2],
-    [-0.85, 0.70, 0.90, 1.03, 1.35, 3.5],
-    [-0.30, 0.71, 0.90, 1.03, 1.38, 3.5],
-    [0.15, 0.72, 0.90, 1.03, 1.37, 3.5],
-    [0.45, 0.74, 0.90, 1.03, 1.22, 3.5],
-    [0.78, 0.77, 0.90, 1.02, 1.01, 3.5],
-    [0.82, 0.75, 0.90, 1.015, 1.0, 3.5],
-  ], { n: 32, kb: 22, ka: 3 });
-  k.skin(cab, M.paint);
-  k.top(cab, quad([0.18, -0.6], [0.8, -0.73], [0.18, 0.6], [0.8, 0.73]), M.glass);
-  k.side(cab, quad([-0.98, 1.07], [0.72, 1.05], [-0.55, 1.28], [0.12, 1.32]), M.glass);
-  k.top(cab, quad([-1.76, -0.52], [-0.92, -0.6], [-1.76, 0.52], [-0.92, 0.6]), M.glass);
-  // twin stripes over bonnet, roof and deck
-  sym(s => {
-    const [a, b] = s > 0 ? [0.07, 0.3] : [-0.3, -0.07];
-    k.top(body, rect(0.83, 2.41, a, b), M.accent, { off: 0.005, nu: 30, nv: 3 });
-    k.top(body, rect(-2.36, -1.82, a, b), M.accent, { off: 0.005, nu: 8, nv: 3 });
-    k.top(cab, rect(-0.9, 0.18, a, b), M.accent, { off: 0.005, nu: 16, nv: 3 });
-    k.top(cab, rect(-1.8, -1.76, a, b), M.accent, { off: 0.005, nu: 3, nv: 3 });
-  });
-  // the SS bonnet bulge is part of the body shape (raised centre at the front stations), so the stripes run over it
-  // sides: shut lines, black skirt, gill on the rear wing
-  shut(k, body, 0.78, 0.28, 0.98); shut(k, body, -0.62, 0.28, 1.0, 0.03);
-  k.side(body, rect(-1.0, 1.0, 0.27, 0.34), M.trim, { off: 0.006 });
-  for (let i = 0; i < 3; i++) k.side(body, quad([-1.0 + i * 0.07, 0.56], [-0.97 + i * 0.07, 0.56], [-0.97 + i * 0.07, 0.68], [-0.94 + i * 0.07, 0.68]), M.grille, { off: 0.004, nu: 1 });
-  // front: black band with the headlamps and grille, big lower grille, fog lamps, splitter
-  const FZ = 2.42;
-  k.fascia(roundRect(-0.8, 0.65, 0.8, 0.81, 0.03), FZ, 1, M.gloss, 0.03, [], 0.006);
-  k.fascia(roundRect(-0.36, 0.67, 0.36, 0.79, 0.02), FZ, 1, M.grille, 0.03, [], 0.01);
-  sym(s => {
-    const x0 = s > 0 ? 0.45 : -0.77, x1 = s > 0 ? 0.77 : -0.45;
-    k.fascia(roundRect(x0, 0.675, x1, 0.785, 0.03), FZ, 1, M.lens, 0.03, [], 0.011);
-    // one projector with a halo ring per side and a slim light strip under it: a narrow, angry look
-    k.fascia(ellipsePts(s * 0.6, 0.735, 0.042, 0.042, 18), FZ, 1, M.drl, 0.03, [ellipsePts(s * 0.6, 0.735, 0.03, 0.03, 18)], 0.016);
-    k.fascia(ellipsePts(s * 0.6, 0.735, 0.026, 0.026, 14), FZ, 1, M.lamp, 0.03, [], 0.014);
-    k.fascia(roundRect(Math.min(s * 0.48, s * 0.74), 0.69, Math.max(s * 0.48, s * 0.74), 0.7, 0.004), FZ, 1, M.drl, 0.03, [], 0.016);
-    k.fascia(ellipsePts(s * 0.68, 0.45, 0.045, 0.045, 14), FZ, 1, M.lamp, 0.03, [], 0.01);
-  });
-  k.fascia(roundRect(-0.56, 0.36, 0.56, 0.6, 0.06), FZ, 1, M.grille, 0.05, [], 0.006);
-  for (let i = 0; i < 4; i++) k.fascia([[-0.54, 0.4 + i * 0.05], [0.54, 0.4 + i * 0.05], [0.54, 0.41 + i * 0.05], [-0.54, 0.41 + i * 0.05]], FZ, 1, M.gunmetal, 0.02, [], 0.009);
-  k.plate([[-0.8, 2.16], [0.8, 2.16], [0.74, 2.38], [-0.74, 2.38]], 0.3, 0.02, M.trim);
-  // rear: black lamp band, twin square lamps each side, plate, diffuser, quad pipes, ducktail
-  const RZ = -2.42;
-  k.fascia(roundRect(-0.83, 0.62, 0.83, 0.88, 0.04), RZ, -1, M.gloss, 0.03);
-  sym(s => {
-    for (const x of [0.38, 0.62]) {
-      k.fascia(roundRect(s * x - 0.105, 0.65, s * x + 0.105, 0.85, 0.03), RZ, -1, M.trim, 0.03, [], 0.012);
-      k.fascia(roundRect(s * x - 0.09, 0.665, s * x + 0.09, 0.835, 0.025), RZ, -1, M.tail, 0.03, [], 0.02);
+    if (cfg.glassBand) {   // van: windscreen + side glass high on the box
+      k.box(cfg.bodyW * 0.82, 0.62, 0.05, 0, 1.72, L / 2 - 0.18, M.glass, -0.18);
+      for (const s of [-1, 1]) k.box(0.04, 0.55, 1.5, s * (hw + 0.005), 1.72, L / 2 - 1.0, M.glass);
+      k.mirrorPod(hw + 0.1, 1.55, L / 2 - 0.35);
     }
-    k.glow(s * 0.5, 0.75, RZ, 0.7, 0.45, -1);
-    for (const x of [0.5, 0.64]) k.cyl(0.045, 0.045, 0.14, s * x, 0.3, -2.42, M.chrome, 'z', 14, true);
-  });
-  k.decal(0.36, 0.11, 0, 0.5, RZ - 0.02, M.plate, 'z', -1);
-  k.fascia(roundRect(-0.7, 0.24, 0.7, 0.36, 0.04), RZ, -1, M.trim, 0.04, [], 0.004);
-  k.prof([[-2.42, 0.95], [-2.15, 1.04], [-2.14, 1.065], [-2.44, 0.995]], 1.6, 0, M.paint, 0.015);
-  k.mirrorPod(0.93, 1.1, 0.6, 0.17, 0.09, 0.13);
-  wheelSet(k, body, { ...W, rim: 0.72, style: 'twin', rimMat: M.alu, caliper: M.caliperRed });
-};
-
-/* ================================================================ V10 roadster coupe
- * Front-engine V10 coupe: 4.49 m long, 1.92 m wide, 1.19 m tall, 2.44 m
- * wheelbase, 18-inch wheels. A very long bonnet with louvred vents and gills behind the
- * front wheels, the cabin set far back under a double-bubble roof, side-exit exhausts,
- * teardrop headlamps over a wide oval mouth, round lamps in dark pods, ducktail, twin stripes. */
-MODELS.mamba = (k) => {
-  const M = k.M;
-  k.style = 'arcade';
-  const W = { fz: 1.18, rz: -1.26, fr: 0.325, rr: 0.335, fx: 0.79, rx: 0.8, fw: 0.27, rw: 0.33 };
-  const body = k.loft([
-    [-2.17, 0.76, 0.36, 0.66, 0.84, 4.5],
-    [-2.12, 0.86, 0.30, 0.66, 0.90, 4.5, 0.02],
-    [-1.90, 0.93, 0.25, 0.66, 0.955, 4.5, 0.06],
-    [-1.26, 0.96, 0.22, 0.64, 0.98, 4.5, 0.12],
-    [-0.65, 0.92, 0.20, 0.60, 0.93, 5, 0.08],
-    [0.10, 0.905, 0.20, 0.57, 0.86, 5, 0.06],
-    [0.80, 0.93, 0.21, 0.58, 0.84, 4.5, 0.09],
-    [1.18, 0.955, 0.22, 0.60, 0.84, 4.5, 0.13],
-    [1.80, 0.93, 0.22, 0.55, 0.73, 4.5, 0.1],
-    [2.18, 0.84, 0.23, 0.47, 0.60, 4.5, 0.05],
-    [2.32, 0.66, 0.25, 0.40, 0.48, 4],
-  ], {
-    arches: [k.arch(W.fz, W.fr, W.fx, W.fw), k.arch(W.rz, W.rr, W.rx, W.rw)],
-  });
-  k.skin(body, M.paint);
-  archLips(k, body, M.paint, 0.014);
-  // double-bubble roof: the centre of the roof dips between two humps
-  const cab = k.loft([
-    [-1.55, 0.52, 0.80, 0.88, 0.93, 3],
-    [-1.25, 0.58, 0.80, 0.90, 1.06, 3],
-    [-0.80, 0.62, 0.78, 0.89, 1.17, 3.2, 0.025],
-    [-0.40, 0.64, 0.76, 0.88, 1.19, 3.2, 0.03],
-    [-0.05, 0.66, 0.74, 0.86, 1.15, 3.2, 0.025],
-    [0.30, 0.70, 0.72, 0.82, 0.90, 3],
-    [0.36, 0.68, 0.72, 0.81, 0.87, 3],
-  ], { n: 32, kb: 22, ka: 3 });
-  k.skin(cab, M.paint);
-  k.top(cab, quad([-0.1, -0.56], [0.33, -0.67], [-0.1, 0.56], [0.33, 0.67]), M.glass);
-  k.side(cab, quad([-0.98, 0.93], [0.26, 0.86], [-0.78, 1.07], [-0.16, 1.11]), M.glass);
-  k.top(cab, quad([-1.5, -0.46], [-0.86, -0.54], [-1.5, 0.46], [-0.86, 0.54]), M.glass);
-  // twin stripes from nose to tail
-  sym(s => {
-    const [a, b] = s > 0 ? [0.05, 0.22] : [-0.22, -0.05];
-    k.top(body, rect(0.36, 2.31, a, b), M.accent, { off: 0.005, nu: 34, nv: 3 });
-    k.top(body, rect(-2.16, -1.56, a, b), M.accent, { off: 0.005, nu: 8, nv: 3 });
-    k.top(cab, rect(-1.55, 0.36, a, b), M.accent, { off: 0.005, nu: 24, nv: 3 });
-  });
-  // louvred bonnet vents, gills behind the front wheels, door shuts, side-exit exhausts
-  louvres(k, body, 1.3, 1.72, 0.36, 0.62, 6, { mirror: true });
-  for (let i = 0; i < 3; i++) k.side(body, quad([0.62 - i * 0.09, 0.36], [0.66 - i * 0.09, 0.36], [0.6 - i * 0.09, 0.56], [0.64 - i * 0.09, 0.56]), M.grille, { off: 0.004, nu: 1 });
-  shut(k, body, 0.32, 0.24, 0.84, -0.06); shut(k, body, -0.95, 0.24, 0.9, 0.02);
-  sym(s => {
-    k.box(0.05, 0.08, 1.1, s * 0.915, 0.26, -0.35, M.trim);
-    k.cyl(0.05, 0.05, 1.12, s * 0.94, 0.25, -0.35, M.chrome, 'z', 14, true);
-  });
-  // front: teardrop headlamps on the wings, wide oval mouth with a body-colour bar, splitter
-  sym(s => {
-    k.top(body, ellipse(1.98, s * 0.64, 0.22, 0.1, s * -0.35), M.lens, { off: 0.006, nu: 8, nv: 24 });
-    k.top(body, ellipse(2.02, s * 0.62, 0.06, 0.05), M.lamp, { off: 0.011, nu: 4, nv: 16 });
-    k.top(body, ellipse(1.9, s * 0.69, 0.05, 0.045), M.lamp, { off: 0.011, nu: 4, nv: 16 });
-    k.top(body, ellipse(2.16, s * 0.5, 0.04, 0.03), M.amber, { off: 0.008, nu: 3, nv: 12 });
-  });
-  k.fascia(ellipsePts(0, 0.33, 0.5, 0.1, 30), 2.32, 1, M.grille, 0.05, [], 0.004);
-  k.fascia([[-0.5, 0.325], [0.5, 0.325], [0.5, 0.345], [-0.5, 0.345]], 2.32, 1, M.paint, 0.03, [], 0.012);
-  k.plate([[-0.8, 2.05], [0.8, 2.05], [0.6, 2.3], [-0.6, 2.3]], 0.2, 0.02, M.trim);
-  // rear: round lamps in dark pods, plate, diffuser, ducktail
-  const RZ = -2.17;
-  sym(s => {
-    k.fascia(ellipsePts(s * 0.5, 0.67, 0.25, 0.1, 30), RZ, -1, M.trim, 0.03, [], 0.01);
-    for (const x of [0.34, 0.5, 0.66]) k.fascia(ellipsePts(s * x, 0.67, 0.068, 0.068, 20), RZ, -1, M.tail, 0.03, [], 0.018);
-    k.glow(s * 0.5, 0.67, RZ, 0.8, 0.42, -1);
-  });
-  k.decal(0.36, 0.11, 0, 0.54, RZ - 0.02, M.plate, 'z', -1);
-  k.fascia(roundRect(-0.62, 0.25, 0.62, 0.37, 0.04), RZ, -1, M.trim, 0.04, [], 0.004);
-  k.prof([[-2.17, 0.85], [-2.0, 0.93], [-1.99, 0.95], [-2.18, 0.885]], 1.5, 0, M.paint, 0.012);
-  k.mirrorPod(0.88, 0.95, 0.22, 0.15, 0.08, 0.12);
-  wheelSet(k, body, { ...W, rim: 0.7, style: 'ten', rimMat: M.alu, caliper: M.caliperBlack });
-};
-
-/* ================================================================ 90s Japanese GT coupe
- * Twin-turbo 90s GT coupe: 4.52 m long, 1.81 m wide, 1.28 m tall, 2.55 m
- * wheelbase, 17-inch wheels. Soft rounded body, long nose with slim lamp clusters over a big
- * mouth, bubble cabin with a large rear glass, a tall hoop wing and big round tail lamps. */
-MODELS.raiden = (k) => {
-  const M = k.M;
-  k.style = 'arcade';
-  const W = { fz: 1.25, rz: -1.3, fr: 0.318, rr: 0.325, fx: 0.77, rx: 0.775, fw: 0.235, rw: 0.255 };
-  const body = k.loft([
-    [-2.25, 0.78, 0.40, 0.70, 0.86, 4.5],
-    [-2.20, 0.86, 0.34, 0.70, 0.90, 4.5],
-    [-1.95, 0.895, 0.30, 0.70, 0.93, 4.5, 0.02],
-    [-1.30, 0.905, 0.27, 0.68, 0.94, 4.5, 0.04],
-    [-0.60, 0.89, 0.26, 0.66, 0.92, 5, 0.02],
-    [0.20, 0.88, 0.26, 0.64, 0.87, 5, 0.02],
-    [0.90, 0.89, 0.27, 0.63, 0.82, 4.5, 0.03],
-    [1.25, 0.90, 0.27, 0.62, 0.80, 4.5, 0.05],
-    [1.85, 0.87, 0.28, 0.55, 0.70, 4.5, 0.04],
-    [2.17, 0.78, 0.29, 0.48, 0.58, 4, 0.02],
-    [2.27, 0.62, 0.30, 0.42, 0.50, 4],
-  ], {
-    arches: [k.arch(W.fz, W.fr, W.fx, W.fw), k.arch(W.rz, W.rr, W.rx, W.rw)],
-  });
-  k.skin(body, M.paint);
-  archLips(k, body, M.paint, 0.012);
-  const cab = k.loft([
-    [-1.75, 0.60, 0.84, 0.92, 0.94, 3],
-    [-1.40, 0.65, 0.84, 0.93, 1.07, 3],
-    [-0.80, 0.68, 0.82, 0.92, 1.22, 3.2],
-    [-0.30, 0.69, 0.80, 0.91, 1.27, 3.2],
-    [0.10, 0.70, 0.78, 0.89, 1.26, 3.2],
-    [0.45, 0.72, 0.76, 0.86, 1.13, 3],
-    [0.88, 0.76, 0.74, 0.82, 0.84, 3],
-    [0.94, 0.74, 0.74, 0.81, 0.82, 3],
-  ], { n: 32, kb: 22, ka: 3 });
-  k.skin(cab, M.paint);
-  k.top(cab, quad([0.14, -0.6], [0.9, -0.73], [0.14, 0.6], [0.9, 0.73]), M.glass);
-  k.side(cab, quad([-0.88, 0.94], [0.82, 0.85], [-0.58, 1.15], [0.1, 1.21]), M.glass);
-  k.top(cab, quad([-1.7, -0.54], [-0.82, -0.62], [-1.7, 0.54], [-0.82, 0.62]), M.glass);
-  // sides: shut lines, black skirt
-  shut(k, body, 0.86, 0.28, 0.86, -0.04); shut(k, body, -0.62, 0.28, 0.92, 0.03);
-  k.side(body, rect(-0.98, 0.98, 0.27, 0.33), M.trim, { off: 0.006 });
-  // front: slim lamp clusters along the nose, big mouth, fog lamps, lip
-  sym(s => {
-    k.top(body, ellipse(1.98, s * 0.6, 0.22, 0.085, s * -0.28), M.lens, { off: 0.006, nu: 8, nv: 24 });
-    for (const t of [-0.12, 0, 0.12]) k.top(body, ellipse(1.98 + t, s * (0.6 - t * 0.28), 0.032, 0.03), M.lamp, { off: 0.011, nu: 3, nv: 12 });
-    k.fascia(ellipsePts(s * 0.6, 0.38, 0.05, 0.035, 14), 2.24, 1, M.amber, 0.03, [], 0.01);
-  });
-  k.fascia(roundRect(-0.48, 0.32, 0.48, 0.48, 0.07), 2.27, 1, M.grille, 0.05, [], 0.004);
-  k.plate([[-0.76, 2.06], [0.76, 2.06], [0.6, 2.28], [-0.6, 2.28]], 0.29, 0.02, M.trim);
-  // rear: smoked clusters with big round lamps, body-colour centre, plate, single big pipe, diffuser
-  const RZ = -2.25;
-  sym(s => {
-    k.fascia(ellipsePts(s * 0.55, 0.66, 0.29, 0.11, 32), RZ, -1, M.trim, 0.03, [], 0.01);
-    k.fascia(ellipsePts(s * 0.68, 0.66, 0.09, 0.09, 24), RZ, -1, M.tail, 0.03, [], 0.018);
-    k.fascia(ellipsePts(s * 0.43, 0.66, 0.08, 0.08, 24), RZ, -1, M.tail, 0.03, [], 0.018);
-    k.glow(s * 0.55, 0.66, RZ, 0.85, 0.42, -1);
-  });
-  k.decal(0.36, 0.11, 0, 0.5, RZ - 0.02, M.plate, 'z', -1);
-  k.cyl(0.06, 0.06, 0.14, 0.52, 0.3, -2.25, M.chrome, 'z', 16, true);
-  k.fascia(roundRect(-0.62, 0.24, 0.62, 0.36, 0.04), RZ, -1, M.trim, 0.04, [], 0.004);
-  // tall hoop wing: uprights sweep up from the deck to a full-width blade
-  sym(s => k.prof([[-2.17, 0.89], [-1.86, 0.92], [-1.97, 1.17], [-2.13, 1.17]], 0.06, s * 0.7, M.paint, 0.02));
-  k.foil(0.3, 0.1, 1.52, 0, 1.18, -2.05, 0.06, M.paint);
-  k.mirrorPod(0.88, 0.96, 0.66, 0.15, 0.08, 0.12);
-  wheelSet(k, body, { ...W, rim: 0.66, style: 'five', rimMat: M.alu, caliper: M.caliperRed });
-};
-
-/* ================================================================ Central-seat hypercar
- * Central-seat V12 hypercar: 4.29 m long, 1.82 m wide, 1.14 m tall, 2.72 m wheelbase,
- * 17-inch wheels. Compact canopy with the roof snorkel, lamp clusters on the nose corners,
- * big rounded side scoops, a louvred engine cover, rear flap and round lamps in a black tail. */
-MODELS.centro = (k) => {
-  const M = k.M;
-  k.style = 'arcade';
-  const W = { fz: 1.3, rz: -1.42, fr: 0.32, rr: 0.358, fx: 0.77, rx: 0.76, fw: 0.235, rw: 0.315 };
-  const body = k.loft([
-    [-2.17, 0.78, 0.32, 0.66, 0.82, 5.5],
-    [-2.12, 0.87, 0.27, 0.66, 0.86, 5.5],
-    [-1.90, 0.905, 0.22, 0.64, 0.90, 5.5, 0.04],
-    [-1.42, 0.91, 0.17, 0.60, 0.91, 5.5, 0.08],
-    [-0.70, 0.89, 0.15, 0.55, 0.86, 5.5, 0.06],
-    [0.10, 0.875, 0.15, 0.51, 0.74, 5.5, 0.04],
-    [0.80, 0.885, 0.15, 0.52, 0.74, 5.5, 0.1],
-    [1.30, 0.90, 0.15, 0.56, 0.77, 5.5, 0.15],
-    [1.80, 0.86, 0.15, 0.47, 0.64, 5, 0.08],
-    [2.05, 0.76, 0.15, 0.36, 0.44, 4.5, 0.02],
-    [2.12, 0.58, 0.17, 0.31, 0.38, 4],
-  ], {
-    arches: [k.arch(W.fz, W.fr, W.fx, W.fw), k.arch(W.rz, W.rr, W.rx, W.rw)],
-    dents: [{ z0: -1.15, z1: -0.75, y0: 0.34, y1: 0.62, depth: 0.09, s: 0.03 }],
-  });
-  k.skin(body, M.paint);
-  archLips(k, body, M.paint, 0.012);
-  const cab = k.loft([
-    [-1.15, 0.50, 0.74, 0.82, 0.86, 3],
-    [-0.80, 0.58, 0.72, 0.83, 1.02, 3],
-    [-0.35, 0.62, 0.70, 0.82, 1.12, 3.2],
-    [0.05, 0.64, 0.68, 0.80, 1.14, 3.2],
-    [0.40, 0.67, 0.66, 0.77, 1.06, 3],
-    [0.90, 0.72, 0.64, 0.71, 0.74, 3],
-    [0.96, 0.70, 0.64, 0.70, 0.71, 3],
-  ], { n: 32, kb: 22, ka: 3 });
-  k.skin(cab, M.paint);
-  k.top(cab, quad([0.38, -0.58], [0.94, -0.69], [0.38, 0.58], [0.94, 0.69]), M.glass);
-  k.side(cab, quad([-0.78, 0.84], [0.86, 0.74], [-0.56, 1.0], [0.3, 1.08]), M.glass);
-  // roof snorkel feeding the V12, open at its front
-  k.prof([[-0.1, 1.12], [-0.22, 1.172], [-0.9, 1.1], [-1.0, 1.03], [-0.1, 1.03]], 0.2, 0, M.paint, 0.05);
-  k.fascia(roundRect(-0.065, 1.128, 0.065, 1.162, 0.015), -0.22, 1, M.grille, 0.02, [], 0.004);
-  // louvred engine cover, door shut, sill, big rounded side scoops
-  louvres(k, body, -1.98, -1.22, -0.44, 0.44, 8, { mat: M.gloss });
-  shut(k, body, 0.86, 0.2, 0.68, -0.06); shut(k, body, -0.7, 0.2, 0.84, 0.02);
-  k.side(body, rect(-0.98, 0.98, 0.15, 0.22), M.carbon, { off: 0.006 });
-  k.side(body, quad([-1.15, 0.36], [-0.75, 0.36], [-1.12, 0.62], [-0.8, 0.6]), M.grille, { off: 0.002 });
-  // front: lamp clusters on the nose corners, low oval mouth, centre intake, splitter
-  sym(s => {
-    k.top(body, ellipse(1.88, s * 0.6, 0.2, 0.1, s * -0.3), M.lens, { off: 0.006, nu: 8, nv: 24 });
-    for (const t of [-0.1, 0, 0.1]) k.top(body, ellipse(1.88 + t, s * (0.6 - t * 0.3), 0.035, 0.035), M.lamp, { off: 0.011, nu: 3, nv: 12 });
-    k.fascia(ellipsePts(s * 0.55, 0.25, 0.14, 0.055, 18), 2.0, 1, M.grille, 0.05, [], 0.04);
-  });
-  k.fascia(ellipsePts(0, 0.26, 0.28, 0.06, 24), 2.12, 1, M.grille, 0.05, [], 0.004);
-  k.plate([[-0.82, 1.9], [0.82, 1.9], [0.7, 2.1], [-0.7, 2.1]], 0.08, 0.02, M.trim);
-  // rear: black panel, two round lamps each side, centre pipes, plate, diffuser, rear flap
-  const RZ = -2.17;
-  k.fascia(roundRect(-0.82, 0.34, 0.82, 0.76, 0.07), RZ, -1, M.grille, 0.04);
-  sym(s => {
-    for (const x of [0.5, 0.68]) {
-      k.fascia(ellipsePts(s * x, 0.6, 0.088, 0.088, 24), RZ, -1, M.trim, 0.03, [], 0.012);
-      k.fascia(ellipsePts(s * x, 0.6, 0.074, 0.074, 24), RZ, -1, M.tail, 0.03, [], 0.02);
+    if (cfg.open) {
+      k.box(cfg.bodyW * 0.72, 0.1, L * 0.34, 0, cfg.belt + 0.02, -L * 0.05, M.interior);
+      for (const s of [-1, 1]) k.box(0.42, 0.5, 0.14, s * cfg.bodyW * 0.2, cfg.belt + 0.28, -L * 0.14, M.leather, -0.25);
+      if (!cfg.wings) k.box(cfg.bodyW * 0.78, 0.42, 0.04, 0, cfg.belt + 0.3, L * 0.16, M.glass, -0.45);
     }
-    k.glow(s * 0.59, 0.6, RZ, 0.6, 0.36, -1);
-    k.cyl(0.05, 0.05, 0.12, s * 0.09, 0.44, -2.19, M.chrome, 'z', 14, true);
-  });
-  k.decal(0.34, 0.1, 0, 0.62, RZ - 0.03, M.plate, 'z', -1);
-  k.plate([[-0.8, -2.22], [0.8, -2.22], [0.82, -1.7], [-0.82, -1.7]], 0.12, 0.02, M.trim);
-  for (let i = -2; i <= 2; i++) k.box(0.012, 0.18, 0.4, i * 0.26, 0.22, -2.0, M.carbon);
-  k.foil(0.26, 0.09, 1.36, 0, 0.885, -2.0, 0.12, M.paint);
-  k.mirrorPod(0.95, 0.8, 0.62, 0.16, 0.075, 0.11);
-  wheelSet(k, body, { ...W, rim: 0.7, style: 'five', rimMat: M.alu, caliper: M.caliperBlack });
-};
-
-/* ================================================================ Mid-engine coupe
- * Mid-engine V6 coupe: 4.41 m long, 1.81 m wide, 1.17 m tall, 2.53 m wheelbase,
- * 15/16-inch wheels. Low pointed nose with closed pop-up lamps, a cockpit set forward under
- * a black roof, flying-buttress sails over a louvred rear deck, a scoop ahead of the rear
- * wheel and a full-width lamp band under an integrated spoiler. */
-MODELS.kaze = (k) => {
-  const M = k.M;
-  k.style = 'arcade';
-  const W = { fz: 1.24, rz: -1.29, fr: 0.30, rr: 0.315, fx: 0.76, rx: 0.765, fw: 0.215, rw: 0.235 };
-  const body = k.loft([
-    [-2.19, 0.80, 0.36, 0.64, 0.80, 6],
-    [-2.15, 0.87, 0.31, 0.64, 0.84, 6],
-    [-1.90, 0.90, 0.27, 0.63, 0.87, 6, 0.02],
-    [-1.29, 0.905, 0.23, 0.60, 0.88, 6, 0.04],
-    [-0.60, 0.89, 0.21, 0.56, 0.84, 6, 0.03],
-    [0.20, 0.885, 0.21, 0.54, 0.76, 6, 0.02],
-    [0.80, 0.89, 0.21, 0.52, 0.72, 6, 0.05],
-    [1.24, 0.90, 0.21, 0.52, 0.715, 6, 0.08],
-    [1.80, 0.87, 0.21, 0.44, 0.585, 6, 0.05],
-    [2.12, 0.78, 0.22, 0.38, 0.46, 5, 0.02],
-    [2.22, 0.60, 0.24, 0.33, 0.40, 4],
-  ], {
-    arches: [k.arch(W.fz, W.fr, W.fx, W.fw), k.arch(W.rz, W.rr, W.rx, W.rw)],
-    dents: [{ z0: -1.0, z1: -0.6, y0: 0.4, y1: 0.58, depth: 0.06, s: 0.03 }],
-  });
-  k.skin(body, M.paint);
-  archLips(k, body, M.paint, 0.012);
-  const cab = k.loft([
-    [-1.05, 0.54, 0.76, 0.82, 0.86, 3],
-    [-0.75, 0.60, 0.74, 0.84, 1.02, 3],
-    [-0.30, 0.64, 0.72, 0.84, 1.13, 3.2],
-    [0.10, 0.66, 0.70, 0.83, 1.16, 3.2],
-    [0.45, 0.69, 0.68, 0.80, 1.08, 3],
-    [0.95, 0.74, 0.66, 0.74, 0.78, 3],
-    [1.02, 0.72, 0.66, 0.73, 0.75, 3],
-  ], { n: 32, kb: 22, ka: 3 });
-  k.skin(cab, M.paint);
-  // canopy look: wraparound glass under a black roof
-  k.top(cab, quad([0.44, -0.6], [0.99, -0.71], [0.44, 0.6], [0.99, 0.71]), M.glass);
-  k.side(cab, quad([-0.92, 0.86], [0.9, 0.76], [-0.68, 1.0], [0.36, 1.07]), M.glass);
-  k.top(cab, rect(-0.85, 0.46, -0.58, 0.58), M.gloss, { off: 0.003 });
-  // flying-buttress sails and a louvred deck between them, small vertical rear glass
-  sym(s => k.prof([[-0.72, 1.0], [-1.05, 0.95], [-1.8, 0.875], [-1.8, 0.84], [-0.72, 0.84]], 0.1, s * 0.62, M.paint, 0.03));
-  k.fascia(roundRect(-0.5, 0.86, 0.5, 0.97, 0.03), -1.06, -1, M.glass, 0.02, [], 0.004);
-  louvres(k, body, -1.78, -1.15, -0.42, 0.42, 7);
-  // sides: shut, black sill, scoop ahead of the rear wheel
-  shut(k, body, 0.95, 0.22, 0.7, -0.05); shut(k, body, -0.62, 0.22, 0.84, 0.02);
-  k.side(body, rect(-0.95, 0.95, 0.2, 0.27), M.trim, { off: 0.006 });
-  k.side(body, quad([-1.0, 0.41], [-0.6, 0.41], [-1.0, 0.57], [-0.63, 0.57]), M.grille, { off: 0.002 });
-  // front: closed pop-up lamp lids, slim intake, corner lamps
-  sym(s => {
-    // closed pop-up lamp lids: body colour, outlined by thin shut lines
-    const x0 = Math.min(s * 0.4, s * 0.72), x1 = Math.max(s * 0.4, s * 0.72);
-    for (const [z0, z1, a0, a1] of [[1.72, 1.732, x0, x1], [2.008, 2.02, x0, x1], [1.72, 2.02, x0, x0 + 0.012], [1.72, 2.02, x1 - 0.012, x1]]) {
-      k.top(body, rect(z0, z1, a0, a1), M.trim, { off: 0.005, nu: 2, nv: 2 });
+    if (cfg.bed) {
+      for (const s of [-1, 1]) k.box(0.08, 0.42, L * 0.36, s * (hw - 0.04), cfg.belt + 0.2, -L * 0.3, M.paint);
+      k.box(cfg.bodyW * 0.94, 0.42, 0.08, 0, cfg.belt + 0.2, -L / 2 + 0.06, M.paint);
+      k.box(cfg.bodyW * 0.86, 0.06, L * 0.34, 0, cfg.belt + 0.02, -L * 0.3, M.trim);
     }
-    k.fascia(roundRect(Math.min(s * 0.48, s * 0.7), 0.3, Math.max(s * 0.48, s * 0.7), 0.355, 0.015), 2.2, 1, M.lens, 0.03, [], 0.012);
-    k.fascia(roundRect(Math.min(s * 0.62, s * 0.7), 0.305, Math.max(s * 0.62, s * 0.7), 0.35, 0.012), 2.2, 1, M.amber, 0.03, [], 0.016);
-  });
-  k.fascia(roundRect(-0.42, 0.25, 0.42, 0.31, 0.02), 2.22, 1, M.grille, 0.04, [], 0.004);
-  k.plate([[-0.78, 2.0], [0.78, 2.0], [0.5, 2.22], [-0.5, 2.22]], 0.17, 0.02, M.trim);
-  // rear: full-width lamp band under the integrated spoiler, plate, twin pipes, diffuser
-  const RZ = -2.19;
-  k.fascia(roundRect(-0.84, 0.58, 0.84, 0.77, 0.04), RZ, -1, M.trim, 0.03);
-  sym(s => {
-    k.fascia(roundRect(Math.min(s * 0.3, s * 0.82), 0.6, Math.max(s * 0.3, s * 0.82), 0.75, 0.03), RZ, -1, M.tail, 0.03, [], 0.014);
-    k.glow(s * 0.56, 0.675, RZ, 0.85, 0.36, -1);
-    k.cyl(0.042, 0.042, 0.12, s * 0.42, 0.28, -2.2, M.chrome, 'z', 14, true);
-  });
-  k.fascia(roundRect(-0.28, 0.62, 0.28, 0.73, 0.02), RZ, -1, M.accent2, 0.03, [], 0.012);
-  k.decal(0.36, 0.11, 0, 0.47, RZ - 0.02, M.plate, 'z', -1);
-  k.fascia(roundRect(-0.6, 0.22, 0.6, 0.32, 0.03), RZ, -1, M.trim, 0.04, [], 0.004);
-  k.prof([[-2.19, 0.79], [-1.98, 0.85], [-1.97, 0.875], [-2.21, 0.83]], 1.66, 0, M.paint, 0.015);
-  k.mirrorPod(0.9, 0.82, 0.78, 0.15, 0.075, 0.11);
-  wheelSet(k, body, { ...W, rim: 0.66, style: 'six', rimMat: M.alu, caliper: M.caliperBlack });
-};
-
-/* ================================================================ Muscle car
- * Late-60s style fastback (restomod stance): 4.61 m long, 1.79 m wide. */
-MODELS.muscle = (k) => {
-  const M = k.M;
-  k.style = 'arcade';
-  const W = { fz: 1.47, rz: -1.27, fr: 0.345, rr: 0.355, fx: 0.745, rx: 0.745, fw: 0.26, rw: 0.3 };
-  const body = k.loft([
-    [-2.16, 0.80, 0.40, 0.72, 0.93, 6],
-    [-2.12, 0.87, 0.34, 0.70, 0.955, 6],
-    [-1.90, 0.89, 0.28, 0.68, 0.965, 6],
-    [-1.27, 0.895, 0.25, 0.67, 0.975, 6, 0.01],
-    [-0.30, 0.885, 0.24, 0.67, 0.96, 6],
-    [0.70, 0.885, 0.24, 0.67, 0.95, 6],
-    [1.47, 0.89, 0.25, 0.68, 0.93, 6, 0.02],
-    [2.25, 0.87, 0.29, 0.67, 0.91, 6, 0.02],
-    [2.40, 0.85, 0.32, 0.66, 0.90, 6],
-    [2.45, 0.79, 0.34, 0.64, 0.88, 6],
-  ], {
-    arches: [k.arch(W.fz, W.fr, W.fx, W.fw, 0.05), k.arch(W.rz, W.rr, W.rx, W.rw, 0.05)],
-    dents: [{ z0: -0.72, z1: -0.34, y0: 0.5, y1: 0.66, depth: 0.05, s: 0.03 }],
-  });
-  k.skin(body, M.paint);
-  archLips(k, body, M.paint, 0.014);
-  const cab = k.loft([
-    [-2.0, 0.60, 0.85, 0.94, 0.965, 3],
-    [-1.6, 0.66, 0.85, 0.96, 1.08, 3.2],
-    [-0.8, 0.70, 0.85, 0.98, 1.26, 3.5],
-    [-0.3, 0.71, 0.85, 0.98, 1.31, 3.5],
-    [0.15, 0.72, 0.85, 0.98, 1.31, 3.5],
-    [0.45, 0.74, 0.85, 0.97, 1.17, 3.5],
-    [0.72, 0.76, 0.85, 0.96, 0.955, 3.5],
-    [0.76, 0.74, 0.85, 0.955, 0.95, 3.5],
-  ], { n: 32, kb: 22, ka: 3 });
-  k.skin(cab, M.paint);
-  k.top(cab, quad([0.16, -0.6], [0.73, -0.71], [0.16, 0.6], [0.73, 0.71]), M.glass);
-  k.side(cab, quad([-0.78, 1.0], [0.68, 0.99], [-0.36, 1.23], [0.14, 1.27]), M.glass);
-  k.side(cab, quad([-1.18, 1.0], [-0.95, 1.0], [-0.95, 1.08], [-0.86, 1.14]), M.trim, { off: 0.005 });
-  k.top(cab, quad([-1.9, -0.5], [-0.85, -0.56], [-1.9, 0.5], [-0.85, 0.56]), M.glass);
-  // Shelby-style twin stripes over the whole car
-  sym(s => {
-    const [a, b] = s > 0 ? [0.09, 0.3] : [-0.3, -0.09];
-    k.top(body, rect(0.74, 2.46, a, b), M.accent, { off: 0.005, nu: 30, nv: 3 });
-    k.top(body, rect(-2.13, -1.92, a, b), M.accent, { off: 0.005, nu: 4, nv: 3 });
-    k.top(cab, rect(-0.82, 0.17, a, b), M.accent, { off: 0.005, nu: 16, nv: 3 });
-    k.top(cab, rect(-2.0, -1.9, a, b), M.accent, { off: 0.005, nu: 3, nv: 3 });
-  });
-  k.side(body, rect(-1.9, 2.3, 0.27, 0.34), M.accent, { off: 0.005, nu: 40, nv: 2 });
-  // side scoop, shut lines, chrome
-  k.side(body, quad([-0.7, 0.51], [-0.36, 0.51], [-0.7, 0.65], [-0.4, 0.65]), M.grille, { off: 0.002 });
-  shut(k, body, 0.68, 0.28, 0.93); shut(k, body, -0.76, 0.28, 0.95);
-  // front: recessed grille with chrome surround, round headlights, chrome bumper
-  const grille = roundRect(-0.6, 0.48, 0.6, 0.82, 0.08);
-  k.fascia(grille, 2.45, 1, M.chrome, 0.05, [roundRect(-0.57, 0.5, 0.57, 0.8, 0.07)], 0.01);
-  k.fascia(roundRect(-0.57, 0.5, 0.57, 0.8, 0.07), 2.45, 1, M.grille, 0.06, [], 0.004);
-  for (let i = 0; i < 6; i++) k.fascia([[-0.56, 0.52 + i * 0.05], [0.56, 0.52 + i * 0.05], [0.56, 0.528 + i * 0.05], [-0.56, 0.528 + i * 0.05]], 2.45, 1, M.gunmetal, 0.02, [], 0.008);
-  sym(s => {
-    k.fascia(ellipsePts(s * 0.7, 0.72, 0.085, 0.085, 20), 2.45, 1, M.chrome, 0.03, [ellipsePts(s * 0.7, 0.72, 0.07, 0.07, 20)], 0.012);
-    k.fascia(ellipsePts(s * 0.7, 0.72, 0.072, 0.072, 20), 2.45, 1, M.lamp, 0.03, [], 0.004);
-    k.fascia(ellipsePts(s * 0.44, 0.65, 0.045, 0.045, 14), 2.45, 1, M.amber, 0.03, [], 0.004);
-  });
-  k.tube([[-0.86, 0.38, 2.3], [-0.8, 0.38, 2.46], [0, 0.38, 2.5], [0.8, 0.38, 2.46], [0.86, 0.38, 2.3]], 0.05, M.chrome, 40, false, 10);
-  // rear: black tail panel, triple lamps, gas cap, bumper, exhausts
-  k.fascia(roundRect(-0.8, 0.56, 0.8, 0.84, 0.05), -2.16, -1, M.accent2, 0.03);   // tail panel in a deeper shade of the paint
-  // big triple-bar lamps in a chrome bezel, with a glow halo
-  sym(s => {
-    const x0 = s > 0 ? 0.255 : -0.685, x1 = s > 0 ? 0.685 : -0.255;
-    k.fascia(roundRect(x0, 0.575, x1, 0.835, 0.04), -2.16, -1, M.chrome, 0.03, [roundRect(x0 + 0.02, 0.595, x1 - 0.02, 0.815, 0.03)], 0.01);
-    for (let i = 0; i < 3; i++) k.fascia(roundRect(s * (0.33 + i * 0.14) - 0.06, 0.6, s * (0.33 + i * 0.14) + 0.06, 0.81, 0.025), -2.16, -1, M.tail, 0.03, [], 0.014);
-    k.glow(s * 0.47, 0.705, -2.16, 0.8, 0.55, -1);
-  });
-  k.fascia(ellipsePts(0, 0.7, 0.07, 0.07, 18), -2.16, -1, M.chrome, 0.03, [], 0.012);
-  k.tube([[-0.86, 0.42, -2.0], [-0.8, 0.42, -2.18], [0, 0.42, -2.22], [0.8, 0.42, -2.18], [0.86, 0.42, -2.0]], 0.045, M.chrome, 40, false, 10);
-  sym(s => k.cyl(0.045, 0.045, 0.2, s * 0.5, 0.3, -2.16, M.chrome, 'z', 14, true));
-  k.prof([[-1.1, 0.9], [-1.3, 0.96], [-1.55, 0.99], [-1.56, 1.0], [-1.1, 0.97]], 0.35, 0, M.paint, 0.01);
-  k.prof([[1.1, 0.93], [1.65, 0.93], [1.66, 1.0], [1.35, 0.99]], 0.42, 0, M.paint, 0.02); // hood scoop
-  k.fascia(roundRect(-0.17, 0.935, 0.17, 0.985, 0.02), 1.66, 1, M.grille, 0.02, [], 0.004);
-  k.mirrorPod(0.93, 1.04, 0.62, 0.12, 0.08, 0.12, M.chrome);
-  wheelSet(k, body, { ...W, rim: 0.7, style: 'five', rimMat: M.brightChrome, caliper: M.caliperRed });
-};
-
-/* ================================================================ Classic roadster
- * Long-bonnet 1960s roadster: 4.45 m long, 1.66 m wide, 2.44 m wheelbase. */
-MODELS.classic = (k) => {
-  const M = k.M;
-  k.style = 'arcade';
-  const W = { fz: 1.10, rz: -1.34, fr: 0.33, rr: 0.33, fx: 0.64, rx: 0.64, fw: 0.185, rw: 0.185 };
-  const body = k.loft([
-    [-2.33, 0.56, 0.42, 0.60, 0.70, 2.6],
-    [-2.25, 0.70, 0.34, 0.58, 0.77, 2.8],
-    [-1.90, 0.79, 0.27, 0.56, 0.82, 3, 0.02],
-    [-1.34, 0.83, 0.23, 0.55, 0.85, 3, 0.04],
-    [-0.70, 0.81, 0.22, 0.54, 0.82, 3.2],
-    [0.00, 0.81, 0.22, 0.54, 0.81, 3.2],
-    [0.40, 0.81, 0.22, 0.54, 0.82, 3.2],
-    [1.10, 0.80, 0.23, 0.53, 0.80, 3.2, -0.05],
-    [1.70, 0.74, 0.25, 0.49, 0.74, 3, -0.04],
-    [2.00, 0.60, 0.28, 0.44, 0.64, 2.7],
-    [2.12, 0.42, 0.31, 0.42, 0.55, 2.5],
-  ], { arches: [k.arch(W.fz, W.fr, W.fx, W.fw, 0.07), k.arch(W.rz, W.rr, W.rx, W.rw, 0.07)] });
-  k.skin(body, M.paint);
-  archLips(k, body, M.paint, 0.012);
-  // open cockpit with seats, wheel and a chrome-framed screen
-  k.top(body, rect(-1.0, 0.36, -0.6, 0.6), M.interior, { off: 0.003, nu: 16, nv: 12 });
-  k.tube([[-0.62, 0.81, 0.36], [-0.66, 0.815, -0.4], [-0.5, 0.82, -1.02], [0, 0.82, -1.08], [0.5, 0.82, -1.02], [0.66, 0.815, -0.4], [0.62, 0.81, 0.36]], 0.022, M.leather, 50);
-  sym(s => {
-    k.ellipsoid(0.2, 0.2, 0.06, s * 0.3, 0.92, -0.74, M.leather, 14).rotation.x = -0.2;
-    k.ellipsoid(0.2, 0.05, 0.22, s * 0.3, 0.79, -0.52, M.leather, 14);
-  });
-  const sw = new THREE.TorusGeometry(0.17, 0.014, 6, 24);
-  const swm = k.mesh(sw, M.wood); swm.position.set(0.3, 0.98, 0.12); swm.rotation.x = -0.45;
-  k.box(0.02, 0.02, 0.2, 0.3, 0.92, 0.2, M.chrome, -0.45);
-  const scr = k.mesh(new THREE.PlaneGeometry(1.26, 0.3), M.glass);
-  scr.position.set(0, 0.97, 0.42); scr.rotation.x = -0.55;
-  k.tube([[-0.64, 0.82, 0.5], [-0.62, 1.1, 0.33], [0, 1.12, 0.32], [0.62, 1.1, 0.33], [0.64, 0.82, 0.5]], 0.012, M.chrome, 30);
-  // bonnet louvres and power bulge edge
-  sym(s => { for (let i = 0; i < 5; i++) k.top(body, rect(1.0 + i * 0.07, 1.03 + i * 0.07, s * 0.28, s * 0.44), M.grille, { off: 0.003, nu: 1, nv: 3 }); });
-  // covered headlamps, oval mouth with chrome bar, bumperettes
-  sym(s => {
-    k.top(body, ellipse(1.93, s * 0.47, 0.14, 0.085, s * -0.35), M.lens, { off: 0.004, nu: 8, nv: 20 });
-    k.top(body, ellipse(1.94, s * 0.47, 0.055, 0.045, 0), M.chrome, { off: 0.009, nu: 4, nv: 16 });
-    k.top(body, ellipse(1.94, s * 0.47, 0.03, 0.025, 0), M.lamp, { off: 0.012, nu: 3, nv: 12 });
-  });
-  k.fascia(ellipsePts(0, 0.43, 0.3, 0.1, 28), 2.12, 1, M.grille, 0.04);
-  k.fascia(ellipsePts(0, 0.43, 0.32, 0.115, 28), 2.12, 1, M.chrome, 0.03, [ellipsePts(0, 0.43, 0.3, 0.1, 28)], 0.004);
-  k.box(0.62, 0.02, 0.02, 0, 0.43, 2.13, M.chrome);
-  sym(s => {
-    k.tube([[s * 0.2, 0.35, 2.1], [s * 0.35, 0.34, 2.08], [s * 0.5, 0.34, 1.98]], 0.02, M.chrome, 12);
-    k.tube([[s * 0.3, 0.44, -2.3], [s * 0.5, 0.44, -2.24], [s * 0.66, 0.44, -2.08]], 0.02, M.chrome, 12);
-    // round lamps on each rear wing (dome places on +x; mirror for the left side), with a glow
-    for (const [z, y, r, h, mat] of [[-2.24, 0.64, 0.075, 0.04, M.tail], [-2.18, 0.53, 0.04, 0.028, M.amber]]) {
-      const d = k.dome(body, 'side', z, y, r, r, h, mat);
-      if (s < 0) { const n = new THREE.Vector3(0, 1, 0).applyQuaternion(d.quaternion); n.x = -n.x; d.position.x = -d.position.x; d.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), n); }
+    if (cfg.cage) {
+      for (const s of [-1, 1]) {
+        k.tube([[s * 0.62, 0.85, 0.75], [s * 0.62, 1.72, 0.15], [s * 0.62, 1.72, -0.85], [s * 0.62, 0.9, -1.55]], 0.045, M.trim, 24);
+      }
+      k.tube([[-0.62, 1.72, 0.15], [0, 1.78, 0.15], [0.62, 1.72, 0.15]], 0.045, M.trim, 12);
+      k.box(1.05, 0.55, 0.7, 0, 0.95, -L / 2 + 0.42, M.gunmetal);   // exposed engine
     }
-    k.glow(s * (body.sideX(-2.24, 0.64) - 0.06), 0.64, -2.27, 0.42, 0.34, -1);
-    k.cyl(0.028, 0.028, 0.2, s * 0.08, 0.32, -2.28, M.chrome, 'z', 12, true);
-  });
-  k.mirrorPod(0.0, 1.13, 0.3, 0.14, 0.05, 0.06, M.chrome, false);
-  wheelSet(k, body, { ...W, rim: 0.58, style: 'wire', rimMat: M.chrome, caliper: M.caliperBlack });
-};
-
-/* ================================================================ Rally car
- * Rally car in gravel trim: 4.23 m long, 1.88 m wide, 2.63 m wheelbase. */
-MODELS.rally = (k) => {
-  const M = k.M;
-  k.style = 'arcade';
-  const W = { fz: 1.30, rz: -1.33, fr: 0.34, rr: 0.34, fx: 0.80, rx: 0.80, fw: 0.22, rw: 0.22 };
-  const body = k.loft([
-    [-2.08, 0.82, 0.42, 0.78, 1.02, 5],
-    [-2.02, 0.88, 0.37, 0.76, 1.05, 5],
-    [-1.85, 0.925, 0.33, 0.74, 1.06, 5, 0.03],
-    [-1.33, 0.955, 0.31, 0.72, 1.06, 5, 0.07],
-    [-0.75, 0.885, 0.31, 0.70, 1.05, 5],
-    [0.30, 0.88, 0.31, 0.70, 1.04, 5],
-    [0.85, 0.89, 0.31, 0.70, 1.02, 5, 0.02],
-    [1.30, 0.955, 0.31, 0.70, 0.96, 5, 0.07],
-    [1.85, 0.925, 0.31, 0.66, 0.87, 5, 0.03],
-    [2.08, 0.87, 0.32, 0.63, 0.81, 5],
-    [2.15, 0.77, 0.34, 0.61, 0.78, 5],
-  ], { arches: [k.arch(W.fz, W.fr, W.fx, W.fw, 0.06), k.arch(W.rz, W.rr, W.rx, W.rw, 0.06)] });
-  k.skin(body, M.paint);
-  archLips(k, body, M.paint, 0.02);
-  const cab = k.loft([
-    [-1.90, 0.58, 0.95, 1.04, 1.08, 3.2],
-    [-1.70, 0.63, 0.95, 1.05, 1.2, 3.4],
-    [-1.20, 0.69, 0.95, 1.06, 1.36, 3.5],
-    [-0.60, 0.72, 0.95, 1.06, 1.445, 3.5],
-    [0.05, 0.73, 0.95, 1.05, 1.47, 3.5],
-    [0.55, 0.75, 0.95, 1.05, 1.29, 3.5],
-    [0.90, 0.78, 0.95, 1.03, 1.04, 3.5],
-    [0.95, 0.76, 0.95, 1.03, 1.03, 3.5],
-  ], { n: 32, kb: 22, ka: 3 });
-  k.skin(cab, M.paint);
-  k.top(cab, quad([0.22, -0.62], [0.91, -0.73], [0.22, 0.62], [0.91, 0.73]), M.glass);
-  k.top(cab, quad([0.22, -0.6], [0.34, -0.62], [0.22, 0.6], [0.34, 0.62]), M.gloss, { off: 0.007, nu: 2 });
-  k.side(cab, quad([-1.28, 1.08], [0.84, 1.07], [-0.9, 1.34], [0.22, 1.42]), M.glass);
-  k.top(cab, quad([-1.85, -0.52], [-1.3, -0.6], [-1.85, 0.52], [-1.3, 0.6]), M.glass);
-  // livery: diagonal sweeps, contrasting roof, door plates
-  k.side(body, quad([-2.0, 0.35], [0.4, 0.35], [-2.0, 0.62], [-0.6, 0.98]), M.accent, { off: 0.004 });
-  k.side(body, quad([-2.0, 0.35], [-0.2, 0.35], [-2.0, 0.5], [-0.9, 0.8]), M.accent2, { off: 0.006 });
-  k.side(body, quad([1.2, 0.36], [2.12, 0.36], [1.5, 0.62], [2.12, 0.6]), M.accent, { off: 0.004, nu: 16, nv: 6 });
-  k.top(cab, rect(-1.25, 0.25, -0.6, 0.6), M.accent, { off: 0.004 });
-  k.side(body, rect(0.62, -0.1, 0.62, 0.9), M.plate, { off: 0.007, nu: 8, nv: 6, keep: true });
-  // roof scoop, antennae, wing with tall endplates
-  k.prof([[0.05, 1.46], [0.32, 1.465], [0.3, 1.54], [0.08, 1.545]], 0.3, 0, M.gloss, 0.02);
-  k.fascia(roundRect(-0.12, 1.475, 0.12, 1.53, 0.015), 0.32, 1, M.grille, 0.02, [], 0.002);
-  k.cyl(0.006, 0.006, 0.25, -0.2, 1.58, -0.6, M.gloss, 'y', 6);
-  k.foil(0.4, 0.1, 1.74, 0, 1.36, -2.08, 0.1, M.gloss);
-  k.foil(0.16, 0.1, 1.74, 0, 1.42, -2.3, 0.45, M.gloss);
-  sym(s => k.prof([[-1.85, 1.3], [-2.4, 1.3], [-2.42, 1.48], [-1.98, 1.47]], 0.018, s * 0.87, M.gloss, 0.004));
-  sym(s => k.box(0.02, 0.26, 0.2, s * 0.45, 1.2, -1.95, M.gloss));
-  // front: small headlights, big grille, canards, splitter, red tow strap
-  sym(s => {
-    k.fascia([[0.5, 0.66], [0.8, 0.64], [0.78, 0.72], [0.54, 0.735]], 2.15, 1, M.lens, 0.04);
-    k.fascia([[0.55, 0.675], [0.76, 0.66], [0.75, 0.675], [0.56, 0.69]], 2.15, 1, M.drl, 0.04, [], 0.012);
-    k.side(body, quad([1.96, 0.64], [2.12, 0.63], [1.97, 0.73], [2.11, 0.73]), M.lens, { off: 0.004 });
-    k.box(0.3, 0.012, 0.18, s * 0.78, 0.45, 2.1, M.gloss, 0, s * 0.2, s * 0.12);
-    k.box(0.012, 0.3, 0.4, s * 0.93, 0.47, -1.85, M.trim);
-  });
-  k.fascia(roundRect(-0.46, 0.38, 0.46, 0.62, 0.06), 2.15, 1, M.grille, 0.05);
-  k.fascia2(roundRect(0.52, 0.38, 0.7, 0.56, 0.04), 2.15, 1, M.grille, 0.05);
-  k.plate([[-0.86, 1.95], [0.86, 1.95], [0.82, 2.24], [-0.82, 2.24]], 0.3, 0.025, M.gloss);
-  k.plate([[-0.55, 0.8], [0.55, 0.8], [0.6, 2.0], [-0.6, 2.0]], 0.24, 0.02, M.alu);
-  k.tube([[-0.12, 0.34, 2.16], [0, 0.3, 2.22], [0.12, 0.34, 2.16]], 0.012, M.caliperRed, 10);
-  // mud flaps
-  sym(s => { k.box(0.24, 0.26, 0.01, s * 0.80, 0.19, 0.86, M.trim); k.box(0.24, 0.26, 0.01, s * 0.80, 0.19, -1.8, M.trim); });
-  // rear
-  // tail lamps: one each side (fascia2 mirrors; side patches mirror themselves), wrapping onto the flanks
-  k.fascia2([[0.5, 0.86], [0.8, 0.86], [0.82, 0.96], [0.52, 0.97]], -2.08, -1, M.tail, 0.04);
-  k.side(body, quad([-2.07, 0.86], [-1.95, 0.86], [-2.07, 0.97], [-1.97, 0.97]), M.tail, { off: 0.004 });
-  sym(s => k.glow(s * 0.66, 0.915, -2.08, 0.62, 0.34, -1));
-  k.fascia(roundRect(-0.8, 0.42, 0.8, 0.6, 0.04), -2.08, -1, M.gloss, 0.03);
-  k.cyl(0.06, 0.06, 0.2, 0.55, 0.42, -2.12, M.alu, 'z', 14, true);
-  k.mirrorPod(0.97, 1.1, 0.8, 0.2, 0.1, 0.13, M.accent);
-  wheelSet(k, body, { ...W, rim: 0.56, style: 'rally', rimMat: M.whiteRim, caliper: M.caliperRed });
-};
-
-/* ================================================================ Group B rally legend
- * 1980s Group B rally car: 4.16 m long, 1.86 m wide, 2.22 m wheelbase. */
-MODELS.groupb = (k) => {
-  const M = k.M;
-  k.style = 'arcade';
-  const W = { fz: 1.18, rz: -1.04, fr: 0.33, rr: 0.33, fx: 0.775, rx: 0.775, fw: 0.25, rw: 0.25 };
-  const body = k.loft([
-    [-2.00, 0.84, 0.38, 0.78, 0.97, 8, 0, 0.03],
-    [-1.96, 0.905, 0.33, 0.76, 0.99, 8, 0, 0.03],
-    [-1.04, 0.935, 0.30, 0.75, 1.0, 8, 0.02, 0.03],
-    [-0.50, 0.87, 0.28, 0.74, 0.98, 8, 0, 0.03],
-    [0.55, 0.87, 0.28, 0.74, 0.98, 8, 0, 0.03],
-    [1.18, 0.935, 0.28, 0.73, 0.93, 8, 0.02, 0.03],
-    [1.85, 0.925, 0.28, 0.72, 0.87, 8, 0, 0.03],
-    [2.00, 0.90, 0.28, 0.70, 0.85, 8],
-    [2.04, 0.84, 0.30, 0.68, 0.83, 8],
-  ], { arches: [k.arch(W.fz, W.fr, W.fx, W.fw, 0.06), k.arch(W.rz, W.rr, W.rx, W.rw, 0.06)], n: 70 });
-  k.skin(body, M.paint);
-  archLips(k, body, M.paint, 0.022);
-  const cab = k.loft([
-    [-1.70, 0.66, 0.9, 0.99, 1.02, 4],
-    [-1.55, 0.70, 0.9, 1.0, 1.16, 4.5],
-    [-1.05, 0.72, 0.9, 1.0, 1.34, 5],
-    [-0.10, 0.73, 0.9, 1.0, 1.345, 5],
-    [0.25, 0.75, 0.9, 1.0, 1.18, 5],
-    [0.60, 0.78, 0.9, 0.99, 0.99, 5],
-    [0.64, 0.76, 0.9, 0.985, 0.985, 5],
-  ], { n: 32, kb: 22, ka: 3 });
-  k.skin(cab, M.paint);
-  k.top(cab, quad([-0.02, -0.64], [0.61, -0.74], [-0.02, 0.64], [0.61, 0.74]), M.glass);
-  k.side(cab, quad([-1.0, 1.03], [0.55, 1.02], [-1.0, 1.3], [-0.05, 1.31]), M.glass);
-  k.side(cab, rect(-0.42, -0.36, 1.02, 1.32), M.gloss, { off: 0.008, nu: 1 });
-  k.top(cab, quad([-1.66, -0.55], [-1.12, -0.6], [-1.66, 0.55], [-1.12, 0.6]), M.glass);
-  // Rally side bands and door plates
-  const stripe = (y0, y1, mat, off) => band(k, body, -1.95, 2.0, y0, y1, mat, { off });
-  stripe(0.36, 0.40, M.accent2, 0.005); stripe(0.40, 0.43, M.accent, 0.005); stripe(0.43, 0.46, M.gloss, 0.005);
-  k.side(body, rect(0.48, -0.2, 0.52, 0.8), M.plate, { off: 0.007, nu: 8, nv: 6, keep: true });
-  shut(k, body, 0.56, 0.3, 0.97); shut(k, body, -0.62, 0.3, 0.98);
-  // bonnet vents and roof vent
-  sym(s => k.top(body, rect(1.2, 1.55, s * 0.12, s * 0.42), M.grille, { off: 0.003 }));
-  k.prof([[-0.5, 1.34], [-0.2, 1.345], [-0.22, 1.39], [-0.45, 1.39]], 0.36, 0, M.paint, 0.015);
-  // front: quad rectangular lamps, grille, big shovel splitter with fences
-  sym(s => {
-    k.fascia(roundRect(s > 0 ? 0.36 : -0.8, 0.62, s > 0 ? 0.8 : -0.36, 0.76, 0.015), 2.04, 1, M.chrome, 0.03);
-    k.fascia(roundRect(s > 0 ? 0.38 : -0.58, 0.635, s > 0 ? 0.58 : -0.38, 0.745, 0.01), 2.04, 1, M.lamp, 0.03, [], 0.012);
-    k.fascia(roundRect(s > 0 ? 0.6 : -0.78, 0.635, s > 0 ? 0.78 : -0.6, 0.745, 0.01), 2.04, 1, M.lamp, 0.03, [], 0.012);
-    k.prof([[1.95, 0.14], [2.26, 0.14], [2.24, 0.34], [2.0, 0.36]], 0.02, s * 0.88, M.paint, 0.004);
-  });
-  k.fascia(roundRect(-0.34, 0.6, 0.34, 0.78, 0.02), 2.04, 1, M.grille, 0.03);
-  k.fascia(roundRect(-0.8, 0.33, 0.8, 0.54, 0.03), 2.04, 1, M.grille, 0.04);
-  k.plate([[-0.9, 1.95], [0.9, 1.95], [0.9, 2.26], [-0.9, 2.26]], 0.13, 0.025, M.gloss);
-  // rear: full-width tail panel, huge rear wing
-  k.fascia(roundRect(-0.84, 0.7, 0.84, 0.86, 0.02), -2.0, -1, M.tail, 0.04);
-  k.fascia(roundRect(-0.3, 0.72, 0.3, 0.84, 0.02), -2.0, -1, M.gloss, 0.04, [], 0.012);
-  sym(s => k.glow(s * 0.57, 0.78, -2.0, 0.72, 0.34, -1));
-  k.fascia(roundRect(-0.84, 0.36, 0.84, 0.5, 0.03), -2.0, -1, M.gloss, 0.03);
-  k.cyl(0.06, 0.06, 0.2, -0.5, 0.36, -2.04, M.alu, 'z', 14, true);
-  k.foil(0.5, 0.1, 1.82, 0, 1.25, -2.02, 0.16, M.paint);
-  sym(s => {
-    k.prof([[-1.7, 0.98], [-2.32, 1.1], [-2.3, 1.36], [-1.8, 1.32]], 0.02, s * 0.91, M.paint, 0.004);
-    k.box(0.02, 0.24, 0.12, s * 0.5, 1.1, -1.9, M.gloss);
-    k.box(0.24, 0.28, 0.01, s * 0.775, 0.19, 0.72, M.gloss); k.box(0.24, 0.28, 0.01, s * 0.775, 0.19, -1.5, M.gloss);
-  });
-  k.mirrorPod(0.97, 1.08, 0.5, 0.18, 0.1, 0.12);
-  wheelSet(k, body, { ...W, rim: 0.62, style: 'six', rimMat: M.alu, caliper: M.caliperRed });
-};
-
-/* ================================================================ Open-wheel single-seater
- * Ground-effect open-wheel single-seater: 5.6 m long, 2.0 m wide, 3.6 m wheelbase, 18" wheels. */
-MODELS.formula = (k) => {
-  const M = k.M;
-  k.style = 'arcade';
-  const W = { fz: 1.8, rz: -1.8, fr: 0.36, rr: 0.36, fx: 0.80, rx: 0.79, fw: 0.305, rw: 0.405 };
-  // survival cell and nose
-  const tub = k.loft([
-    [-0.95, 0.34, 0.06, 0.5, 0.86, 3],
-    [-0.30, 0.40, 0.06, 0.5, 0.72, 3.5],
-    [0.50, 0.36, 0.07, 0.5, 0.72, 3.5],
-    [1.00, 0.30, 0.10, 0.45, 0.68, 3.2],
-    [1.80, 0.20, 0.17, 0.38, 0.58, 3],
-    [2.40, 0.13, 0.19, 0.30, 0.42, 2.8],
-    [2.85, 0.075, 0.21, 0.26, 0.31, 2.6],
-  ], { n: 30, kb: 18, ka: 3 });
-  k.skin(tub, M.paint);
-  // engine cover and airbox
-  const cover = k.loft([
-    [-2.35, 0.05, 0.22, 0.3, 0.36, 3],
-    [-2.10, 0.10, 0.20, 0.35, 0.45, 3],
-    [-1.40, 0.22, 0.20, 0.5, 0.72, 3],
-    [-0.70, 0.30, 0.30, 0.62, 0.97, 3],
-    [-0.30, 0.20, 0.50, 0.78, 1.0, 3],
-    [-0.24, 0.17, 0.52, 0.8, 0.98, 3],
-  ], { n: 26, kb: 18, ka: 3 });
-  k.skin(cover, M.paint);
-  k.fascia(ellipsePts(0, 0.9, 0.11, 0.075, 20), -0.24, 1, M.grille, 0.03);
-  // sidepods (downwash style) with inlets
-  const pod = k.loft([
-    [-1.45, 0.05, 0.14, 0.18, 0.2, 3],
-    [-1.20, 0.12, 0.13, 0.25, 0.3, 3],
-    [-0.50, 0.23, 0.12, 0.40, 0.55, 4],
-    [0.20, 0.26, 0.14, 0.46, 0.64, 4],
-    [0.52, 0.23, 0.2, 0.47, 0.63, 4],
-    [0.56, 0.21, 0.22, 0.47, 0.62, 4],
-  ], { n: 24, kb: 16, ka: 3 });
-  sym(s => {
-    k.skin(pod, M.paint, s * 0.52);
-    k.fascia(roundRect(s * 0.52 - 0.17, 0.3, s * 0.52 + 0.17, 0.58, 0.05), 0.56, 1, M.grille, 0.03);
-    k.top(pod, rect(-1.0, 0.3, 0.02, 0.2), M.accent, { off: 0.005, x: s * 0.52, mirror: false });
-  });
-  // livery stripes on nose and engine cover
-  k.top(tub, rect(1.0, 2.86, -0.07, 0.07), M.accent, { off: 0.004, nu: 24, nv: 4 });
-  k.top(cover, rect(-2.3, -0.7, -0.06, 0.06), M.accent, { off: 0.004, nu: 20, nv: 4 });
-  k.side(cover, quad([-2.2, 0.36], [-1.0, 0.5], [-2.2, 0.44], [-1.0, 0.72]), M.accent2, { off: 0.004, nu: 16, nv: 4 });
-  // cockpit, driver, halo, T-cam, fin
-  k.top(tub, rect(-0.55, 0.4, -0.27, 0.27), M.grille, { off: 0.003, nu: 12, nv: 10 });
-  k.ellipsoid(0.13, 0.14, 0.15, 0, 0.83, -0.2, M.helmet, 20);
-  k.ellipsoid(0.132, 0.045, 0.12, 0, 0.845, -0.16, M.glass, 16).rotation.x = 0.15;
-  k.box(0.26, 0.03, 0.02, 0, 0.9, -0.1, M.accent);
-  k.tube([[-0.4, 0.73, -0.4], [-0.42, 0.9, -0.15], [-0.32, 0.96, 0.18], [0, 0.97, 0.32], [0.32, 0.96, 0.18], [0.42, 0.9, -0.15], [0.4, 0.73, -0.4]], 0.035, M.carbon, 48, false, 10);
-  k.tube([[0, 0.97, 0.32], [0, 0.88, 0.52], [0, 0.72, 0.6]], 0.03, M.carbon, 12, false, 8);
-  k.box(0.1, 0.05, 0.12, 0, 1.02, -0.3, M.caliperYellow);
-  k.prof([[-0.7, 0.96], [-2.2, 0.44], [-2.3, 0.62], [-1.4, 0.82], [-0.75, 0.99]], 0.012, 0, M.paint, 0.003);
-  k.decal(0.3, 0.2, 0.012, 0.74, -1.55, M.num, 'x', 1); k.decal(0.3, 0.2, -0.012, 0.74, -1.55, M.num, 'x', -1);
-  k.decal(0.16, 0.16, 0, 0.44, 2.4, M.num, 'y', 1, -0.2);
-  // mirrors on stalks
-  sym(s => { k.ellipsoid(0.08, 0.04, 0.05, s * 0.5, 0.72, 0.42, M.paint, 12); k.box(0.2, 0.015, 0.03, s * 0.38, 0.7, 0.42, M.carbon); });
-  // floor with edge wings
-  k.plate([[-0.62, 1.05], [0.62, 1.05], [0.82, 0.5], [0.9, -1.2], [0.62, -1.45], [0.62, -2.15], [-0.62, -2.15], [-0.62, -1.45], [-0.9, -1.2], [-0.82, 0.5]], 0.04, 0.025, M.trim);
-  k.plate([[-0.5, -2.15], [0.5, -2.15], [0.5, -2.4], [-0.5, -2.4]], 0.08, 0.02, M.trim);
-  for (let i = -2; i <= 2; i++) k.box(0.01, 0.22, 0.55, i * 0.22, 0.18, -2.15, M.carbon);
-  // front wing: four elements sweeping up to the nose, endplates
-  const fw = [[0.34, 0.07, 2.72, 0.12, 0.0], [0.2, 0.12, 2.52, 0.2, 0.25], [0.16, 0.17, 2.4, 0.26, 0.45], [0.12, 0.22, 2.3, 0.31, 0.65]];
-  sym(s => {
-    for (const [chord, t, z, y, a] of fw) k.foil(chord, t * 0.9, 0.78, s * 0.56, y, z, a, a > 0.5 ? M.paint : M.carbon);
-    k.prof([[2.25, 0.06], [2.95, 0.06], [2.95, 0.16], [2.6, 0.3], [2.3, 0.3]], 0.015, s * 0.96, M.carbon, 0.003);
-  });
-  k.foil(0.34, 0.07, 0.4, 0, 0.1, 2.75, 0.0, M.carbon);
-  // rear wing, beam wing, pylon, rain light
-  k.foil(0.36, 0.1, 1.0, 0, 0.83, -2.4, 0.12, M.carbon);
-  k.foil(0.18, 0.1, 1.0, 0, 0.93, -2.58, 0.5, M.paint);
-  k.foil(0.2, 0.1, 0.9, 0, 0.4, -2.35, 0.2, M.carbon);
-  sym(s => k.prof([[-2.22, 0.62], [-2.7, 0.66], [-2.74, 0.98], [-2.6, 1.02], [-2.26, 1.0], [-2.2, 0.9]], 0.015, s * 0.5, M.paint, 0.003));
-  k.prof([[-2.2, 0.3], [-2.45, 0.3], [-2.5, 0.8], [-2.35, 0.82]], 0.02, 0, M.carbon, 0.004);
-  // rain light: a bright bar on the crash structure, with a glow
-  k.box(0.18, 0.08, 0.02, 0, 0.3, -2.43, M.tail);
-  k.glow(0, 0.3, -2.43, 0.5, 0.36, -1);
-  // suspension: wishbones and push/pull rods
-  sym(s => {
-    for (const [z0, zw] of [[1.9, 1.8], [-1.6, -1.8]]) {
-      const x0 = s * 0.2, x1 = s * 0.62;
-      k.tube([[x0, 0.25, z0 + 0.2], [x1, 0.28, zw]], 0.018, M.carbon, 2, false, 6);
-      k.tube([[x0, 0.25, z0 - 0.2], [x1, 0.28, zw]], 0.018, M.carbon, 2, false, 6);
-      k.tube([[x0, 0.5, z0 + 0.15], [x1, 0.5, zw]], 0.016, M.carbon, 2, false, 6);
-      k.tube([[x0, 0.5, z0 - 0.15], [x1, 0.5, zw]], 0.016, M.carbon, 2, false, 6);
-      k.tube([[x0, 0.55, z0], [x1, 0.3, zw]], 0.014, M.carbon, 2, false, 6);
+    if (cfg.lightBar) {
+      k.box(1.25, 0.12, 0.34, 0, 1.78, -0.2, M.trim);
+      k.box(0.55, 0.13, 0.3, -0.32, 1.79, -0.2, M.amber);
+      k.box(0.55, 0.13, 0.3, 0.32, 1.79, -0.2, M.drl);
     }
-    // wheel-wake deflectors over the front tyres
-    const d = new THREE.TorusGeometry(0.42, 0.012, 4, 20, Math.PI * 0.55);
-    d.rotateY(Math.PI / 2);
-    const dm = k.mesh(d, M.carbon); dm.position.set(s * 0.8, 0.36, 1.8); dm.rotation.x = -Math.PI * 0.05;
-  });
-  wheelSet(k, null, { ...W, rim: 0.635, style: 'f1', rimMat: M.blackRim, caliper: M.caliperBlack, band: M.pirelliRed, accentMat: M.accent });
+    if (cfg.pushBar) {
+      k.box(1.5, 0.14, 0.1, 0, 0.62, L / 2 + 0.1, M.trim);
+      for (const s of [-1, 1]) k.box(0.1, 0.62, 0.1, s * 0.55, 0.55, L / 2 + 0.1, M.trim);
+    }
+    if (cfg.stacks) {
+      for (const s of [-1, 1]) k.cyl(0.07, 0.07, 1.5, s * 0.92, 2.35, -1.15, M.chrome, 'y');
+      k.box(0.5, 0.35, L * 0.62, 0, 1.25, 0, M.trim);   // chassis
+      for (const axle of [wh.front, wh.rear]) k.cyl(0.09, 0.09, axle.x * 2, 0, axle.r, axle.z, M.gunmetal, 'x');
+    }
+    if (cfg.spoiler) {
+      k.box(cfg.bodyW * 0.82, 0.07, 0.42, 0, cfg.spoiler, -L / 2 + 0.28, M.carbon, 0.12);
+      for (const s of [-1, 1]) k.box(0.07, cfg.spoiler - cfg.belt, 0.3, s * cfg.bodyW * 0.3, (cfg.spoiler + cfg.belt) / 2, -L / 2 + 0.3, M.carbon);
+    }
+    if (cfg.lampPod) for (const s of [-0.45, -0.15, 0.15, 0.45]) k.cyl(0.09, 0.09, 0.08, s, 0.92, L / 2 - 0.05, M.lamp, 'z');
+    if (cfg.wings) {
+      k.box(1.95, 0.06, 0.55, 0, 0.16, L / 2 - 0.3, M.carbon);
+      k.box(1.05, 0.06, 0.45, 0, 0.95, -L / 2 + 0.3, M.carbon, 0.25);
+      for (const s of [-1, 1]) k.box(0.06, 0.62, 0.4, s * 0.5, 0.62, -L / 2 + 0.32, M.carbon);
+      k.box(0.34, 0.5, 0.9, 0, 0.95, -0.55, M.paint);   // airbox / engine cover
+      k.tube([[-0.34, 0.78, 0.45], [0, 1.02, 0.3], [0.34, 0.78, 0.45]], 0.04, M.trim, 16);   // halo
+    }
+    // lamps, grille, plate: every class reads front/rear at a glance
+    const lampY = cfg.flatTop ? 0.95 : Math.min(cfg.belt + 0.05, dims.H * 0.62);
+    k.box(cfg.bodyW * 0.55, 0.22, 0.06, 0, lampY - 0.28, L / 2 - 0.02, M.grille);
+    for (const s of [-1, 1]) {
+      k.box(cfg.bodyW * 0.24, 0.16, 0.06, s * hw * 0.68, lampY, L / 2 - 0.03, M.lamp);
+      k.box(cfg.bodyW * 0.26, 0.14, 0.06, s * hw * 0.66, lampY, -L / 2 + 0.03, M.tail);
+      k.glow(s * hw * 0.66, lampY, -L / 2 + 0.02, 0.5, 0.3, -1);
+    }
+    k.decal(0.52, 0.32, 0, Math.max(0.32, lampY - 0.42), -L / 2 - 0.01, M.plate, 'z', -1);
+  };
+}
+for (const shape of Object.keys(FALLBACK)) MODELS[shape] = fallbackCar(shape);
+
+/** Baked factory colours, for the procedural stand-in when no respray is chosen. */
+export const FACTORY_COLORS = {
+  classic: 0xf2f2f2, raiden: 0x2456c8, muscle: 0x7fb2e5, pony: 0x8a8f98,
+  rally: 0xf4f4f4, groupb: 0xe8761a, mamba: 0x2e7d4f, super: 0x141416,
+  kaze: 0x2456c8, v12: 0xa8d81a, centro: 0xf0f0f2, formula: 0x1a1a1e,
 };
+const paintOrFactory = (shape, color) => color ?? FACTORY_COLORS[shape] ?? 0xff6b1a;
 
 /* ================================================================ instances */
 
@@ -1191,7 +404,7 @@ function liteGeometry(shape) {
  * stand-in, never the near model (buildCarLOD avoids it once a GLB is ready).
  */
 export function buildCarLite(shape, color) {
-  const c = new THREE.Color(color);
+  const c = new THREE.Color(paintOrFactory(shape, color));
   const hsl = {}; c.getHSL(hsl, THREE.SRGBColorSpace);
   const light = hsl.l > 0.62 || (hsl.h > 0.1 && hsl.h < 0.2 && hsl.l > 0.45);
   const u = { uPaint: { value: c }, uAccent: { value: new THREE.Color(light ? 0x15171c : 0xf3f3f1) }, uAccent2: { value: c.clone().offsetHSL(0, 0, light ? -0.3 : -0.18) } };
@@ -1268,10 +481,10 @@ function shadowOnlyMaterial() {
  */
 export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = false } = {}) {
   // Twelve shapes are real GLB models (see glbcars.js): use the loaded template
-  // when it is ready, and fall through to the procedural car when it is not
-  // (preload still running, or the file failed to load). The GLB body is
-  // re-tinted to `color` in the shader (see applyGlbPaint in glbcars.js);
-  // their meshes already cast shadows, so no shadow proxy is needed.
+  // when it is ready, and fall through to the procedural stand-in when it is
+  // not (preload still running, or the file failed to load). `color` is the
+  // respray, or null for the baked factory finish; their meshes already
+  // cast shadows, so no shadow proxy is needed.
   if (isGlbShape(shape)) {
     const glb = buildGlbCarMesh(shape, color);
     if (glb) return glb;
@@ -1279,7 +492,7 @@ export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = fal
   const g = template(shape, quality).clone(true);
   const roles = new Set();
   g.traverse((o) => { if (o.isMesh) for (const mm of [].concat(o.material)) if (mm?.userData?.role) roles.add(mm.userData.role); });
-  const mats = instanceMaterials(color, g.userData.style, roles);
+  const mats = instanceMaterials(paintOrFactory(shape, color), g.userData.style, roles);
   const allRoleMats = Object.values(mats);
   const wheels = [], frontWheels = [], brakeLights = [];
   let body = null;
@@ -1308,7 +521,7 @@ export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = fal
       body.add(proxy);
     }
   }
-  g.userData = { wheels, frontWheels, body, brakeLights, roleMaterials: allRoleMats };
+  g.userData = { wheels, frontWheels, body, brakeLights, roleMaterials: allRoleMats, anchors: carAnchors(shape) };
   attachExhausts(g, shape, `proc:${quality === 'low' ? 'low' : 'high'}`);   // procedural fallback: same pipes as the GLB cars
   return g;
 }

@@ -22,7 +22,7 @@ const _mintMod = _lazy('./mintscenery.js');
 const _tracksMod = _lazy('./tracks.js');
 import {
   loadProfile, saveProfile, resetProfile, seriesState, seriesField, quickField, playerStats,
-  applyCareerResult, restartSeries, buyCar, buyUpgrade, recordBestLap, paintOf,
+  applyCareerResult, restartSeries, buyCar, buyUpgrade, recordBestLap, explicitPaintOf,
 } from './career.js';
 
 // The static About section in index.html is for crawlers and no-JS visitors; with JS running it
@@ -222,7 +222,7 @@ class App {
     // the demo or a race asks for it (see _mintReadySoon). Everything still
     // falls back to procedural cars until its GLB lands.
     // AUD6-MED-01: preload by SHAPE, not car id — the GLB maps are keyed by
-    // shape and two cars (Hornet SS 'pony', Fiamma V12 'v12') have a shape
+    // shape and two cars (Thunder Coupe 'pony', Apex GT 'v12') have a shape
     // that differs from their id, so preloading by id downloaded their GLBs
     // into templates nothing ever looked up.
     preloadGlbCar(getCar(this.profile.selected).shape).then(() => this._refreshIdleCars()).catch(() => {});
@@ -354,8 +354,8 @@ class App {
       await preloadGlbCar(getCar(this.profile.selected).shape);
       if (token !== this.idle.token) return;
       const car = getCar(this.profile.selected);
-      const paint = ((paintOf(this.profile) % PLAYER_COLORS.length) + PLAYER_COLORS.length) % PLAYER_COLORS.length;
-      const m = buildCarMesh(car.shape, PLAYER_COLORS[paint]);
+      const paint = explicitPaintOf(this.profile);
+      const m = buildCarMesh(car.shape, paint === null ? null : PLAYER_COLORS[paint]);
       this.idle.pivot.add(m);
       this.idle.cars.push(m);
     }).catch(() => { /* procedural fallback stays; never fatal */ });
@@ -552,7 +552,7 @@ class App {
       // The "player" car is AI-driven (autopilot, set by the Race when
       // attract is true); the five AI opponents use the quick-race field.
       const players = [this._playerEntry(
-        { name: 'Velocity', colorIndex: paintOf(this.profile), control: 'wasd' }, 0,
+        { name: 'Velocity', colorIndex: explicitPaintOf(this.profile), control: 'wasd' }, 0,
         effectiveStats(car, { engine: 2, tires: 2, brakes: 2, aero: 2 }), car.shape)];
       const ai = quickField(5, 0.8, car.id);
       const { Race } = await _raceMod();
@@ -599,8 +599,10 @@ class App {
   // ------------------------------------------------------------ Races
   _playerEntry(p, i, stats, shape) {
     const c = getControl(p.control || (i === 0 ? 'wasd' : 'arrows'));
-    const ci = ((p.colorIndex % PLAYER_COLORS.length) + PLAYER_COLORS.length) % PLAYER_COLORS.length;
-    return { name: p.name, color: PLAYER_COLORS[ci], stats, shape, scheme: c.scheme, pad: c.pad };
+    // colorIndex null = no respray chosen: the baked factory finish.
+    const ci = p.colorIndex === null || p.colorIndex === undefined ? null
+      : ((p.colorIndex % PLAYER_COLORS.length) + PLAYER_COLORS.length) % PLAYER_COLORS.length;
+    return { name: p.name, color: ci === null ? null : PLAYER_COLORS[ci], stats, shape, scheme: c.scheme, pad: c.pad };
   }
 
   async startQuickRace(mode) {
@@ -722,7 +724,7 @@ class App {
       const { getTrack } = await _tracksMod();
       const track = getTrack(ev.track);
       const car = getCar(this.profile.selected);
-      const players = [this._playerEntry({ name: this.profile.name, colorIndex: paintOf(this.profile), control: this.profile.settings.p1Control }, 0, playerStats(this.profile), car.shape)];
+      const players = [this._playerEntry({ name: this.profile.name, colorIndex: explicitPaintOf(this.profile), control: this.profile.settings.p1Control }, 0, playerStats(this.profile), car.shape)];
       const ai = seriesField(series);
       await this.startRace({ track, laps: ev.laps, players, ai, mode: 'career', quality: this.profile.settings.quality },
         { mode: 'career', seriesId, trackName: track.name, laps: ev.laps, trackId: track.id, carId: car.id, marker });
@@ -892,7 +894,7 @@ class App {
     hz.saveState();
     hz.suspend();
     const car = getCar(this.profile.selected);
-    const players = [this._playerEntry({ name: this.profile.name, colorIndex: paintOf(this.profile), control: this.profile.settings.p1Control }, 0, playerStats(this.profile), car.shape)];
+    const players = [this._playerEntry({ name: this.profile.name, colorIndex: explicitPaintOf(this.profile), control: this.profile.settings.p1Control }, 0, playerStats(this.profile), car.shape)];
     const ai = quickField(marker.ai, 0.85, car.id);
     const laps = marker.track.open ? 1 : marker.laps;
     this.startRace({ track: marker.track, laps, players, ai, mode: 'horizon', dynamic: true, quality: this.profile.settings.quality },

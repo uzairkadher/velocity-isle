@@ -24,18 +24,18 @@
 
 /** Mass (kg) and half-footprint (m) per body shape; traffic carries a driver and passengers. */
 const SPEC = {
-  classic: { m: 1250, hl: 2.2, hw: 0.9 },
-  muscle: { m: 1500, hl: 2.35, hw: 0.92 },
-  rally: { m: 1280, hl: 2.05, hw: 0.92 },
-  groupb: { m: 1150, hl: 2.1, hw: 0.94 },
-  super: { m: 1450, hl: 2.25, hw: 0.97 },
-  formula: { m: 800, hl: 2.8, hw: 1.0 },
-  pony: { m: 1750, hl: 2.42, hw: 0.96 },
-  mamba: { m: 1540, hl: 2.25, hw: 0.96 },
-  kaze: { m: 1370, hl: 2.2, hw: 0.905 },
-  v12: { m: 1230, hl: 2.24, hw: 0.99 },
-  raiden: { m: 1500, hl: 2.26, hw: 0.905 },
-  centro: { m: 1140, hl: 2.15, hw: 0.91 },
+  classic: { m: 1900, hl: 2.2, hw: 1.23 },   // Metro Van
+  raiden: { m: 2400, hl: 2.6, hw: 1.11 },    // Ridge Pickup
+  muscle: { m: 1350, hl: 2.15, hw: 1.07 },   // Gravel Hatch
+  pony: { m: 1800, hl: 2.5, hw: 1.17 },      // Thunder Coupe
+  rally: { m: 1900, hl: 2.65, hw: 1.1 },     // Patrol Interceptor
+  groupb: { m: 900, hl: 1.95, hw: 1.31 },    // Sand Viper buggy
+  mamba: { m: 1100, hl: 2.2, hw: 0.87 },     // Coast Roadster
+  super: { m: 2600, hl: 2.8, hw: 0.8 },      // Regal Limo
+  kaze: { m: 4200, hl: 2.5, hw: 1.58 },      // Titan Monster
+  v12: { m: 1450, hl: 2.3, hw: 1.43 },       // Apex GT
+  centro: { m: 1300, hl: 2.35, hw: 1.08 },   // Zenith Hyper
+  formula: { m: 800, hl: 2.8, hw: 1.06 },    // Velocity GP
   // Traffic vehicles (Polyfork + Kenney): the bus and truck are much heavier.
   townCar: { m: 1600, hl: 2.3, hw: 0.95 },
   yellowCab: { m: 1600, hl: 2.3, hw: 0.95 },

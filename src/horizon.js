@@ -19,7 +19,7 @@ import { Batcher } from './batcher.js';
 import { getCar, getSeries, PLAYER_COLORS } from './data.js';
 import { speckleGrain } from './util.js';
 import { getTrack } from './tracks.js';
-import { playerStats, seriesState, seriesLock, paintOf } from './career.js';
+import { playerStats, seriesState, seriesLock, explicitPaintOf } from './career.js';
 import { getControl } from './input.js';
 import { WORLD_HALF, SEA_Z, SEA_LEVEL, CITY, CITY_OUTSKIRTS, BOARD_XP, REGIONS, TUNNELS, FARMLAND, SWAMP, DUNES, QUARRY, levelForXp } from './worlddef.js';
 import { crashShake } from './crash.js';
@@ -158,7 +158,8 @@ export class Horizon {
   _makeCar() {
     const p = this.profile;
     const carDef = getCar(p.selected);
-    this.car = new Car({ name: p.name, color: PLAYER_COLORS[paintOf(p)], stats: playerStats(p), shape: carDef.shape, isPlayer: true, playerIndex: 0, quality: this.quality });
+    const paint = explicitPaintOf(p);
+    this.car = new Car({ name: p.name, color: paint === null ? null : PLAYER_COLORS[paint], stats: playerStats(p), shape: carDef.shape, isPlayer: true, playerIndex: 0, quality: this.quality });
     this.scene.add(this.car.mesh);
   }
 

@@ -3,14 +3,19 @@
 // turn at junctions, and are recycled as the player moves on.
 import * as THREE from 'three';
 import { buildCarLOD, setBrakeLights, disposeCarMesh } from './carmodels.js';
-import { trafficReady, trafficSpeedFactor, TRAFFIC_CARS } from './glbcars.js';
+import { trafficReady, trafficSpeedFactor, TRAFFIC_CARS, carWheelRadius } from './glbcars.js';
 import { mulberry32 } from './world.js';
 import { specOf, contact, resolve, applyToCar, carBody } from './crash.js';
 
 /** Highways and main roads have two lanes each way. */
 const multiLane = (road) => road.kind === 'highway' || road.kind === 'road';
 
-const SHAPES = ['pony', 'raiden', 'kaze', 'classic', 'muscle', 'raiden', 'pony', 'kaze', 'mamba', 'super'];
+// Everyday roster bodies only (van, pickup, rally hatch, muscle coupe,
+// roadster, patrol sedan): the limo, monster truck, buggy, supercar,
+// hypercar and formula car stay player-only. All roster cars now have
+// procedural spinning wheels and mask paint, so they work in traffic
+// exactly like the dedicated traffic GLBs.
+const SHAPES = ['pony', 'raiden', 'classic', 'muscle', 'raiden', 'pony', 'classic', 'mamba', 'muscle', 'rally'];
 /** Real GLB traffic vehicles (Polyfork, CC BY 4.0 + Kenney, CC0): town cars, a cab, a police cruiser, a bus, a truck, an SUV and a van. Bus/truck are rarer (one entry each). */
 const TRAFFIC_SHAPES = ['townCar', 'yellowCab', 'police', 'townCar', 'yellowCab', 'deliveryTruck', 'suvLuxury', 'van', 'townCar', 'cityBus'];
 const COLORS = [0xd9d9df, 0x2b2e36, 0x8c939e, 0xb52a2a, 0x1f4e9c, 0xe6e6e6, 0x3f3f46, 0x6c8f3a, 0xc27a1a, 0x00e5c7];
@@ -65,8 +70,8 @@ export class Traffic {
   }
 
   _makeCar() {
-    // About half the traffic is a real GLB vehicle (town car, cab, police,
-    // bus, truck, SUV, van); the rest stays the procedural player shapes.
+    // About half the traffic is a dedicated GLB vehicle (town car, cab,
+    // police, bus, truck, SUV, van); the rest is everyday roster bodies.
     // A traffic shape is only picked once its template is loaded, so a slow
     // preload degrades to the old mix instead of a missing car.
     let shape;
@@ -80,8 +85,9 @@ export class Traffic {
     // full detail up close; one draw call per car beyond CAR_LITE_FROM metres (the renderer picks per frame)
     let mesh = buildCarLOD(shape, color, this.hz.quality);
     if (!mesh.userData.wheels?.length) {
-      // A single-mesh car (the Mint garage cars) has no spinning wheels, so
-      // it would drive with frozen wheels: use a real traffic vehicle instead.
+      // A car with no spinning wheels (procedural stand-in before its GLB
+      // landed is fine, it has wheels; this guards any future frozen-wheel
+      // shape) would drive wrong: use a dedicated traffic vehicle instead.
       const ready = TRAFFIC_SHAPES.filter((s) => trafficReady(s));
       if (ready.length) {
         shape = ready[Math.floor(this.rand() * ready.length)];
@@ -93,9 +99,10 @@ export class Traffic {
     // id is read by horizon.js as the crowd-audio voice key ('tr'+id) —
     // not dead, despite W1-12's grep; front/steer were and are gone.
     this.nextId = (this.nextId || 0) + 1;
-    // wheelR per shape (bus 0.5, truck 0.45, cars 0.34; procedural 0.36):
-    // a fixed 0.36 spun bus wheels ~39% too fast (W1-13)
-    return { id: this.nextId, mesh, pos: new THREE.Vector3(), wheels: mesh.userData.wheels, brakeLights: mesh.userData.brakeLights, spin: 0, crash: specOf(shape, 150), knock: null, speedFactor: trafficSpeedFactor(shape), wheelR: TRAFFIC_CARS[shape]?.wheelR ?? 0.36 };
+    // wheelR per shape (bus 0.5, truck 0.45, traffic cars 0.34, roster
+    // bodies their measured radius, procedural 0.36): a fixed 0.36 spun
+    // bus wheels ~39% too fast (W1-13)
+    return { id: this.nextId, mesh, pos: new THREE.Vector3(), wheels: mesh.userData.wheels, brakeLights: mesh.userData.brakeLights, spin: 0, crash: specOf(shape, 150), knock: null, speedFactor: trafficSpeedFactor(shape), wheelR: TRAFFIC_CARS[shape]?.wheelR ?? carWheelRadius(shape) ?? 0.36 };
   }
 
   _recycle(car) {

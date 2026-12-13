@@ -1,6 +1,6 @@
 import { CARS, SERIES, UPGRADES, PLAYER_COLORS, PAINT_NAMES, PAINT_COST, MILESTONES, getCar, getSeries, upgradeCost, effectiveStats, levelForXp } from './data.js';
 import { listControls, getControl, connectedPads, gamepadDiagnostics, TOUCH_DEFAULTS, requestTiltPermission } from './input.js';
-import { seriesState, seriesLock, standings, canBuyUpgrade, paintOf, setPaint, checkMilestones, recordRaceResult, ensureRecords, milestoneMetrics } from './career.js';
+import { seriesState, seriesLock, standings, canBuyUpgrade, explicitPaintOf, setPaint, checkMilestones, recordRaceResult, ensureRecords, milestoneMetrics } from './career.js';
 import { platform } from './platform/index.js';
 import { fmtTime, escapeHtml } from './util.js';
 
@@ -253,7 +253,7 @@ export class UI {
         <h3>Your progress</h3>
         <p>Progress is saved in your browser, or, on CrazyGames, through the platform Data module (in your CrazyGames account when you are logged in, otherwise on your device). Time-trial ghost recordings stay on your device only.</p>
         <h3>Ownership and licences</h3>
-        <p>The game code is based on Turbo Tour by Sahil Koditkar, released under the MIT licence, and is used here with that licence notice kept. The changes that make Velocity Isle are by Punjabi Studio (CPM Punjabi). The 3D models are third-party assets under their own licences: Kenney (CC0), Mint (CC0), Polyfork (CC BY 4.0), Poly Haven (CC0) and 3DAssets.dev (CC0). The Lexend and Instrument Sans fonts are under the SIL Open Font License. Full credits are in CREDITS.md and the licence evidence shipped with the game.</p>
+        <p>The game code is based on Turbo Tour by Sahil Koditkar, released under the MIT licence, and is used here with that licence notice kept. The changes that make Velocity Isle are by Punjabi Studio (CPM Punjabi). The 3D models are third-party assets under their own licences: Mint (CC0, all twelve playable cars), Kenney (CC0, two traffic vehicles), Polyfork (CC BY 4.0), Poly Haven (CC0) and 3DAssets.dev (CC0). The Lexend and Instrument Sans fonts are under the SIL Open Font License. Full credits are in CREDITS.md and the licence evidence shipped with the game.</p>
         <h3>Acceptable use</h3>
         <p>Play fairly. Do not try to break, copy or resell the game, and do not use it to harm others.</p>
         <h3>No warranty</h3>
@@ -600,10 +600,10 @@ export class UI {
     // what the strip offers: the dealer every car, Festival HQ the ones you own, a tuning shop the one you came in
     const listFor = () => mode === 'dealer' ? CARS : mode === 'hq' ? CARS.filter(c => p.cars.includes(c.id)) : [getCar(p.selected)];
     const st = { carId: p.selected, preview: {} };
-    // showroom paint for cars you don't own yet: a different colour on each so the floor looks stocked
-    const dealerPaint = (c) => CARS.indexOf(c) % PLAYER_COLORS.length;
+    // No respray chosen = the baked factory finish (paint null), in the
+    // dealer and at HQ alike; a saved respray applies to the new body.
     // st.preview: a colour tried on the turntable (dealer: the one you'll buy in; Festival HQ: not paid for until you respray)
-    const paintFor = (c) => { const v = st.preview[c.id] ?? (p.cars.includes(c.id) ? paintOf(p, c.id) : dealerPaint(c)); return ((v % PLAYER_COLORS.length) + PLAYER_COLORS.length) % PLAYER_COLORS.length || 0; };
+    const paintFor = (c) => st.preview[c.id] ?? (p.cars.includes(c.id) ? explicitPaintOf(p, c.id) : null);
     const pips = (lvl, max) => `<span class="gx-pips">${Array.from({ length: max }, (_, i) => `<i class="${i < lvl ? 'on' : ''}"></i>`).join('')}</span>`;
     const chips = (active, attr) => `<div class="chips gx-paint">${PLAYER_COLORS.map((c, ci) => `<div class="swatch ${active === ci ? 'active' : ''}" ${attr}="${ci}" style="background:${hex(c)}" title="${PAINT_NAMES[ci]}"></div>`).join('')}</div>`;
     const upgrades = (car) => {
@@ -623,7 +623,7 @@ export class UI {
       const owned = p.cars.includes(car.id), driving = car.id === p.selected;
       const paint = paintFor(car);
       const shownPrice = priceFor(car);   // charge exactly what was shown
-      if (stage) stage.show(car.shape, PLAYER_COLORS[paint]);
+      if (stage) stage.show(car.shape, paint === null ? null : PLAYER_COLORS[paint]);
       const eyebrow = { hq: 'Garage', dealer: 'Dealership', tuning: 'Tuning shop' }[mode];
       const elsewhere = {
         hq: 'New cars are sold at Velocity Motors in Velocity City. Tuning shops do upgrades too.',
@@ -638,15 +638,15 @@ export class UI {
         section = `<button class="ghost gx-mode" data-mode="hq">← Back to my garage</button>`
           + (owned
           ? `<div class="gx-note">${driving ? 'You are driving this one.' : 'In your garage. Switch to it at Festival HQ.'}</div>`
-          : `<h3>Colour · <span class="gx-pname">${PAINT_NAMES[paint]}</span></h3>${chips(paint, 'data-preview')}
+          : `<h3>Colour · <span class="gx-pname">${paint === null ? 'Factory' : PAINT_NAMES[paint]}</span></h3>${chips(paint, 'data-preview')}
              <button class="primary gx-buy" data-buy="${car.id}" ${p.money < price ? 'disabled' : ''}>Buy · ${money(price)}</button>
              ${drift ? `<div class="meta">Market ${drift > 0 ? '+' : ''}${drift}% vs list price (${money(car.price)})</div>` : ''}
              ${p.money < price ? `<div class="gx-note">You need ${money(price - p.money)} more. Win events and championships to earn it.</div>` : ''}`);
       } else if (mode === 'hq') {
-        const tryingPaint = paint !== paintOf(p, car.id);
+        const tryingPaint = paint !== explicitPaintOf(p, car.id);
         section = `<button class="primary gx-buy" data-mode="dealer">Buy new cars · Velocity Motors →</button>`
           + `${driving ? '' : `<button class="primary gx-buy" data-select="${car.id}">Drive this one</button>`}
-          <h3>Paint · <span class="gx-pname">${PAINT_NAMES[paint]}</span>${tryingPaint ? '<span class="gx-cost">preview</span>' : `<span class="gx-cost">respray ${money(PAINT_COST)}</span>`}</h3>${chips(paint, 'data-paint')}
+          <h3>Paint · <span class="gx-pname">${paint === null ? 'Factory' : PAINT_NAMES[paint]}</span>${tryingPaint ? '<span class="gx-cost">preview</span>' : `<span class="gx-cost">respray ${money(PAINT_COST)}</span>`}</h3>${chips(paint, 'data-paint')}
           ${tryingPaint ? `<div class="gx-respray">
               <button class="primary" data-respray ${p.money < PAINT_COST ? 'disabled' : ''}>Respray · ${money(PAINT_COST)}</button>
               <button class="ghost" data-unpaint>Cancel</button></div>
@@ -665,7 +665,7 @@ export class UI {
           <button class="small gx-arrow" data-step="1" aria-label="Next car">›</button></div>` : '';
       // a paint is being tried when the turntable colour differs from the saved
       // one (Festival HQ only); the sheet grows so Respray/Cancel stay on screen
-      const trying = mode === 'hq' && paint !== paintOf(p, car.id);
+      const trying = mode === 'hq' && paint !== explicitPaintOf(p, car.id);
       this.show(`
         <div class="gx gx-${mode}">
           <div class="gx-top">
@@ -711,10 +711,10 @@ export class UI {
       });
       this.on('[data-car]', 'click', (e, el) => goTo(el.dataset.car));
       this.on('[data-step]', 'click', (e, el) => step(+el.dataset.step));
-      this.on('[data-preview]', 'click', (e, el) => { st.preview[car.id] = +el.dataset.preview; render(); });
+      this.on('[data-preview]', 'click', (e, el) => { const ci = +el.dataset.preview; if (st.preview[car.id] === ci) delete st.preview[car.id]; else st.preview[car.id] = ci; render(); });
       this.on('[data-paint]', 'click', (e, el) => {   // try a colour: free, only on the turntable
         const ci = +el.dataset.paint;
-        if (ci === paintOf(p, car.id)) delete st.preview[car.id]; else st.preview[car.id] = ci;
+        if (ci === explicitPaintOf(p, car.id)) delete st.preview[car.id]; else st.preview[car.id] = ci;
         render();
       });
       this.on('[data-unpaint]', 'click', () => { delete st.preview[car.id]; render(); });
@@ -729,7 +729,7 @@ export class UI {
       });
       this.on('[data-select]', 'click', (e, el) => { p.selected = el.dataset.select; app.save(); app._refreshIdleCars(); render(); });
       this.on('[data-buy]', 'click', () => {
-        if (app.buyCar(car.id, paint, shownPrice)) this.toast(`Bought the ${car.name}! It's the one you'll drive away in.`);
+        if (app.buyCar(car.id, paint === null ? undefined : paint, shownPrice)) this.toast(`Bought the ${car.name}! It's the one you'll drive away in.`);
         else this.toast('That car could not be bought. Check your wallet.');
         render();
       });
