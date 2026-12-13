@@ -28,7 +28,8 @@ import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { markShared } from './scenekit.js';
 import { mulberry32, inWater } from './world.js';
 import { RAILWAY, RIVER } from './worlddef.js';
-import { CARS } from './data.js';
+import { CARS, getCar } from './data.js';
+import { damageTopSpeedFactor, damageTorqueFactor, repairCost } from './feat-damage.js';
 import { railHeightAtS } from './feat-transport.js';
 import { bumpRecord, checkMilestones, markSeen, saveProfile } from './career.js';
 
@@ -137,7 +138,7 @@ export class Systems {
     if (this.scene) this.scene.add(this._group);
     // base stats captured on first update (damage scales from these, so it
     // never compounds frame over frame).
-    this._baseMax = 0; this._baseGrip = 0;
+    this._baseMax = 0; this._baseGrip = 0; this._baseAccel = 0; this._repairDebt = 0;
 
     this._initFuel();
     this._initDamage();
@@ -394,9 +395,13 @@ export class Systems {
       if (this.damage >= 100) this.toast('Damage 100% — visit the workshop (1975, 800)');
     }
     // apply the penalty from the captured base stats (never compounds).
+    // Tier model (feat-damage.js): 0-40 cosmetic linear wear, 40-75 steam
+    // (-10% top speed, steering pull in feat-car-systems), 75-100 smoke /
+    // misfire (-30% torque via accel, limp cap 45% top speed).
     if (this._baseMax > 0 && car.stats) {
-      car.stats.maxSpeed = this._baseMax * (1 - this.damage * SYSTEMS_TUNING.damageTopSpeedPerPoint);
+      car.stats.maxSpeed = this._baseMax * damageTopSpeedFactor(this.damage);
       car.stats.grip = this._baseGrip * (1 - this.damage * SYSTEMS_TUNING.damageGripPerPoint);
+      if (this._baseAccel > 0) car.stats.accel = this._baseAccel * damageTorqueFactor(this.damage);
     }
     // repair: within 25 m of the workshop AND speed < 2 m/s for 2 s -> 0 over 3 s
     const ws = SYSTEMS_FOOTPRINTS.workshop;
@@ -404,8 +409,33 @@ export class Systems {
       this._repairT = (this._repairT || 0) + dt;
       if (this._repairT >= 2 && this._repairT - dt < 2) this.toast('REPAIRING...');
       if (this._repairT >= 2) {
-        this.damage = Math.max(0, this.damage - (100 / SYSTEMS_TUNING.repairSecs) * dt);
-        if (this.damage <= 0) { this.damage = 0; this._repairT = 0; this.toast('REPAIRED · damage 0% (free)'); }
+        // Paid repair: cost = max(list price, 5000) * 0.04 * damage
+        // fraction (feat-damage repairCost), charged incrementally for
+        // the damage points actually repaired — never double-charged,
+        // and repair pauses (with a toast) when the wallet is empty.
+        const want = Math.min(this.damage, (100 / SYSTEMS_TUNING.repairSecs) * dt);
+        const price = this.g.profile ? getCar(this.g.profile.selected).price : 0;
+        const perPoint = repairCost(price, 1);
+        const wallet = this.g.profile ? this.g.profile.money : Infinity;
+        const affordable = perPoint > 0 ? Math.max(0, (wallet - this._repairDebt) / perPoint) : want;
+        const repaired = Math.min(want, affordable);
+        if (repaired <= 0) {
+          if (!this._repairBrokeToast) { this._repairBrokeToast = true; this.toast('Repair paused — not enough coins'); }
+        } else {
+          this._repairBrokeToast = false;
+          this.damage = Math.max(0, this.damage - repaired);
+          if (this.g.profile) {
+            this._repairDebt += repaired * perPoint;
+            const charge = Math.floor(this._repairDebt);
+            if (charge > 0) { this.g.profile.money -= charge; this._repairDebt -= charge; }
+          }
+          if (this.damage <= 0) {
+            this.damage = 0; this._repairT = 0;
+            if (this.g.profile && this._repairDebt > 0) { this.g.profile.money -= Math.ceil(this._repairDebt - 1e-6); this._repairDebt = 0; }
+            if (this.g.profile) saveProfile(this.g.profile);
+            this.toast('REPAIRED · damage 0%');
+          }
+        }
       }
     } else this._repairT = 0;
   }
@@ -1718,20 +1748,21 @@ export class Systems {
     // must live there, not only in car.stats (which it overwrites).
     if (mode === 'car') {
       Object.assign(car.stats, this._savedStats);
-      this._baseMax = this._savedStats.maxSpeed; this._baseGrip = this._savedStats.grip;
+      this._baseMax = this._savedStats.maxSpeed; this._baseGrip = this._savedStats.grip; this._baseAccel = this._savedStats.accel;
       this.toast('Back in your car');
     } else if (mode === 'bus') {
       this._baseMax = 45; this._baseGrip = this._savedStats.grip;
-      car.stats.accel = 10;
+      car.stats.accel = 10; this._baseAccel = 10;
       this.toast('Driving the bus · B again for the truck');
     } else {
       this._baseMax = 42; this._baseGrip = this._savedStats.grip;
-      car.stats.accel = 9;
+      car.stats.accel = 9; this._baseAccel = 9;
       this.toast('Driving the truck · B again for your car');
     }
     // apply the damage penalty immediately (damage update re-derives it anyway)
-    car.stats.maxSpeed = this._baseMax * (1 - this.damage * SYSTEMS_TUNING.damageTopSpeedPerPoint);
+    car.stats.maxSpeed = this._baseMax * damageTopSpeedFactor(this.damage);
     car.stats.grip = this._baseGrip * (1 - this.damage * SYSTEMS_TUNING.damageGripPerPoint);
+    if (this._baseAccel > 0) car.stats.accel = this._baseAccel * damageTorqueFactor(this.damage);
   }
   _makeShell(color, len) {
     const T = this.THREE;
@@ -2265,6 +2296,7 @@ export class Systems {
     if (!this._baseMax && car.stats) {
       this._baseMax = car.stats.maxSpeed;
       this._baseGrip = car.stats.grip;
+      this._baseAccel = car.stats.accel;
     }
     this._updateFuel(dt);
     this._updateDamage(dt);

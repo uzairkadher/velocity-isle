@@ -33,9 +33,14 @@
 // disabled, so three.js never multiplies the texture by the mask (that
 // was the red/black trap: (1,0,0) on panels, (0,0,0) elsewhere). The
 // paint shader mixes the respray colour in by the mask, scaled by the
-// baked texel luminance so panel shading and two-tone liveries survive.
-// Colour null/undefined means "no respray chosen": the shader is the
-// identity and the baked factory texture shows exactly as authored.
+// baked texel luminance so panel shading and two-tone liveries survive,
+// and classifies the unmasked texels into glass / chrome / brushed
+// aluminium / carbon / piano black / satin ABS / lens zones by colour
+// and position, each with its own roughness/metalness/clearcoat (see
+// paintMaterial). Colour null/undefined means "no respray chosen": the
+// car shows its per-class factory colour (FACTORY_PAINT) through the
+// same shader, so a new save looks showroom-finished while a saved
+// respray index is never touched.
 //
 // Hierarchy mirrors carkit.js, so car.js works unchanged:
 //   root
@@ -46,7 +51,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { PIVOT } from './carkit.js';
+const PIVOT = 0.36;   // body roll/pitch pivot height; must match carkit.js PIVOT (kept local so the menu graph stays out of carkit)
 import { markShared } from './scenekit.js';  // flag template assets shared
 
 /**
@@ -164,65 +169,32 @@ function assertIdentity(node) {
   }
 }
 
-// Procedural wheels: one shared tyre/rim/spoke/hub set per distinct size.
-// Dark tyres, light rims; the darker spokes make spin readable at speed.
-const WHEEL_GEO = new Map();
-let WHEEL_MATS = null;
-function wheelAssets(r, w) {
-  const key = `${r.toFixed(3)}|${w.toFixed(3)}`;
-  if (!WHEEL_MATS) {
-    WHEEL_MATS = {
-      tyre: new THREE.MeshStandardMaterial({ color: 0x17181a, roughness: 0.92, metalness: 0.0 }),
-      rim: new THREE.MeshStandardMaterial({ color: 0xd7dde6, roughness: 0.35, metalness: 0.65 }),
-      spoke: new THREE.MeshStandardMaterial({ color: 0x596273, roughness: 0.45, metalness: 0.6 }),
-      hub: new THREE.MeshStandardMaterial({ color: 0x2c3038, roughness: 0.5, metalness: 0.6 }),
-    };
-  }
-  if (!WHEEL_GEO.has(key)) {
-    const cyl = (rad, wid, seg) => {
-      const g = new THREE.CylinderGeometry(rad, rad, wid, seg);
-      g.rotateZ(Math.PI / 2);   // cylinder axis Y -> X (the axle direction)
-      return g;
-    };
-    WHEEL_GEO.set(key, {
-      tyre: cyl(r, w, 28),
-      rim: cyl(r * 0.58, w + 0.012, 24),
-      hub: cyl(r * 0.18, w + 0.03, 16),
-      spoke: new THREE.BoxGeometry(w * 0.6, r * 1.02, r * 0.17),
-    });
-  }
-  return { geo: WHEEL_GEO.get(key), mats: WHEEL_MATS };
-}
-
-/** One procedural wheel on its steer (fronts) + spin pivots. */
-function buildWheel(axle, side, front) {
-  const { geo, mats } = wheelAssets(axle.r, axle.w);
-  const pivot = new THREE.Group();
-  pivot.position.set(side * axle.x, axle.r, axle.z);
-  if (front) pivot.userData.tag = 'steer';
-  const spin = new THREE.Group();
-  spin.userData.tag = 'spin';
-  pivot.add(spin);
-  const add = (g, m) => {
-    const mesh = new THREE.Mesh(g, m);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.userData.wheel = true;   // exhaust placement skips wheels
-    spin.add(mesh);
-    return mesh;
-  };
-  add(geo.tyre, mats.tyre);
-  add(geo.rim, mats.rim);
-  for (let i = 0; i < 5; i++) {
-    const s = add(geo.spoke, mats.spoke);
-    s.rotation.x = (i / 5) * Math.PI * 2;
-    s.position.y = Math.cos(s.rotation.x) * r0(axle);
-    s.position.z = Math.sin(s.rotation.x) * r0(axle);
-  }
-  add(geo.hub, mats.hub);
-  return pivot;
-}
-const r0 = (axle) => axle.r * 0.29;   // spoke centre offset from the hub
+// ---------------------------------------------------------------------------
+// Factory paint + paint type per shape. Colour null (no respray chosen)
+// resolves to the factory colour through the same shader as a respray,
+// so new saves / dealer cars look finished and saved paint is untouched.
+// type: metallic (flake + flop), solid (gloss, no flake), pearl
+// (iridescence + soft flop). shade: [floor, gain] for the baked-luminance
+// scaling — the patrol car's low floor keeps its black panels black
+// under a white factory/respray colour (two-tone preserved), dark-baked
+// cars (limo, formula) get a higher floor so a respray still reads.
+// carbon: dark aero zones (spoiler/splitter/mirror caps) get the twill
+// weave treatment in the shader.
+export const FACTORY_PAINT = {
+  classic: { color: 0xf7f7f5, type: 'solid', shade: [0.42, 0.74] },     // Metro Van, clean white
+  raiden: { color: 0x1f7ae0, type: 'metallic', shade: [0.42, 0.74] },   // Ridge Pickup, vivid blue
+  muscle: { color: 0xf5b800, type: 'metallic', shade: [0.42, 0.74], carbon: true, roundel: 0xf7f7f5 }, // Gravel Hatch, rally yellow
+  pony: { color: 0xe01a12, type: 'metallic', shade: [0.42, 0.74], stripes: 0xf7f7f5 }, // Thunder Coupe, racing red, twin stripes
+  rally: { color: null, type: 'solid', shade: [0.05, 1.10, 1.9] },          // Patrol Interceptor: baked white-over-black two-tone kept exactly (gloss zones still apply)
+  groupb: { color: 0xff6a00, type: 'metallic', shade: [0.42, 0.74], roundel: 0x17181c }, // Sand Viper, orange
+  mamba: { color: 0x18a058, type: 'pearl', shade: [0.42, 0.74] },       // Coast Roadster, emerald pearl
+  super: { color: 0x14161a, type: 'solid', shade: [0.48, 0.68] },       // Regal Limo, deep black (never pure)
+  kaze: { color: 0x2456c8, type: 'metallic', shade: [0.42, 0.74] },     // Titan Monster, deep blue
+  v12: { color: 0xa6d81c, type: 'metallic', shade: [0.42, 0.74], carbon: true }, // Apex GT, acid lime
+  centro: { color: 0xf2f3f5, type: 'pearl', shade: [0.42, 0.74], carbon: true }, // Zenith Hyper, pearl white
+  formula: { color: 0xc8102e, type: 'metallic', shade: [0.48, 0.68], carbon: true }, // Velocity GP, deep red
+};
+export const factoryPaint = (shape) => FACTORY_PAINT[shape]?.color ?? null;
 
 /** Build one template group from a loaded GLTF scene. See the header. */
 function buildTemplate(scene, cfg) {
@@ -254,9 +226,8 @@ function buildTemplate(scene, cfg) {
     node.userData.paintable = true;
     shell.add(node);
   }
-  for (const [axle, front] of [[cfg.wheels.front, true], [cfg.wheels.rear, false]]) {
-    for (const side of [1, -1]) root.add(buildWheel(axle, side, front));
-  }
+  // Wheels are added per build (buildGlbCarMesh), not baked into the
+  // template, so the quality tier can pick geometry/detail per car.
   return markShared(root);
 }
 
@@ -308,193 +279,38 @@ export function preloadGlbCars() {
 /** True once a shape's GLB template is loaded and ready to clone. */
 export const glbReady = (shape) => TEMPLATES.has(shape);
 
-/**
- * Re-tint one body material to a paint colour, in the shader, on the
- * masked panels only (aPaintMask.r, the renamed COLOR_0). Glass, lights,
- * trim and arch liners have mask 0 and keep their baked texel; the
- * procedural wheels never get this material. `color` null/undefined is
- * the factory finish: the shader leaves the baked texture untouched.
- * The material is cloned per car, so one car's paint never leaks into
- * another sharing the template; the clone is tagged `glb-paint` so
- * disposeCarMesh() frees it (the template material is never touched).
- */
-function paintMaterial(mat, color) {
-  if (!mat || typeof mat.clone !== 'function') return mat;
-  const m = mat.clone();
-  m.userData.role = 'glb-paint';
-  m.userData.shared = false;   // per-car clone: disposeScene must free it
-  m.vertexColors = false;
-  const paint = new THREE.Color(color ?? 0xffffff);
-  const paintOn = (color === null || color === undefined) ? 0 : 1;
-  m.onBeforeCompile = (sh) => {
-    sh.uniforms.uPaint = { value: paint };
-    sh.uniforms.uPaintOn = { value: paintOn };
-    sh.vertexShader = 'attribute vec4 aPaintMask;\nvarying float vPaintMask;\n' + sh.vertexShader
-      .replace('#include <begin_vertex>', '#include <begin_vertex>\n  vPaintMask = aPaintMask.r;');
-    sh.fragmentShader = sh.fragmentShader
-      .replace('#include <common>', '#include <common>\nuniform vec3 uPaint;\nuniform float uPaintOn;\nvarying float vPaintMask;')
-      .replace('#include <map_fragment>', `#include <map_fragment>
-      {
-        // Respray: paint colour scaled by the baked texel luminance, so
-        // panel shading (and the patrol car's black panels) stay darker
-        // than the white panels under the same respray. Mask 0 keeps the
-        // baked texel exactly; uPaintOn 0 (factory finish) is identity.
-        float lum = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));
-        vec3 painted = uPaint * (0.45 + 0.55 * smoothstep(0.0, 0.55, lum));
-        diffuseColor.rgb = mix(diffuseColor.rgb, painted, vPaintMask * uPaintOn);
-      }`);
-  };
-  m.customProgramCacheKey = () => 'glb-paint-v7';
-  return m;
-}
-
-/** Paint the body mesh(es) of a cloned GLB car to `color` (null = factory). */
-function applyGlbPaint(root, color) {
-  if (!root) return;
-  const painted = new Map();
-  root.traverse((o) => {
-    if (!o.isMesh || !o.userData.paintable) return;
-    const src = o.material;
-    if (!src || Array.isArray(src)) return;
-    if (!painted.has(src)) painted.set(src, paintMaterial(src, color));
-    o.material = painted.get(src);
-  });
-}
+/** The loaded template group for a shape (carquality.js clones it), or null. */
+export const glbTemplate = (shape) => TEMPLATES.get(shape) || null;
 
 /**
- * Clone a loaded GLB car, with the same userData contract as buildCarMesh():
- * { wheels, frontWheels, body, brakeLights: [], anchors }. Returns null if
- * not loaded (the caller falls back to the procedural car). `color` is the
- * respray paint (0xRRGGBB) or null for the baked factory finish. Clones
- * share geometry with the template; body materials are cloned per car.
- * Do not clone() a built car: userData holds object references (wheels,
- * body) and three JSON-copies userData on clone, which throws on the
- * circular graph. Build a fresh car instead.
+ * Free what one built car owns: its per-car paint/livery/lamp materials and
+ * number-plate textures (tagged with a userData.role). Shared template
+ * geometry/materials are left alone. Lives here (not carmodels.js) so the
+ * menu can dispose its demo cars without pulling the model builders into
+ * the menu graph; carmodels.js re-exports it for existing callers.
  */
-export function buildGlbCarMesh(shape, color) {
-  const template = TEMPLATES.get(shape);
-  if (!template) return null;
-  const g = template.clone(true);
-  const wheels = [], frontWheels = [];
-  let body = null;
-  g.traverse((o) => {
-    const tag = o.userData.tag;
-    if (tag === 'body') body = o;
-    else if (tag === 'spin') wheels.push(o);
-    if (tag === 'steer') frontWheels.push(o);
-  });
-  applyGlbPaint(g, color);
-  g.userData = { wheels, frontWheels, body, brakeLights: [], anchors: carAnchors(shape) };
-  attachExhausts(g, shape, 'glb');
-  return g;
-}
-
-/** Exhaust pipes per shape: 1 for the van, the rally hatch and the
- * single-seater (central), 2 for everything else. */
-const EXHAUST_COUNT = {
-  classic: 1, muscle: 1, groupb: 2, formula: 1,
-  raiden: 2, pony: 2, rally: 2, mamba: 2, super: 2, kaze: 2,
-  v12: 2, centro: 2,
-};
-
-/** Shared exhaust assets: dark metal pipe with a wider tip. The materials
- * carry no `userData.role`, so disposeCarMesh leaves them alone. */
-let EXHAUST_PIPE = null, EXHAUST_TIP = null, EXHAUST_MAT = null, EXHAUST_TIP_MAT = null;
-function exhaustAssets() {
-  if (!EXHAUST_PIPE) {
-    EXHAUST_PIPE = new THREE.CylinderGeometry(0.05, 0.05, 0.35, 12);
-    EXHAUST_TIP = new THREE.CylinderGeometry(0.068, 0.068, 0.12, 12);
-    EXHAUST_MAT = new THREE.MeshStandardMaterial({ color: 0x2a2d30, metalness: 0.85, roughness: 0.35 });
-    EXHAUST_TIP_MAT = new THREE.MeshStandardMaterial({ color: 0x17181a, metalness: 0.9, roughness: 0.25 });
-    for (const o of [EXHAUST_PIPE, EXHAUST_TIP, EXHAUST_MAT, EXHAUST_TIP_MAT]) o.userData.shared = true;
+export function disposeCarMesh(mesh) {
+  if (!mesh) return;
+  const seen = new Set();
+  for (const m of mesh.userData?.roleMaterials || []) {
+    if (!m || seen.has(m)) continue;
+    seen.add(m);
+    if (m.userData.role === 'plate' || m.userData.role === 'num') m.map?.dispose();
+    m.dispose();
   }
-  return { pipe: EXHAUST_PIPE, tip: EXHAUST_TIP, mat: EXHAUST_MAT, tipMat: EXHAUST_TIP_MAT };
-}
-
-/**
- * Bolt exhaust pipes onto a built car group, measured from the car's own
- * bounds so they sit right on every model. The rear plane is measured at
- * pipe height near the pipe positions, so a rear wing/endplates behind the
- * bumper do not leave the pipes floating; the shadow proxy and glow halos
- * are excluded from every bound, so placement does not depend on whether
- * the car was built with a shadow proxy. The pipes
- * are cylinders along Z with a wider tip, their rear ends just past the
- * rearmost point, and the tip positions are stored on userData.exhaustTips
- * for the flame fx. Call after the group's userData is set: it extends it,
- * never replaces it. `variant` ('glb', 'proc:high', 'proc:low') keys the
- * placement cache: placement is deterministic per shape+variant and
- * colour-independent, so the vertex scan runs once, not per spawn. Callers
- * that cannot name their variant get the uncached scan.
- */
-const EXHAUST_CACHE = new Map();
-export function attachExhausts(group, shape, variant = '') {
-  if (group.userData.exhaustTips) return group.userData.exhaustTips;   // never duplicate pipes
-  const count = Object.prototype.hasOwnProperty.call(EXHAUST_COUNT, shape) ? EXHAUST_COUNT[shape] : 2;
-  const { pipe, tip, mat, tipMat } = exhaustAssets();
-  const cacheKey = variant ? `${String(shape)}|${variant}` : null;   // String(): Symbol shapes must not throw
-  const cached = cacheKey ? EXHAUST_CACHE.get(cacheKey) : null;
-  if (cached) return placeExhausts(group, pipe, tip, mat, tipMat, cached.xs, cached.y, cached.minZ);
-  const body = group.userData.body || null;
-  group.updateMatrixWorld(true);
-  const skip = (o) => o.userData.shadowProxy || o.userData.exhaust || o.userData.wheel || o.material?.userData?.role === 'glow';
-  const invGroup = group.matrixWorld.clone().invert();
-  const meshBox = (root) => {
-    const out = new THREE.Box3();
-    root.traverse((o) => {
-      if (!o.isMesh || skip(o) || !o.geometry?.attributes?.position) return;
-      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
-      out.union(o.geometry.boundingBox.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(invGroup, o.matrixWorld)));
-    });
-    return out;
-  };
-  const bodyBox = meshBox(body || group);
-  const groupBox = body ? meshBox(group) : bodyBox;
-  if (bodyBox.isEmpty() || !isFinite(bodyBox.min.x) || !isFinite(groupBox.min.z)) { group.userData.exhaustTips = []; return []; }
-  const halfW = (bodyBox.max.x - bodyBox.min.x) / 2, cx = (bodyBox.max.x + bodyBox.min.x) / 2;
-  const y = Math.max(0.22, Math.min(0.45, bodyBox.min.y + 0.12));   // just under the rear bumper
-  // lateral positions as fractions of half-width: 1 pipe centre, 2 at ±0.45,
-  // 4 at ±0.25 and ±0.55
-  const fracs = count === 1 ? [0] : count === 2 ? [-0.45, 0.45] : [-0.55, -0.25, 0.25, 0.55];
-  const xs = fracs.map((f) => cx + f * halfW);
-  // Rear plane at pipe height, near a pipe: the rearmost low vertex there is
-  // the bumper/diffuser, not the wing above it or the endplates outboard.
-  let rearZ = Infinity;
-  const v = new THREE.Vector3();
-  group.traverse((o) => {
-    if (!o.isMesh || skip(o)) return;
-    const P = o.geometry?.attributes?.position;
-    if (!P) return;
-    const mtx = new THREE.Matrix4().multiplyMatrices(invGroup, o.matrixWorld);
-    for (let i = 0; i < P.count; i++) {
-      v.fromBufferAttribute(P, i).applyMatrix4(mtx);
-      if (v.y < 0.02 || v.y > 0.55) continue;
-      if (!xs.some((x) => Math.abs(v.x - x) < 0.32)) continue;
-      if (v.z < rearZ) rearZ = v.z;
+  mesh.traverse((o) => {
+    if (!o.isMesh) return;
+    if (o.userData.lite) {
+      for (const m of [].concat(o.material)) if (m && !seen.has(m)) { seen.add(m); m.dispose(); }
+      return;
+    }
+    for (const m of [].concat(o.material)) {
+      if (!m || seen.has(m) || !m.userData?.role) continue;
+      seen.add(m);
+      if (m.userData.role === 'plate' || m.userData.role === 'num') m.map?.dispose();
+      m.dispose();
     }
   });
-  const minZ = isFinite(rearZ) ? rearZ : groupBox.min.z;   // bumper plane (fallback: rearmost point)
-  if (cacheKey) EXHAUST_CACHE.set(cacheKey, { xs: [...xs], y, minZ });
-  return placeExhausts(group, pipe, tip, mat, tipMat, xs, y, minZ);
-}
-
-function placeExhausts(group, pipe, tip, mat, tipMat, xs, y, minZ) {
-  const tips = [];
-  for (const x of xs) {
-    const p = new THREE.Mesh(pipe, mat);
-    p.rotation.x = Math.PI / 2;                 // cylinder axis along Z
-    p.position.set(x, y, minZ + 0.10);          // rear end pokes 0.075 m past the bumper plane
-    p.castShadow = false;
-    p.userData.exhaust = true;
-    const t = new THREE.Mesh(tip, tipMat);
-    t.rotation.x = Math.PI / 2;
-    t.position.set(x, y, minZ - 0.02);          // wider tip, rear end at minZ - 0.08
-    t.castShadow = false;
-    t.userData.exhaust = true;
-    group.add(p, t);
-    tips.push(new THREE.Vector3(x, y, minZ - 0.08));
-  }
-  group.userData.exhaustTips = tips;
-  return tips;
 }
 
 // ---------------------------------------------------------------------------
@@ -538,6 +354,7 @@ export const TRAFFIC_CARS = {
 export const isTrafficShape = (shape) => Object.prototype.hasOwnProperty.call(TRAFFIC_CARS, shape);
 export const trafficSpeedFactor = (shape) => TRAFFIC_CARS[shape]?.speed ?? 1;
 
+const WHEEL_W = 0.26;   // traffic wheel width (m); was referenced but never defined, so traffic templates threw and stayed out of the pool
 const TRAFFIC_TEMPLATES = new Map();
 let trafficPreloadPromise = null;
 

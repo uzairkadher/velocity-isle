@@ -66,6 +66,23 @@ export function buildEnvironment(renderer, th) {
   const sunDisc = new THREE.Mesh(new THREE.SphereGeometry(4, 8, 8), new THREE.MeshBasicMaterial({ color: th.night ? 0x334466 : 0xffffff }));
   sunDisc.position.set(20, 30, 14);
   env.add(sunDisc);
+  // Daylight softbox strips so paint/chrome keep ribbon highlights
+  // outdoors: a bright horizon band + a sun-side strip, nested for
+  // falloff (same trick as the garage studio env).
+  if (!th.night) {
+    const strip = (w, h, d, x, y, z, bright) => {
+      for (const [scale, b] of [[1.8, 0.18], [1.35, 0.45], [1.0, 1.0]]) {
+        const l = new THREE.Mesh(
+          new THREE.BoxGeometry(w * scale, h, d * scale),
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.98, 0.94).multiplyScalar(bright * b) }),
+        );
+        l.position.set(x, y, z); l.lookAt(0, 0, 0); env.add(l);
+      }
+    };
+    strip(46, 2.2, 3, 0, 7, -34, 2.6);     // horizon band
+    strip(3, 1.2, 30, 24, 16, 10, 4.2);    // sun-side shoulder strip
+    strip(20, 1, 3, -10, 20, 18, 1.8);     // sky bounce
+  }
   let pmrem = null, rt;
   try {
     pmrem = new THREE.PMREMGenerator(renderer);

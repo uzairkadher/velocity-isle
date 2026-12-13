@@ -15,7 +15,7 @@ export function defaultRecords() {
 
 export function defaultProfile() {
   return {
-    name: 'You', money: 5000, cars: ['classic'], selected: 'classic', colorIndex: 0, paint: {},
+    name: 'You', money: 5000, cars: ['classic'], selected: 'classic', colorIndex: 0, paint: {}, custom: {},
     upgrades: { classic: { engine: 0, tires: 0, brakes: 0, aero: 0 } },
     series: {}, stats: { races: 0, wins: 0, podiums: 0, earned: 0 },
     bestLaps: {},
@@ -107,6 +107,23 @@ export function loadProfile() {
           .map(r => ({ event: Math.floor(nonNeg(r.event)), position: Number.isInteger(r.position) && r.position >= 0 && r.position <= 12 ? r.position : 0 })) : [],
       };
     }
+    // Customisation (customisation.js): per-car owned item ids + equipped
+    // choices. Generic whitelist (catalogue validation lives in the lazy
+    // customisation module, keeping it out of the menu graph): car ids
+    // must be real, strings capped, collections bounded. Old saves have
+    // no `custom` key and load with {}.
+    p.custom = {};
+    for (const [id, rec] of Object.entries(obj(parsed.custom))) {
+      if (!CARS.some(c => c.id === id)) continue;
+      const r = obj(rec);
+      const owned = Array.isArray(r.owned)
+        ? [...new Set(r.owned.filter(v => typeof v === 'string' && v.length <= 32))].slice(0, 64) : [];
+      const equipped = {};
+      for (const [cat, v] of Object.entries(obj(r.equipped))) {
+        if (['finish', 'tint', 'rims', 'spoiler', 'livery'].includes(cat) && typeof v === 'string' && v.length <= 24) equipped[cat] = v;
+      }
+      if (owned.length || Object.keys(equipped).length) p.custom[id] = { owned, equipped };
+    }
     p.bestLaps = {};
     let nBest = 0;
     for (const [k, v] of Object.entries(obj(parsed.bestLaps))) if (Number.isFinite(v) && v > 0 && k.length <= 64 && nBest < 1000) { p.bestLaps[k] = v; nBest++; }
@@ -178,6 +195,8 @@ export function loadProfile() {
     if (Number.isFinite(sysIn.bizAcc)) sys.bizAcc = Math.max(0, Math.min(9.999, sysIn.bizAcc));
     if (Number.isFinite(sysIn.lastEscapeRewardAt) && sysIn.lastEscapeRewardAt > 0) sys.lastEscapeRewardAt = sysIn.lastEscapeRewardAt;
     if (['spring', 'summer', 'autumn', 'winter'].includes(sysIn.season)) sys.season = sysIn.season;
+    if (['day', 'night'].includes(sysIn.time)) sys.time = sysIn.time;
+    if (['off', 'low', 'high'].includes(sysIn.beam)) sys.beam = sysIn.beam;
     sys.businesses = {};
     let nBiz = 0;
     for (const [id, v] of Object.entries(obj(sysIn.businesses))) {

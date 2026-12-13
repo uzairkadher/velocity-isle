@@ -72,7 +72,24 @@ export class AudioSystem {
    */
   createEngine(o = {}) {
     if (!this.ctx) return null;
-    const { skid = true, road = false, pan = false, detune = 1 } = o;
+    const { skid = true, road = false, pan = false, detune = 1, shape = null } = o;
+    // Per-class engine signature (procedural, no samples): pitch centre,
+    // filter brightness, sub-octave weight and square-buzz amount.
+    const SIG = {
+      classic: { pitch: 0.72, bright: 0.55, sub: 0.65, buzz: 0.5 },   // diesel van
+      raiden: { pitch: 0.85, bright: 0.8, sub: 0.6, buzz: 0.7 },      // pickup V8
+      muscle: { pitch: 1.15, bright: 1.25, sub: 0.3, buzz: 1.1 },     // turbo rally four
+      pony: { pitch: 0.8, bright: 0.95, sub: 0.75, buzz: 0.8 },       // muscle V8 rumble
+      rally: { pitch: 0.88, bright: 0.85, sub: 0.55, buzz: 0.7 },     // patrol V8, muted
+      groupb: { pitch: 1.05, bright: 1.1, sub: 0.35, buzz: 1.0 },     // buggy flat-four
+      mamba: { pitch: 1.0, bright: 1.15, sub: 0.4, buzz: 0.9 },       // roadster straight-six rasp
+      super: { pitch: 0.78, bright: 0.6, sub: 0.6, buzz: 0.45 },      // limo V8, hushed
+      kaze: { pitch: 0.68, bright: 0.9, sub: 0.9, buzz: 0.85 },       // monster big-block
+      v12: { pitch: 1.45, bright: 1.5, sub: 0.22, buzz: 1.2 },        // supercar V12 scream
+      centro: { pitch: 1.9, bright: 1.35, sub: 0.08, buzz: 0.25 },    // electric hyper whine
+      formula: { pitch: 1.65, bright: 1.6, sub: 0.18, buzz: 1.25 },   // single-seater V10
+    };
+    const sig = SIG[shape] || { pitch: 1, bright: 1, sub: 0.5, buzz: 1 };
     const c = this.ctx;
     let out = this.master, panner = null;
     if (pan && c.createStereoPanner) { panner = c.createStereoPanner(); panner.connect(this.master); out = panner; }
@@ -86,7 +103,7 @@ export class AudioSystem {
     o1.connect(filter); o2.connect(g2); g2.connect(filter); o3.connect(g3); g3.connect(filter);
     filter.connect(gain); gain.connect(out);
     o1.start(); o2.start(); o3.start();
-    const h = { gain, filter, o1, o2, o3, g2, panner, rpm: 0.12, t: 0, detune, layers: [] };
+    const h = { gain, filter, o1, o2, o3, g2, panner, rpm: 0.12, t: 0, detune, sig, layers: [] };
     if (skid) { h.skid = this._noise('bandpass', 1800, 0.8, out); h.layers.push(h.skid); }
     if (road) {
       // wind: a soft rushing band that opens up and grows with speed
@@ -126,12 +143,13 @@ export class AudioSystem {
     const driveRpm = 0.3 + within * 0.7;
     const rpm = idleRpm + (driveRpm - idleRpm) * moving;
     h.rpm += (rpm - h.rpm) * (1 - Math.exp(-dt * 15));      // the same response at any frame rate
-    const f = (40 + h.rpm * 180 + g * 6 * moving) * h.detune;
+    const sig = h.sig || { pitch: 1, bright: 1, sub: 0.5, buzz: 1 };
+    const f = (40 + h.rpm * 180 + g * 6 * moving) * h.detune * sig.pitch;
     h.o1.frequency.setTargetAtTime(f, t, 0.03);
     h.o2.frequency.setTargetAtTime(f * 0.5, t, 0.03);
     h.o3.frequency.setTargetAtTime(f * 2.01, t, 0.03);
-    h.g2.gain.setTargetAtTime(0.12 + h.rpm * 0.3, t, 0.05);              // the square's buzz grows with revs
-    h.filter.frequency.setTargetAtTime(260 + h.rpm * 1900 + throttle * 500, t, 0.05);
+    h.g2.gain.setTargetAtTime((0.12 + h.rpm * 0.3) * sig.buzz * (0.5 + sig.sub), t, 0.05); // buzz/sub per class
+    h.filter.frequency.setTargetAtTime((260 + h.rpm * 1900 + throttle * 500) * sig.bright, t, 0.05);
     const load = 0.6 + 0.4 * throttle;                                    // quieter off the throttle
     h.gain.gain.setTargetAtTime((0.02 + h.rpm * 0.17) * load * distanceGain, t, 0.05);
     if (h.skid) h.skid.gain.gain.setTargetAtTime(skid ? 0.09 * distanceGain : 0, t, 0.08);

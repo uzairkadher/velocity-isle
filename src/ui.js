@@ -599,7 +599,12 @@ export class UI {
     this.rerender = null;
     // what the strip offers: the dealer every car, Festival HQ the ones you own, a tuning shop the one you came in
     const listFor = () => mode === 'dealer' ? CARS : mode === 'hq' ? CARS.filter(c => p.cars.includes(c.id)) : [getCar(p.selected)];
-    const st = { carId: p.selected, preview: {} };
+    const st = { carId: p.selected, preview: {}, customMod: null, driverMod: null };
+    const customGen = (this._garageCustomGen = (this._garageCustomGen || 0) + 1);
+    Promise.all([import('./customisation.js'), import('./feat-driver.js')]).then(([cm, dm]) => {
+      st.customMod = cm; st.driverMod = dm;
+      if (this._garageCustomGen === customGen && this.el.querySelector('.gx')) render();
+    }).catch(() => { /* customisation section stays hidden */ });
     // No respray chosen = the baked factory finish (paint null), in the
     // dealer and at HQ alike; a saved respray applies to the new body.
     // st.preview: a colour tried on the turntable (dealer: the one you'll buy in; Festival HQ: not paid for until you respray)
@@ -615,6 +620,19 @@ export class UI {
       }).join('')}</div>`;
     };
 
+    const customSection = (car) => {
+      const cm = st.customMod;
+      if (!cm) return '<h3>Customisation</h3><div class="meta">Loading…</div>';
+      const eq = cm.equippedCustom(p, car.id);
+      return `<h3>Customisation · ${cm.TIER_NAMES[cm.carTier(car.id)]}</h3>` + cm.CUSTOM_CATEGORIES.map(cat => `
+        <div class="meta" style="margin-top:8px">${cm.CUSTOM_LABELS[cat]}${eq[cat] ? ` · <button class="small ghost" data-unequip="${cat}">Remove</button>` : ''}</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">${cm.CUSTOM_ITEMS.filter(i => i.cat === cat).map(i => {
+          const owned = cm.ownsCustom(p, car.id, cat, i.id);
+          const price = cm.customPrice(car.id, cat, i.id);
+          const active = eq[cat] === i.id;
+          return `<button class="small ${active ? 'primary' : 'ghost'}" data-custom="${cat}:${i.id}" ${!owned && p.money < price ? 'disabled' : ''}>${i.name} · ${active ? 'Fitted' : owned ? 'Fit free' : money(price)}</button>`;
+        }).join('')}</div>`).join('');
+    };
     const render = () => {
       const list = listFor();
       if (!list.length) list.push(getCar(p.selected));
@@ -624,6 +642,12 @@ export class UI {
       const paint = paintFor(car);
       const shownPrice = priceFor(car);   // charge exactly what was shown
       if (stage) stage.show(car.shape, paint === null ? null : PLAYER_COLORS[paint]);
+      if (stage?.current && st.customMod) st.customMod.applyCustomVisuals(stage.current, car.shape, st.customMod.equippedCustom(p, car.id));
+      if (stage?.current && st.driverMod && !stage.current.getObjectByName('driver')) {
+        const drv = st.driverMod.buildDriver(car.shape, 'high');
+        stage.current.add(drv.group);
+        drv.update({ steer: 0, latAccel: 0, longAccel: 0, pos: stage.current.position }, stage.camera, 0.016, 'garage');
+      }
       const eyebrow = { hq: 'Garage', dealer: 'Dealership', tuning: 'Tuning shop' }[mode];
       const elsewhere = {
         hq: 'New cars are sold at Velocity Motors in Velocity City. Tuning shops do upgrades too.',
@@ -651,7 +675,7 @@ export class UI {
               <button class="primary" data-respray ${p.money < PAINT_COST ? 'disabled' : ''}>Respray · ${money(PAINT_COST)}</button>
               <button class="ghost" data-unpaint>Cancel</button></div>
             ${p.money < PAINT_COST ? `<div class="gx-note">You need ${money(PAINT_COST - p.money)} more for a respray.</div>` : ''}` : ''}
-          ${upgrades(car)}`;
+          ${upgrades(car)}${customSection(car)}`;
       } else {
         section = upgrades(car);
       }
@@ -682,6 +706,7 @@ export class UI {
           <div class="gx-bottom">
             ${strip}
             <div class="gx-actions"><span class="meta gx-hint">Drag to turn the car · scroll to zoom${list.length > 1 ? ' · <kbd>←</kbd> <kbd>→</kbd> change car' : ''}</span>
+              <button data-photo>Photo mode</button>
               <button class="primary" data-back>Drive away in the ${sel.name} <kbd>Esc</kbd></button></div>
           </div>
         </div>`, { title: eyebrow, transparent: true, cls: 'garage3d' });
@@ -734,6 +759,16 @@ export class UI {
         render();
       });
       this.on('[data-up]', 'click', (e, el) => { if (app.buyUpgrade(car.id, el.dataset.up)) this.toast('Upgrade installed'); else this.toast('That upgrade could not be bought.'); render(); });
+      this.on('[data-custom]', 'click', (e, el) => {
+        const [cat, id] = el.dataset.custom.split(':');
+        const r = st.customMod.buyCustom(p, car.id, cat, id);
+        if (!r.ok) { this.toast(r.reason || 'That item could not be bought.'); return; }
+        if (!r.cloudOk) app._reportSaveFailure(true);
+        this.toast(r.charged ? `Fitted · −${money(r.charged)}` : 'Fitted · already owned, no charge');
+        render();
+      });
+      this.on('[data-unequip]', 'click', (e, el) => { st.customMod.unequipCustom(p, car.id, el.dataset.unequip); render(); });
+      this.on('[data-photo]', 'click', () => app.openPhotoMode());
     };
     render();
   }
@@ -980,7 +1015,7 @@ export class UI {
         <div class="menu pause-menu">
           <button class="primary" data-resume>Resume</button>
           ${app.input.touchVisible ? '<button data-touchset>Touch controls <span class="hint">Layout: slide, wheel, tilt, two thumbs</span></button>' : ''}
-          ${roaming ? '<button data-map>Map <span class="hint">Waypoints, fast travel, progress</span></button><button data-garage>Go to garage <span class="hint">Fast travel to Festival HQ: cars, upgrades, paint</span></button><button data-overview>Island overview <span class="hint">Championships, your car, progress</span></button><button data-replay-tour>Replay tour <span class="hint">First-drive guide, from the start</span></button>' : '<button data-restart>Restart race</button>'}
+          ${roaming ? '<button data-photo>Photo mode <span class="hint">Orbit, presets, save a picture</span></button><button data-map>Map <span class="hint">Waypoints, fast travel, progress</span></button><button data-garage>Go to garage <span class="hint">Fast travel to Festival HQ: cars, upgrades, paint</span></button><button data-overview>Island overview <span class="hint">Championships, your car, progress</span></button><button data-replay-tour>Replay tour <span class="hint">First-drive guide, from the start</span></button>' : '<button data-restart>Restart race</button>'}
           ${app.race && !app.horizon ? '<button data-setup>Race setup <span class="hint">Track, car, opponents</span></button>' : ''}
           ${inEvent ? '<button data-quit>Back to Free Roam</button>' : roaming ? '<button data-quit-roam>Quit to menu <span class="hint">Position is saved</span></button>' : '<button data-quit>Quit to menu</button>'}
         </div>
@@ -1001,6 +1036,7 @@ export class UI {
       if (hz) { hz.prog.guide = 'new'; try { hz._guideStep('new'); } catch { /* guide state set; waypoint next drive */ } app.save(); }
       app.togglePause();
     });
+    this.on('[data-photo]', 'click', () => app.openPhotoMode());
     this.on('[data-map]', 'click', () => { this.horizonMap(true); });
     this.on('[data-garage]', 'click', () => app.goToGarage());
     this.on('[data-quit]', 'click', () => app.quitRace());

@@ -5,7 +5,9 @@
 import * as THREE from 'three';
 import { readSurface } from './surface.js';
 import { Kit, detail, sharedMaterials, rect, quad, ellipse, roundRect, ellipsePts } from './carkit.js';
-import { isGlbShape, glbReady, buildGlbCarMesh, isTrafficShape, trafficReady, buildTrafficCarMesh, attachExhausts, MINT_CARS, carAnchors } from './glbcars.js';
+import { isGlbShape, glbReady, isTrafficShape, trafficReady, buildTrafficCarMesh, MINT_CARS, carAnchors, FACTORY_PAINT, disposeCarMesh } from './glbcars.js';
+import { buildGlbCarMesh, attachExhausts } from './carquality.js';
+export { disposeCarMesh };   // defined in glbcars.js (menu graph); re-exported for existing callers
 import { markShared } from './scenekit.js';  // AUD7-INFO-01: flag template assets shared
 
 const MODELS = {};
@@ -202,12 +204,12 @@ function fallbackCar(shape) {
 }
 for (const shape of Object.keys(FALLBACK)) MODELS[shape] = fallbackCar(shape);
 
-/** Baked factory colours, for the procedural stand-in when no respray is chosen. */
-export const FACTORY_COLORS = {
-  classic: 0xf2f2f2, raiden: 0x2456c8, muscle: 0x7fb2e5, pony: 0x8a8f98,
-  rally: 0xf4f4f4, groupb: 0xe8761a, mamba: 0x2e7d4f, super: 0x141416,
-  kaze: 0x2456c8, v12: 0xa8d81a, centro: 0xf0f0f2, formula: 0x1a1a1e,
-};
+/** Factory colours, for the procedural stand-in when no respray is chosen:
+ * the same per-class colours the GLB cars wear (glbcars FACTORY_PAINT), so
+ * the stand-in matches the real car it is holding the place of. */
+export const FACTORY_COLORS = Object.fromEntries(
+  Object.entries(FACTORY_PAINT).map(([shape, fp]) => [shape, fp.color ?? 0xf4f4f4]),   // patrol: baked two-tone, stand-in white
+);
 const paintOrFactory = (shape, color) => color ?? FACTORY_COLORS[shape] ?? 0xff6b1a;
 
 /* ================================================================ instances */
@@ -280,7 +282,7 @@ function instanceMaterials(color, style, roles = null) {
   if (paint) {
     paint.color.copy(c);
     // arcade: candy-gloss paint that keeps its colour (low metalness), lamps that glow
-    if (arcade) { paint.metalness = 0.1; paint.roughness = 0.42; paint.clearcoat = 0.6; paint.clearcoatRoughness = 0.12; paint.envMapIntensity = 0.55; }
+    if (arcade) { paint.metalness = 0.55; paint.roughness = 0.32; paint.clearcoat = 1.0; paint.clearcoatRoughness = 0.04; paint.envMapIntensity = 0.65; }
     else { paint.metalness = 0.45; paint.roughness = 0.3; paint.clearcoatRoughness = 0.06; }
   }
   const accent = want('accent') ? S.accent.clone() : null;
@@ -421,42 +423,14 @@ export function buildCarLite(shape, color) {
   return mesh;
 }
 
-/**
- * Free what one car from buildCarMesh owns: its paint, livery, lamp and glow materials and
- * its number-plate textures. The geometry and the other materials belong to the shared model
- * template, which every later car of that shape reuses, so they are left alone.
- */
-export function disposeCarMesh(mesh) {
-  if (!mesh) return;
-  const seen = new Set();
-  // Per-car role clones for roles the template never used are not reachable
-  // by traversing; dispose the full tracked set first.
-  for (const m of mesh.userData?.roleMaterials || []) {
-    if (!m || seen.has(m)) continue;
-    seen.add(m);
-    if (m.userData.role === 'plate' || m.userData.role === 'num') m.map?.dispose();
-    m.dispose();
-  }
-  mesh.traverse((o) => {
-    if (!o.isMesh) return;
-    if (o.userData.lite) {
-      for (const m of [].concat(o.material)) if (m && !seen.has(m)) { seen.add(m); m.dispose(); }
-      return;
-    }
-    for (const m of [].concat(o.material)) {
-      if (!m || seen.has(m) || !m.userData?.role) continue;
-      seen.add(m);
-      if (m.userData.role === 'plate' || m.userData.role === 'num') m.map?.dispose();   // per-car canvas textures (the glow sprite is shared)
-      m.dispose();
-    }
-  });
-}
-
 /** Switch a car's brake lights (lamps and their glow halos) on or off. */
 export function setBrakeLights(list, on) {
   for (const l of list || []) {
     for (const m of [].concat(l.material)) {
       if (!m?.userData || (m.userData.brake === undefined && m.userData.idle === undefined)) continue;
+      // GLB cars: the body material's brake uniform brightens the rear
+      // red-lens zone in the paint shader (no separate lamp meshes).
+      if (m.userData.brakeUniform) { m.userData.brakeUniform.value = on ? 1 : 0; continue; }
       const v = on ? m.userData.brake : m.userData.idle;
       if (m.isMeshBasicMaterial) m.opacity = v; else m.emissiveIntensity = v;
     }
@@ -486,7 +460,7 @@ export function buildCarMesh(shape, color, quality = 'high', { shadowProxy = fal
   // respray, or null for the baked factory finish; their meshes already
   // cast shadows, so no shadow proxy is needed.
   if (isGlbShape(shape)) {
-    const glb = buildGlbCarMesh(shape, color);
+    const glb = buildGlbCarMesh(shape, color, quality);
     if (glb) return glb;
   }
   const g = template(shape, quality).clone(true);
@@ -543,8 +517,9 @@ export function buildCarLOD(shape, color, quality = 'high', { liteShadow = false
   // A GLB car is only 5 meshes, so no LOD switching: the procedural lite
   // version would visibly pop in at 45 m. Return the GLB mesh directly.
   if (isGlbShape(shape) && glbReady(shape)) {
-    const glb = buildGlbCarMesh(shape, color);
-    if (glb) { glb.traverse((o) => { if (o.isMesh && !o.userData.exhaust) o.castShadow = true; }); return glb; }
+    const glb = buildGlbCarMesh(shape, color, quality);
+    // Contact-shadow blob and transparent lettering must never cast.
+    if (glb) { glb.traverse((o) => { if (o.isMesh && !o.userData.exhaust && !o.userData.contactShadow && !o.material?.transparent) o.castShadow = true; }); return glb; }
   }
   // Traffic vehicles are the same: real GLB models, no LOD switching.
   // Their baked livery is kept (buildTrafficCarMesh ignores `color`).

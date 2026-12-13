@@ -116,10 +116,13 @@ export function effectiveStats(car, levels = {}) {
   };
 }
 
-/** Paint colours: the player colours for split screen and the garage's paint shop (same order as PAINT_NAMES). */
+/** Paint colours: the player colours for split screen and the garage's paint
+ * shop (same order as PAINT_NAMES). Vivid true colours with clean white/black
+ * (never pure #ffffff/#000000, which clip/crush under AgX); hues stay in the
+ * same families as before, so a saved paint index keeps its identity. */
 export const PLAYER_COLORS = [
-  0xff6b1a, 0x2f7bff, 0x3ddc84, 0xffd23f, 0x00e5c7, 0xff4d9d, 0x00d4ff, 0xffffff,
-  0x111111, 0x1e3a8a, 0xb91c1c, 0x9ca3af,
+  0xff6a00, 0x1f7ae0, 0x12c46a, 0xf5b800, 0x00c2a8, 0xff4f9a, 0x00b7eb, 0xf7f7f5,
+  0x14161a, 0x20409a, 0xe01a12, 0xc9ced6,
 ];
 /** A respray at Festival HQ (a new car's colour at the dealer is free). */
 export const PAINT_COST = 250;
@@ -129,8 +132,8 @@ export const PAINT_NAMES = [
 ];
 
 export const AI_COLORS = [
-  0xc0392b, 0x2980b9, 0x27ae60, 0xf39c12, 0x00e5c7, 0x16a085, 0xd35400, 0x7f8c8d,
-  0x2c3e50, 0xe91e63, 0x00bcd4, 0x9e9d24,
+  0xd9261c, 0x1f7ae0, 0x18a058, 0xf5a800, 0x00c2a8, 0x0f9b8a, 0xe85d04, 0x8b95a1,
+  0x2c3e50, 0xff2e88, 0x00b7eb, 0xa8b820,
 ];
 
 export const AI_DRIVERS = [

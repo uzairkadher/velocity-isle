@@ -28,6 +28,7 @@ import { buildPlaces, updatePlaces, PLACES_FOOTPRINTS } from './feat-places.js';
 import { buildTransport, updateTransport } from './feat-transport.js';
 import { buildMissing, MISSING_FOOTPRINTS, TREASURE_SPOTS } from './feat-missing.js';
 import { Systems } from './feat-systems.js';
+import { CarSystems } from './feat-car-systems.js';
 
 const CHUNK = 200;        // metres
 const SEG = 20;           // terrain cells per chunk side (10 m)
@@ -123,6 +124,8 @@ export class Horizon {
     // accidents, congestion, emergency, random events). Built after the HUD
     // because it reads the HUD for toasts.
     this.systems = await step('Starting systems…', () => new Systems({ car: this.car, world: this.world, hud: this.hud, input: this.input, traffic: this.traffic, scene: this.scene, THREE, profile: this.profile, camera: this.camera }));
+    // Car systems (driver/cockpit/night/damage visuals/customisation).
+    this.carSystems = new CarSystems({ scene: this.scene, camera: this.camera, car: this.car, quality: this.quality, profile: this.profile, systems: this.systems, sun: this.sun, renderer: this.renderer, toast: (t) => this.hud.toast(t) });
     if (['new', 'moved', 'event'].includes(this.prog.guide)) this._guideStep(this.prog.guide);
     this.resize();
     await step('Growing the world around you…', () => { this._streamChunks(true); this._cullProps(true); });
@@ -210,8 +213,10 @@ export class Horizon {
       sys._savedStats = { ...this.car.stats };
       sys._baseMax = this.car.stats.maxSpeed;
       sys._baseGrip = this.car.stats.grip;
+      sys._baseAccel = this.car.stats.accel;
       sys.onTeleport(false); // same spot: pursuit stands
     }
+    if (this.carSystems) this.carSystems.attach(this.car);
     this._snapCamera();
   }
 
@@ -251,7 +256,7 @@ export class Horizon {
     this.promptCooldown = 1.5;
   }
 
-  _setupAudio() { if (this.engine) this.audio.stopEngines(); this.audio.init(); this.engine = this.audio.createEngine({ road: true }); } // no stacked engines (M14)
+  _setupAudio() { if (this.engine) this.audio.stopEngines(); this.audio.init(); this.engine = this.audio.createEngine({ road: true, shape: this.car?.shape }); } // no stacked engines (M14)
 
   /** Put the car on the road at a sample index, stopped and facing along it.
    * `farOverride` forces the onTeleport far flag: R-reset passes false, it is a
@@ -842,6 +847,7 @@ export class Horizon {
     this.suspended = true;
     this.audio.stopEngines();
     this.hud.hide();
+    if (this.carSystems) this.carSystems.setButtonsVisible(false);
     this.input.setTouchVisible(false);
     this.endDrift(true); this.zone = null;
   }
@@ -852,6 +858,7 @@ export class Horizon {
     if (marker) this.placeAt(marker.idx, 4);
     this.car.input.throttle = 0; this.car.input.brake = 0;
     this.hud.show();
+    if (this.carSystems) this.carSystems.setButtonsVisible(true);
     this._streamChunks(true); this._cullProps(true);
     this._snapCamera();
     this._setupAudio();
@@ -897,6 +904,7 @@ export class Horizon {
     // spoiler, E talks to the nearest NPC (or buys a business when near one).
     // E is guarded by !this.prompt: horizon already uses E to accept prompts.
     if (this.input.justPressed('KeyB') && this.systems) this.systems.handleKey('KeyB');
+    if (this.carSystems) for (const k of ['KeyC', 'KeyL', 'KeyT']) if (this.input.justPressed(k)) this.carSystems.handleKey(k);
     if (this.input.justPressed('KeyP') && this.systems) this.systems.handleKey('KeyP');
     if (this.input.justPressed('KeyE') && !this.prompt && this.systems) {
       const b = this._nearestBusiness();
@@ -911,6 +919,7 @@ export class Horizon {
       return;
     }
 
+    if (this.carSystems) this.carSystems.prePhysics(car, dt); // damage steering pull / misfire
     const prevIdx = car.trackIdx;
     const prevPos = this.tmp.copy(car.pos);
     const steps = 2, sdt = dt / steps;
@@ -970,11 +979,12 @@ export class Horizon {
     if (wallPeak > 4) { this.camera.userData.shake = Math.min(0.6, wallPeak * 0.05); this.audio.impact(wallPeak); }
     car.wallHitPeak = 0; // consumed (systems already read it this frame)
     updateChaseCamera(this.camera, car, dt, this.tmp2);
+    if (this.carSystems) this.carSystems.update(dt); // cockpit overrides chase when active
     // Never let the chase camera bury itself in a hillside: on steep
     // switchbacks the heading lag swings it into the slope behind the car.
     // Lift it just above the ground at its own position and re-aim (in tunnels
     // and on flat roads the ground there is road level, so this never bites).
-    this._clampCamera();
+    if (!this.carSystems || this.carSystems.camMode !== 'cockpit') this._clampCamera();
     aimSun(this.sun, this.tmp2.copy(car.pos));
     if (this.engine) this.audio.updateEngine(this.engine, clamp(car.speed / car.stats.maxSpeed, 0, 1), car.input.throttle, car.drifting || (car.input.handbrake && car.speed > 5), 1);
     if (this.engine) {
@@ -1326,6 +1336,7 @@ export class Horizon {
   }
 
   saveState() {
+    if (this.carSystems) this.carSystems._persist();
     this.prog.pos = [+this.car.pos.x.toFixed(1), +this.car.pos.z.toFixed(1), +this.car.heading.toFixed(3)];
     this.onSave();
   }
@@ -1384,6 +1395,7 @@ export class Horizon {
     if (this._levelTimer) { clearTimeout(this._levelTimer); this._levelTimer = null; }
     if (this.audio) this.audio.stopEngines();
     if (this.hud) this.hud.dispose();
+    if (this.carSystems) this.carSystems.dispose();
     if (this.systems) this.systems.dispose();
     if (this.fx) this.fx.dispose();
     if (this.input) this.input.setTouchVisible(false);

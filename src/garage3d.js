@@ -5,21 +5,21 @@
 // tuning shop a workshop with tyre stacks and a lift.
 import * as THREE from 'three';
 import { buildCarMesh, disposeCarMesh } from './carmodels.js';
-import { glbReady, isGlbShape } from './glbcars.js';
+import { glbReady, isGlbShape, factoryPaint } from './glbcars.js';
 import { releaseShadowTextures } from './scenekit.js';
 
 const THEMES = {
   dealer: {   // night showroom: glossy dark floor, cool white light, the city through the glass
     bg: 0x0a141a, fog: [26, 70], floor: 0x111827, floorRough: 0.28, floorMetal: 0.65, disc: 0x1e293b, accent: 0x00e5c7,
-    hemi: [0xbfd7ff, 0x0f172a, 1.35], key: 2.6, rimColor: 0x00e5c7, rim: 1.8, exposure: 1.05, envBg: 0x26334a,
+    hemi: [0xbfd7ff, 0x0f172a, 1.05], key: 2.9, rimColor: 0x00e5c7, rim: 2.4, exposure: 1.28, envBg: 0x0b0e14,
   },
   hq: {       // the festival garage: dark polished concrete, orange festival light
     bg: 0x0a141a, fog: [18, 46], floor: 0x14161c, floorRough: 0.35, floorMetal: 0.5, disc: 0x1f2230, accent: 0xff6b1a,
-    hemi: [0x8ab4ff, 0x1a1c24, 1.4], key: 2.6, rimColor: 0xff6b1a, rim: 2.2, exposure: 1.05, envBg: 0x2a3140,
+    hemi: [0x8ab4ff, 0x1a1c24, 1.1], key: 2.9, rimColor: 0xff6b1a, rim: 2.6, exposure: 1.28, envBg: 0x0d0f13,
   },
   tuning: {   // workshop: warm amber work lights, oily floor
     bg: 0x17130f, fog: [16, 42], floor: 0x231e19, floorRough: 0.55, floorMetal: 0.3, disc: 0x2c2620, accent: 0xff6b1a,
-    hemi: [0xffd9b0, 0x1c1814, 1.3], key: 2.4, rimColor: 0xff6b1a, rim: 1.8, exposure: 1.05, envBg: 0x3a3028,
+    hemi: [0xffd9b0, 0x1c1814, 1.05], key: 3.0, rimColor: 0xff6b1a, rim: 2.2, exposure: 1.28, envBg: 0x12100d,
   },
 };
 
@@ -43,8 +43,9 @@ export class GarageStage {
     const scene = this.scene = new THREE.Scene();
     scene.background = new THREE.Color(T.bg);
     scene.fog = new THREE.Fog(T.bg, T.fog[0], T.fog[1]);
-    scene.add(new THREE.HemisphereLight(...T.hemi));
-    const key = new THREE.DirectionalLight(0xffffff, T.key);
+    this.hemi = new THREE.HemisphereLight(...T.hemi);
+    scene.add(this.hemi);
+    const key = this.key = new THREE.DirectionalLight(0xffffff, T.key);
     key.position.set(4, 11, 7); key.castShadow = true;
     const shadowSize = Math.min(2048, renderer.capabilities?.maxTextureSize || 2048);
     key.shadow.mapSize.set(shadowSize, shadowSize);
@@ -53,15 +54,18 @@ export class GarageStage {
     key.shadow.bias = -0.0004;
     scene.add(key);
     // the rim light sits low, straight behind the car from the camera, so its glare on the glossy floor lands behind the turntable
-    const rim = new THREE.DirectionalLight(T.rimColor, T.rim); rim.position.set(-Math.sin(YAW) * 12, 1.6, -Math.cos(YAW) * 12); scene.add(rim);
-    const fill = new THREE.DirectionalLight(0x9fc0ff, 0.6); fill.position.set(6, 2, 3); scene.add(fill);
+    const rim = this.rim = new THREE.DirectionalLight(T.rimColor, T.rim); rim.position.set(-Math.sin(YAW) * 12, 1.6, -Math.cos(YAW) * 12); scene.add(rim);
+    const fill = this.fill = new THREE.DirectionalLight(0x9fc0ff, 0.85); fill.position.set(6, 2, 3); scene.add(fill);
+    // low accent bounce from behind-below: thin complementary edge on the rear fender
+    this.accent = new THREE.DirectionalLight(T.accent, 0.55);
+    this.accent.position.set(-7, 0.8, -9); scene.add(this.accent);
 
     // the floor takes only a little of the reflection map: at full strength its light panels show as glare blobs
-    const floor = this._mesh(new THREE.CircleGeometry(60, 72), this._mat({ color: T.floor, roughness: T.floorRough, metalness: T.floorMetal, envMapIntensity: 0.15 }));
+    const floor = this._mesh(new THREE.CircleGeometry(60, 72), this.floorMat = this._mat({ color: T.floor, roughness: Math.max(T.floorRough, 0.5), metalness: Math.min(T.floorMetal, 0.15), envMapIntensity: 0.15 }));
     floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
     // the turntable: a low disc with a glowing ring in the venue's colour; the car rides on it
     this.table = new THREE.Group();
-    const disc = this._mesh(new THREE.CylinderGeometry(3.7, 3.9, 0.14, 64), this._mat({ color: T.disc, roughness: 0.25, metalness: 0.6 }));
+    const disc = this._mesh(new THREE.CylinderGeometry(3.7, 3.9, 0.14, 64), this.discMat = this._mat({ color: T.disc, roughness: 0.45, metalness: 0.35, envMapIntensity: 0.22 }));
     disc.position.y = 0.07; disc.receiveShadow = true;
     this.table.add(disc);
     // a few marks on the disc so you can see it turn
@@ -78,15 +82,30 @@ export class GarageStage {
     scene.add(this.table);
     this['_room_' + this.type](scene, T);
 
-    // reflections for the paint: a soft room with a few light panels
+    // Studio environment for paint reflections: dark negative fill with
+    // three softbox strips (overhead roof strip, 45-degree shoulder key
+    // strip, rear-quarter rim strip). Each strip is nested boxes of
+    // falling brightness, so the ribbon highlight fades at the edges
+    // instead of ending in a hard rectangle. Env-only (no RectAreaLight:
+    // it needs the uniforms lib and a per-light cost the strips already
+    // cover through PMREM).
     const pm = new THREE.PMREMGenerator(renderer);
     const env = new THREE.Scene();
     env.add(new THREE.Mesh(new THREE.SphereGeometry(30, 16, 8), new THREE.MeshBasicMaterial({ color: T.envBg, side: THREE.BackSide })));
-    for (const [x, y, z] of [[10, 12, 6], [-8, 10, -6], [0, 14, -10], [12, 3, -8]]) {
-      const l = new THREE.Mesh(new THREE.BoxGeometry(8, 1, 14), new THREE.MeshBasicMaterial({ color: 0xffffff }));
-      l.position.set(x, y, z); l.lookAt(0, 0, 0); env.add(l);
-    }
-    const g = new THREE.Mesh(new THREE.CircleGeometry(30, 16), new THREE.MeshBasicMaterial({ color: 0x1a1c20 })); g.rotation.x = -Math.PI / 2; g.position.y = -1; env.add(g);
+    const strip = (w, h, d, x, y, z, bright) => {
+      for (const [scale, b] of [[1.9, 0.16], [1.45, 0.42], [1.0, 1.0]]) {
+        const l = new THREE.Mesh(
+          new THREE.BoxGeometry(w * scale, h, d * scale),
+          new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 1, 1).multiplyScalar(bright * b) }),
+        );
+        l.position.set(x, y, z); l.lookAt(0, 0, 0); env.add(l);
+      }
+    };
+    strip(3.2, 0.6, 22, 0, 15, 0, 7.5);        // overhead roof strip: hood/roof ribbon
+    strip(2.4, 0.6, 20, 13, 8, 7, 5.5);        // three-quarter key strip along the shoulder
+    strip(2.0, 0.6, 18, -12, 6, -10, 4.5);     // rear-quarter rim strip
+    strip(10, 0.5, 2.2, -4, 3.5, 15, 1.6);     // low front fill, dim
+    const g = new THREE.Mesh(new THREE.CircleGeometry(30, 16), new THREE.MeshBasicMaterial({ color: 0x101114 })); g.rotation.x = -Math.PI / 2; g.position.y = -1; env.add(g);
     this.envRT = pm.fromScene(env, 0.03);   // a render target: free it with dispose() on the target, not its texture
     this.envTex = this.envRT.texture;
     scene.environment = this.envTex;
@@ -102,6 +121,9 @@ export class GarageStage {
     this.fit = 1;              // until the first successful resize()
     this.meshes = new Map();   // `${shape}:${color}:${glb}` -> car mesh, reused when you flick back
     this.current = null; this.pop = 1;
+    // Adaptive studio tint (paint family): targets lerped in update().
+    this._tint = null;
+    this._tintTarget = null;
     this._bind();
     this.resize();
   }
@@ -211,8 +233,55 @@ export class GarageStage {
     for (let i = -2; i <= 2; i++) this._box(0.4, 0.08, 8, light, i * 3, 8.5, -2);
   }
 
+  /** Kelvin to an RGB light colour (Tanner Helland approximation). */
+  _kelvin(k) {
+    const t = k / 100;
+    const r = t <= 66 ? 255 : 329.698727446 * Math.pow(t - 60, -0.1332047592);
+    const g = t <= 66 ? 99.4708025861 * Math.log(t) - 161.1195681661 : 288.1221695283 * Math.pow(t - 60, -0.0755148492);
+    const b = t >= 66 ? 255 : t <= 19 ? 0 : 138.5177312231 * Math.log(t - 10) - 305.0447927307;
+    const c = (v) => Math.max(0, Math.min(255, v)) / 255;
+    return new THREE.Color(c(r), c(g), c(b));
+  }
+
+  /**
+   * Adapt key/rim colour temperature + backdrop to the paint family so
+   * the body colour stays authentic and the silhouette separates:
+   * warm paint gets a warm key on deep cool slate, cool paint a cool
+   * key on charcoal, black a mid-grey backdrop, pearl white near-black,
+   * green a warm stone backdrop. Targets only; update() lerps to them.
+   */
+  _adaptToPaint(color) {
+    const c = new THREE.Color(color ?? 0xf7f7f5);
+    const hsl = {}; c.getHSL(hsl, THREE.SRGBColorSpace);
+    const { h, s, l } = hsl;
+    let keyK = 5800, rimK = 6500, bg = 0x181a1e, accent = this.theme.accent;
+    if (l < 0.09) { bg = 0x42454a; rimK = 6500; }                                   // black/carbon: mid grey
+    else if (l > 0.86 && s < 0.25) { bg = 0x16181d; rimK = 6500; }                  // pearl white
+    else if (s < 0.16) { bg = 0x181a1e; rimK = 4500; }                              // grey/silver
+    else if (h < 0.055 || h > 0.93 || (h >= 0.055 && h < 0.16)) {                   // red/orange/yellow/gold
+      keyK = 5000; rimK = 6500; bg = 0x141922; accent = 0x3d7bd9;
+    } else if (h >= 0.16 && h < 0.46) {                                             // green/emerald/lime
+      keyK = 5600; rimK = 4600; bg = 0x2b2a27; accent = 0xd9a03d;
+    } else if (h >= 0.46 && h < 0.78) {                                             // cyan/blue
+      keyK = 6400; rimK = 4400; bg = 0x222428; accent = 0xff8a3d;
+    } else {                                                                        // purple/pink saturated mid
+      keyK = 5800; rimK = 6500; bg = 0x241e28; accent = 0x3dd9c2;
+    }
+    this._tintTarget = {
+      key: this._kelvin(keyK), rim: this._kelvin(rimK),
+      bg: new THREE.Color(bg), accent: new THREE.Color(accent),
+    };
+    if (!this._tint) {
+      this._tint = {
+        key: this.key.color.clone(), rim: this.rim.color.clone(),
+        bg: this.scene.background.clone(), accent: this.accent.color.clone(),
+      };
+    }
+  }
+
   /** Put this car (shape id, 0xRRGGBB paint) on the turntable. */
   show(shape, color) {
+    this._adaptToPaint(color ?? factoryPaint(shape));
     // Readiness is part of the key: a procedural stand-in cached before the
     // GLB landed must not shadow the real model once it loads.
     const key = `${shape}:${color}:${isGlbShape(shape) && glbReady(shape) ? 1 : 0}`;
@@ -281,6 +350,20 @@ export class GarageStage {
 
   update(dt) {
     dt = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0;
+    // Smooth studio tint transition on car/colour change.
+    if (this._tint && this._tintTarget) {
+      const k = 1 - Math.exp(-dt * 3.2);
+      this._tint.key.lerp(this._tintTarget.key, k);
+      this._tint.rim.lerp(this._tintTarget.rim, k);
+      this._tint.bg.lerp(this._tintTarget.bg, k);
+      this._tint.accent.lerp(this._tintTarget.accent, k);
+      this.key.color.copy(this._tint.key);
+      // Rim keeps a hint of the venue colour under the temperature tint.
+      this.rim.color.copy(this._tint.rim).lerp(new THREE.Color(this.theme.rimColor), 0.35);
+      this.accent.color.copy(this._tint.accent);
+      this.scene.background.copy(this._tint.bg);
+      this.scene.fog.color.copy(this._tint.bg);
+    }
     if (!this.drag) {
       this.idle += dt;
       // a flick keeps it turning and slows down; after a few quiet seconds it turns slowly by itself
@@ -352,7 +435,17 @@ export class GarageStage {
     // 2 = pages. Scale to pixels or Firefox zoom is a near no-op.
     const wheel = (e) => { if (e.target !== canvas) return; const dy = e.deltaY * (e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1); this.dist = Math.max(DIST[0], Math.min(DIST[1], this.dist * (1 + dy * 0.001))); };
     const resize = () => this.resize();
-    this.listeners = [['pointerdown', down], ['pointermove', move], ['pointerup', up], ['pointercancel', up], ['wheel', wheel], ['resize', resize]];
+    // Camera presets: 1 front 3/4 low, 2 rear 3/4, 3 wheel close-up, 4 top.
+    // (Turntable auto-spin is 0.25 rad/s = 14.3 deg/s; 35-degree fov is
+    // roughly a 50 mm lens vertically.)
+    const preset = (e) => {
+      const views = { 1: [0.9, 0.14, 10.5], 2: [0.9 + Math.PI, 0.24, 10.5], 3: [1.45, 0.10, 7.5], 4: [0.9, 0.5, 12.5] };
+      const v = views[e.key];
+      if (!v) return;
+      [this.spin, this.pitch, this.dist] = v;
+      this.vel = 0; this.idle = 0;
+    };
+    this.listeners = [['pointerdown', down], ['pointermove', move], ['pointerup', up], ['pointercancel', up], ['wheel', wheel], ['resize', resize], ['keydown', preset]];
     for (const [ev, fn] of this.listeners) addEventListener(ev, fn, ev === 'wheel' ? { passive: true } : undefined);
   }
 

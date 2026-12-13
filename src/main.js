@@ -2,8 +2,7 @@ import * as THREE from 'three';
 import { Input, getControl, TOUCH_DEFAULTS } from './input.js';
 import { AudioSystem } from './audio.js';
 import { UI } from './ui.js';
-import { disposeCarMesh } from './carmodels.js';
-import { preloadGlbCar, preloadGlbCars, preloadTrafficCars, glbReady, GLB_CARS, MINT_CARS, TRAFFIC_CARS } from './glbcars.js';
+import { preloadGlbCar, preloadGlbCars, preloadTrafficCars, glbReady, GLB_CARS, MINT_CARS, TRAFFIC_CARS, disposeCarMesh } from './glbcars.js';
 import { preloadRoadTextures } from './roadtex.js';
 import { fitFov } from './scenekit.js';
 import { getCar, getSeries, SERIES, PLAYER_COLORS, effectiveStats, EVENT_PRIZE } from './data.js';
@@ -162,8 +161,10 @@ class App {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    // AgX view transform (r170): highlights roll off without the hue
+    // skew ACES gives saturated paint/chrome; exposure lifted to match.
+    this.renderer.toneMapping = THREE.AgXToneMapping;
+    this.renderer.toneMappingExposure = 1.22;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.input = new Input();
@@ -465,7 +466,8 @@ class App {
     const dt = Math.min(Math.max(this.clock.getDelta(), 1e-4), 0.1);
     if (this.race || this.horizon) {
       this._touchGuard();
-      let pauseKey = this.input.justPressed('Escape') || this.input.touch.pause;
+      if (this.horizon && !this.race && !this._photo && !this.input.editing && this.input.justPressed('KeyV')) this.openPhotoMode();
+      let pauseKey = !this._photo && (this.input.justPressed('Escape') || this.input.touch.pause);
       if (this.input.padStartPressed()) pauseKey = true;
       if (pauseKey && !this._adActive && !this.input.editing && !(this.race && this.race.state === 'finished')) {
         if (this.ui.mapOpen) { if (this.ui.worldMap) this.ui.worldMap.close(); else this.closeMap(); }
@@ -480,7 +482,8 @@ class App {
           this.horizon.update(dt);
           if (this.horizon.requestMap) { this.horizon.requestMap = false; this.openMap(); }
         }
-        if (this.garage3d) { this.garage3d.update(dt); this.garage3d.render(); }   // inside a garage: its room instead of the island
+        if (this._photo) { /* photo mode owns the camera and renders on demand */ }
+        else if (this.garage3d) { this.garage3d.update(dt); this.garage3d.render(); }   // inside a garage: its room instead of the island
         else this.horizon.render();
       }
     } else if (this.demo || this._demoBackdrop) {
@@ -639,6 +642,9 @@ class App {
     if (!hz || this.race) return false;
     this.paused = true;
     hz.setPaused(true);
+    // Driving touch buttons (CAM/LIGHT/NIGHT) must not leak over the
+    // garage/championship panel; counted suspend, restored on close.
+    if (hz.carSystems) hz.carSystems.setButtonsVisible(false);
     platform.gameplayStop();
     let closed = false;
     const close = () => {
@@ -646,6 +652,7 @@ class App {
       if (closed) return;   // double-tap / stale handler: run once only
       closed = true;
       if (this.ui.worldPanelClose === close) this.ui.worldPanelClose = null;
+      if (hz.carSystems) hz.carSystems.setButtonsVisible(true);
       if (this.horizon !== hz) return;   // world already disposed/replaced
       this.ui.hide();
       this.paused = false;
@@ -660,6 +667,42 @@ class App {
   }
 
   /** A garage in the world: Festival HQ (everything), the dealership (buy) or a tuning shop (upgrades). */
+  /** Photo mode over the garage stage or paused free roam (feat-photo.js, lazy). */
+  async openPhotoMode() {
+    if (this._photo || this.race || !this.horizon) return;
+    const hz = this.horizon;
+    const wasPaused = this.paused;
+    if (!wasPaused) { this.paused = true; hz.setPaused(true); }
+    if (hz.carSystems) hz.carSystems.setButtonsVisible(false);
+    try {
+      const { PhotoMode } = await import('./feat-photo.js');
+      if (this.horizon !== hz) return;
+      const car = getCar(this.profile.selected);
+      const carClass = car.price >= 50000 ? 'Hypercar' : car.price >= 25000 ? 'Sport-GT' : 'Street';
+      const inGarage = !!this.garage3d;
+      this._photo = new PhotoMode({
+        renderer: this.renderer,
+        scene: inGarage ? this.garage3d.scene : hz.scene,
+        camera: inGarage ? this.garage3d.camera : hz.camera,
+        target: inGarage ? new THREE.Vector3(0, 0.7, 0) : hz.car.pos.clone().add(new THREE.Vector3(0, 0.7, 0)),
+        dist: 9, carName: car.name, carClass,
+        render: () => { if (this.garage3d) this.garage3d.render(); else hz.render(); },
+        onClose: () => {
+          this._photo = null;
+          if (hz.carSystems) hz.carSystems.setButtonsVisible(true);
+          if (!wasPaused && this.horizon === hz && !this.ui.worldPanelClose) { this.paused = false; hz.setPaused(false); }
+          if (this.garage3d) this.garage3d.resize();
+          else hz.resize();
+        },
+      });
+    } catch (e) {
+      console.warn('[photo] could not load', e);
+      if (!wasPaused) { this.paused = false; hz.setPaused(false); }
+      if (hz.carSystems) hz.carSystems.setButtonsVisible(true);
+      this.ui.toast('Photo mode could not load. Please try again.');
+    }
+  }
+
   openGarage(marker = this.horizon && this.horizon.world.garages[0]) {
     const hz = this.horizon;
     if (!hz || this.race || !marker) return;
@@ -691,7 +734,7 @@ class App {
   }
 
   openSeries(marker) {
-    this._worldPanel((close) => this.ui.seriesPanel(marker.series, { onClose: close, onRace: () => { if (this._adActive) return; this.ui.worldPanelClose = null; this.paused = false; this.horizon.setPaused(false); platform.gameplayStart(); this.startWorldSeriesRace(marker); } }));
+    this._worldPanel((close) => this.ui.seriesPanel(marker.series, { onClose: close, onRace: () => { if (this._adActive) return; this.ui.worldPanelClose = null; this.paused = false; this.horizon.setPaused(false); if (this.horizon.carSystems) this.horizon.carSystems.setButtonsVisible(true); platform.gameplayStart(); this.startWorldSeriesRace(marker); } }));
   }
 
   /** Pause menu → "Go to garage": fast travel to Festival HQ and open it. */
