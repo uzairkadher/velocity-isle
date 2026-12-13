@@ -538,7 +538,7 @@ export function sharedMaterials() {
     gold: S(0xc8a24a, { roughness: 0.28, metalness: 1.0 }),
     whiteRim: S(0xf0f0f0, { roughness: 0.35, metalness: 0.1 }),
     rimInner: S(0x1d1e22, { roughness: 0.5, metalness: 0.6, side: THREE.DoubleSide }),
-    tyre: S(0x161618, { roughness: 0.93, metalness: 0.0 }),
+    tyre: S(0x0a0a0b, { roughness: 0.93, metalness: 0.0 }),
     disc: S(0x6a6d72, { roughness: 0.45, metalness: 0.85 }),
     caliperRed: S(0xc8161b, { roughness: 0.35, metalness: 0.3 }),
     caliperYellow: S(0xf0c000, { roughness: 0.35, metalness: 0.3 }),
@@ -546,7 +546,7 @@ export function sharedMaterials() {
     caliperBlue: S(0x1f4fd1, { roughness: 0.35, metalness: 0.3 }),
     pirelliRed: S(0xe0161b, { roughness: 0.6 }),
     white: S(0xf4f4f2, { roughness: 0.45 }),
-    glass: P(0x0d141b, { roughness: 0.04, metalness: 0.2, envMapIntensity: 1.8 }),
+    glass: P(0x050607, { roughness: 0.16, metalness: 0.0, envMapIntensity: 0.35 }),   // solid black glass
     lens: P(0x1d2229, { roughness: 0.05, metalness: 0.5, envMapIntensity: 1.6 }),
     lamp: E(0xffffff, 0xeef4ff, 1.6),
     drl: E(0xffffff, 0xf4f8ff, 3.2),

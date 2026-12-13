@@ -252,7 +252,7 @@ export function buildDriver(shape, quality = 'high') {
       // panel, so there it falls back to normal depth and the body
       // occludes the driver. Camera position in car-local space via the
       // parent mesh (works for roam, race and the garage stage alike).
-      let sil = mode === 'chase' && !OPEN.has(shape);
+      let sil = false; // windows are solid black (13 Dec): no silhouette through glass; driver still shows in open cars + cockpit
       if (sil && camera && group.parent) {
         group.parent.updateMatrixWorld(true);
         _v1.copy(camera.position);

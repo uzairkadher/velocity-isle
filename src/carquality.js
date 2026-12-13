@@ -43,9 +43,9 @@ function wheelMats() {
     return m;
   };
   WHEEL_MATS = {
-    tyre: S(0x1a1b1e, 0.62, 0.0),          // rubber, never pure black
-    tyreDust: S(0x26282c, 0.7, 0.0),       // tread blocks / road dust
-    shoulder: S(0x1e1f23, 0.54, 0.0),      // velvety shoulder sheen
+    tyre: S(0x080809, 0.92, 0.0),          // solid black rubber (Uzair 13 Dec)
+    tyreDust: S(0x0b0b0c, 0.95, 0.0),      // tread blocks: black, no grey dust wash
+    shoulder: S(0x0a0a0b, 0.85, 0.0),      // shoulder: black, faint sheen only
     barrel: S(0x1d1e22, 0.5, 0.6),   // inward-flipped geometry, FrontSide so it folds with the wheel
     disc: S(0xa9adb4, 0.3, 1.0),           // rotor (low tier / rotor edge)
     hat: S(0x2b2d30, 0.38, 0.85),
@@ -85,7 +85,7 @@ const LETTERING = new Map();
 function letteringTex(kind) {
   if (LETTERING.has(kind)) return LETTERING.get(kind);
   const spec = { road: '265/35 R19', at: '285/65 R18', mud: '205/65 R15', knobbly: '31x10.5 R15', monster: '66x43 R25', slick: '405/720 R18' }[kind] || '265/35 R19';
-  const ink = kind === 'slick' ? '#f5d90a' : '#c9ccd1';
+  const ink = kind === 'slick' ? '#8a7a08' : '#3f4247';   // subtle on black rubber
   const t = canvasTex(512, 512, (x) => {
     x.clearRect(0, 0, 512, 512);
     x.fillStyle = ink; x.strokeStyle = ink; x.textAlign = 'center'; x.textBaseline = 'middle';
@@ -635,6 +635,20 @@ function peelTex() {
  * quality never pays for the expensive layers. The material is cloned
  * per car and tagged `glb-paint` so disposeCarMesh() frees it.
  */
+// Glass band per shape: [zrMin, zrMax, yrMin, rearGlassFlag]. Windows are
+// solid black (Uzair 13 Dec): texels inside the cabin band, on sloped or
+// side surfaces (never the flat roof), with desaturated baked colour are
+// glass even where the asset paint mask wrongly includes them (van
+// windshield). Coloured paint is saturated, so it never matches; white /
+// silver / black cars only match inside the cabin band.
+const GLASS_BAND = {
+  classic: [-0.02, 0.50, 0.56, 0], raiden: [-0.16, 0.34, 0.59, 1],
+  muscle: [-0.26, 0.22, 0.54, 1], pony: [-0.28, 0.20, 0.60, 1],
+  rally: [-0.20, 0.26, 0.57, 1], groupb: [-0.30, 0.16, 0.55, 0],
+  mamba: [-0.34, 0.14, 0.62, 0], super: [-0.34, 0.10, 0.72, 1],
+  kaze: [-0.18, 0.32, 0.58, 1], v12: [-0.32, 0.16, 0.60, 1],
+  centro: [-0.34, 0.14, 0.67, 1], formula: [-0.34, 0.10, 0.58, 0],
+};
 function paintMaterial(mat, color, shape, quality) {
   if (!mat || typeof mat.clone !== 'function') return mat;
   const high = quality !== 'low';
@@ -650,13 +664,13 @@ function paintMaterial(mat, color, shape, quality) {
   m.roughnessMap = mat.roughnessMap || null;
   m.metalnessMap = mat.metalnessMap || null;
   m.normalMap = mat.normalMap || null;
-  if (m.normalMap) m.normalScale = new THREE.Vector2(1.6, 1.6);   // authored map is faint: panel lines only
+  if (m.normalMap) m.normalScale = new THREE.Vector2(0.35, 0.35);   // faint panel lines only; 1.6 read as uneven panels
   m.side = mat.side;
   m.color.set(0xffffff);
   m.vertexColors = false;
   m.roughness = 1.0;
   m.metalness = 1.0;
-  m.envMapIntensity = 0.65;
+  m.envMapIntensity = 0.5;
   if (high) {
     m.clearcoat = 1.0;
     m.clearcoatRoughness = 0.03;
@@ -665,7 +679,7 @@ function paintMaterial(mat, color, shape, quality) {
     m.anisotropy = 0.6;   // zone-overridden in shader (carbon/brushed/paint)
     if (paintType === 'pearl') { m.iridescence = 0.38; m.iridescenceIOR = 1.3; }
     m.clearcoatNormalMap = peelTex();
-    m.clearcoatNormalScale = new THREE.Vector2(0.14, 0.14);
+    m.clearcoatNormalScale = new THREE.Vector2(0.02, 0.02);   // near-smooth coat: even reflections
   }
   m.userData.role = 'glb-paint';
   m.userData.shared = false;   // per-car clone: disposeScene must free it
@@ -675,16 +689,16 @@ function paintMaterial(mat, color, shape, quality) {
   m.userData.brakeUniform = brakeUniform;   // setBrakeLights drives this
   // Wear hook: x = dust/splatter 0..1 (subtle default), y = wet 0..1.
   // setCarWear() drives it; weather/damage systems can wire in later.
-  const wearUniform = { value: new THREE.Vector2(0.22, 0) };
+  const wearUniform = { value: new THREE.Vector2(0, 0) };   // no default dust: clean even paint
   m.userData.wearUniform = wearUniform;
   const paint = new THREE.Color(color ?? fp.color ?? 0xffffff);
   const paintOn = (color === null || color === undefined) && !fp.color ? 0 : 1;   // patrol factory: baked two-tone identity
   const dims = cfg ? new THREE.Vector3(cfg.dims.W, cfg.dims.H, cfg.dims.L) : new THREE.Vector3(2, 1.5, 5);
   const params = new THREE.Vector4(
-    paintType === 'solid' ? 0.0 : 0.82,          // metallic
-    paintType === 'solid' ? 0.22 : paintType === 'pearl' ? 0.25 : 0.28, // base roughness
-    paintType === 'metallic' ? 1.0 : paintType === 'pearl' ? 0.35 : 0.0,   // flake
-    paintType === 'solid' ? 0.25 : 0.85,         // flop
+    paintType === 'solid' ? 0.0 : 0.22,          // metallic (0.82 mirrored the env patchily)
+    paintType === 'solid' ? 0.24 : paintType === 'pearl' ? 0.28 : 0.30, // base roughness
+    paintType === 'metallic' ? 0.25 : paintType === 'pearl' ? 0.12 : 0.0,   // flake, subtle
+    paintType === 'solid' ? 0.12 : 0.30,         // flop, subtle
   );
   m.onBeforeCompile = (sh) => {
     sh.uniforms.uPaint = { value: paint };
@@ -704,6 +718,12 @@ function paintMaterial(mat, color, shape, quality) {
     // rear-door panel as paint instead (taillights sit outboard of the
     // xr bound and are red, so they keep the lens zone).
     sh.uniforms.uRearPaint = { value: shape === 'classic' ? 1 : 0 };
+    // Baked-luminance influence on paint: near-flat for even colour;
+    // patrol keeps most of it so its black/white two-tone survives.
+    sh.uniforms.uShadeAmt = { value: shape === 'rally' ? 0.85 : 0.12 };
+    const gb = GLASS_BAND[shape] || [-0.3, 0.25, 0.58, 1];
+    sh.uniforms.uGlass = { value: new THREE.Vector4(gb[0], gb[1], gb[2], gb[3]) };
+    sh.uniforms.uRearLens = { value: shape === 'v12' ? 1 : 0 };   // Apex taillight strip is baked grey-green
     sh.uniforms.uStripeColor = { value: new THREE.Color(fp.stripes || 0xffffff) };
     sh.uniforms.uRoundel = { value: fp.roundel ? 1 : 0 };
     sh.uniforms.uRoundelColor = { value: new THREE.Color(fp.roundel || 0xffffff) };
@@ -721,7 +741,7 @@ function paintMaterial(mat, color, shape, quality) {
         uniform vec3 uPaint; uniform float uPaintOn; uniform float uBrake; uniform vec3 uDims;
         uniform vec4 uPaintParams; uniform vec3 uPaintShade;
         uniform float uCarbon; uniform float uDetail; uniform vec2 uWear;
-        uniform float uStripe; uniform vec3 uStripeColor; uniform float uRearPaint;
+        uniform float uStripe; uniform vec3 uStripeColor; uniform float uRearPaint; uniform float uShadeAmt; uniform vec4 uGlass; uniform float uRearLens;
         uniform float uRoundel; uniform vec3 uRoundelColor;
         varying float vPaintMask; varying vec3 vLocal; varying vec3 vLocalNormal;
         ${zoneGLSL}`)
@@ -743,16 +763,34 @@ function paintMaterial(mat, color, shape, quality) {
         float rearDoorPaint = uRearPaint * step(0.42, -zr) * step(0.16, yr) * (1.0 - step(0.80, yr))
           * (1.0 - step(0.82, xr)) * step(0.52, lum) * (1.0 - step(0.30, sat))
           * step(vLocalNormal.z, -0.40);
-        if (vPaintMask > 0.5 || rearDoorPaint > 0.5) {
+        // Solid black glass: cabin-band sloped/side desaturated texels,
+        // masked or not (fixes the van windshield paint-mask bug), plus
+        // the rear window where the shape has one. Flat roof (normal.y
+        // high) and saturated paint never match.
+        float glassLike = step(uGlass.z, yr) * step(uGlass.x, zr) * step(zr, uGlass.y)
+          * (1.0 - step(0.86, abs(vLocalNormal.y))) * (1.0 - step(0.45, sat)) * step(0.006, lum);
+        float rearGlass = uGlass.w * step(uGlass.z + 0.06, yr) * step(zr, uGlass.x - 0.03)
+          * step(vLocalNormal.z, -0.40) * (1.0 - step(0.45, sat)) * (1.0 - step(0.88, xr)) * step(0.006, lum);
+        if (glassLike > 0.5 || rearGlass > 0.5) {
+          gGlass = 1.0;
+          diffuseColor.rgb = vec3(0.004, 0.0045, 0.005);   // solid black glass
+          gRough = 0.22; gMetal = 0.0; gCoat = 0.25; gCoatRough = 0.10; gAniso = 0.0;
+        } else if (vPaintMask > 0.5 || rearDoorPaint > 0.5) {
           // Paint: respray/factory colour scaled by baked luminance so
           // panel shading and two-tone liveries survive; saturation
           // lifted a touch to hold vivid colour under AgX.
           gPaint = 1.0;
-          vec3 painted = uPaint * (uPaintShade.x + uPaintShade.y * pow(clamp(lum * 1.6, 0.0, 1.0), uPaintShade.z));
+          float shadeCurve = uPaintShade.x + uPaintShade.y * pow(clamp(lum * 1.6, 0.0, 1.0), uPaintShade.z);
+          vec3 painted = uPaint * mix(1.0, shadeCurve, uShadeAmt);   // near-flat: baked AO no longer blotches the paint
           float pl = dot(painted, vec3(0.299, 0.587, 0.114));
-          diffuseColor.rgb = mix(tex, mix(vec3(pl), painted, 1.14), uPaintOn);
+          diffuseColor.rgb = mix(tex, mix(vec3(pl), painted, 1.12), uPaintOn);
+          if (uPaintOn < 0.5) {
+            // Patrol factory two-tone, flattened to even black/white
+            // (baked grey shading no longer reads as dirty panels).
+            diffuseColor.rgb = mix(vec3(0.012, 0.012, 0.014), vec3(0.90, 0.91, 0.92), smoothstep(0.06, 0.16, lum));
+          }
           gRough = uPaintParams.y; gMetal = uPaintParams.x;
-          gCoat = 1.0; gCoatRough = 0.03; gAniso = 0.25;
+          gCoat = 1.0; gCoatRough = 0.06; gAniso = 0.0;
           // Factory livery: matte vinyl twin stripes on top surfaces,
           // number roundel on the flanks (alpha-masked decal look).
           if (uStripe > 0.5 && vLocalNormal.y > 0.45) {
@@ -767,7 +805,7 @@ function paintMaterial(mat, color, shape, quality) {
             gRough = mix(gRough, 0.5, disc); gMetal = mix(gMetal, 0.05, disc);
           }
           // Wear: road dust low on the body, wet look drops roughness.
-          float dust = uWear.x * (1.0 - smoothstep(0.04, 0.34, yr)) * (0.55 + 0.45 * gHash(floor(vLocal * 90.0)));
+          float dust = uWear.x * (1.0 - smoothstep(0.04, 0.34, yr));
           diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.075, 0.066, 0.055), dust * 0.5);
           gRough = mix(gRough, 0.62, dust * 0.6);
           gRough = mix(gRough, 0.10, uWear.y);
@@ -782,29 +820,29 @@ function paintMaterial(mat, color, shape, quality) {
           diffuseColor.rgb = max(tex, vec3(0.01, 0.05, 0.28));
           gRough = 0.14; gMetal = 0.1; gCoat = 1.0; gCoatRough = 0.04;
           gEmissive = vec3(0.03, 0.16, 0.9) * 0.55;
+        } else if (uRearLens > 0.5 && rear > 0.30 && yr > 0.28 && yr < 0.62 && xr > 0.25 && sat < 0.55 && lum > 0.015 && lum < 0.45) {
+          // Apex rear light strip: baked grey-green, force red lens so
+          // the brake uniform brightens it like every other car.
+          diffuseColor.rgb = vec3(0.22, 0.012, 0.010);
+          gRough = 0.14; gMetal = 0.1; gCoat = 1.0; gCoatRough = 0.04; gLens = rear;
+          gEmissive = vec3(0.85, 0.03, 0.02) * (0.30 + uBrake * 1.9);
+        } else if (rear > 0.35 && yr > 0.22 && yr < 0.78 && tex.r > 0.028 && tex.r > tex.g * 1.28 && tex.r > tex.b * 1.15) {
+          // Dull red rear lens (Apex taillight texels are not saturated
+          // enough for the red-lens branch): brake emissive applies.
+          diffuseColor.rgb = max(tex, vec3(0.20, 0.012, 0.010));
+          gRough = 0.14; gMetal = 0.1; gCoat = 1.0; gCoatRough = 0.04; gLens = rear;
+          gEmissive = vec3(0.85, 0.03, 0.02) * (0.30 + uBrake * 1.9);
         } else if (tex.r > 0.20 && tex.g > 0.045 && tex.g < tex.r * 0.72 && tex.b < tex.g * 0.55 && fascia > 0.25) {
           // Amber indicator on a fascia.
           diffuseColor.rgb = max(tex, vec3(0.30, 0.10, 0.008));
           gRough = 0.16; gMetal = 0.1; gCoat = 1.0; gCoatRough = 0.04;
           gEmissive = vec3(1.0, 0.42, 0.02) * 0.38;
-        } else if (yr > 0.57 && abs(zr) < 0.43 && sat < 0.68 && lum > 0.02 && lum < 0.95 && tex.b >= tex.r * 0.88) {
-          // Glass: smoked/green tint over an interior gradient with seat
-          // silhouettes; value never crushes to black, fresnel env
-          // reflection is added after the normal is known (below).
+        } else if (yr > 0.48 && abs(zr) < 0.46 && sat < 0.72 && lum > 0.012 && tex.b >= tex.r * 0.75) {
+          // Unmasked glass / window surround: solid black, glossy streak
+          // only (low coat, no interior fake, no sky tint wash).
           gGlass = 1.0;
-          vec3 tint = mix(vec3(0.032, 0.038, 0.044), vec3(0.050, 0.075, 0.066), front);
-          vec3 glass = mix(tex * 0.38, tint, 0.86);
-          float seat = exp(-pow((xr - 0.42) / 0.30, 2.0)) * smoothstep(0.46, 0.58, yr) * (1.0 - smoothstep(0.70, 0.84, yr));
-          glass *= mix(0.62, 1.25, smoothstep(0.44, 0.92, yr));   // dark dash/seats low, sky high
-          glass *= 1.0 - seat * 0.38;
-          diffuseColor.rgb = max(glass, vec3(0.020, 0.025, 0.028));
-          // Interior hints through the glass: dash screen glow and a
-          // contrast-stitch line along the seat silhouette.
-          float screen = smoothstep(0.20, 0.10, xr) * smoothstep(0.50, 0.56, yr) * (1.0 - smoothstep(0.62, 0.68, yr)) * smoothstep(0.02, 0.14, zr);
-          gEmissive += vec3(0.10, 0.55, 0.62) * screen * 0.20;
-          float stitch = exp(-pow((xr - 0.42) / 0.035, 2.0)) * smoothstep(0.48, 0.56, yr) * (1.0 - smoothstep(0.66, 0.74, yr));
-          diffuseColor.rgb += vec3(0.30, 0.02, 0.02) * stitch * 0.35;
-          gRough = 0.04; gMetal = 0.0; gCoat = 1.0; gCoatRough = 0.02;
+          diffuseColor.rgb = vec3(0.004, 0.0045, 0.005);
+          gRough = 0.22; gMetal = 0.0; gCoat = 0.25; gCoatRough = 0.10;
         } else if (lum > 0.52 && sat < 0.30) {
           if (fascia > 0.35) {
             // Headlight/taillight lens + reflector: bright internals,
@@ -816,7 +854,7 @@ function paintMaterial(mat, color, shape, quality) {
           } else {
             // Chrome: albedo #E6E8EB, mirror roughness with micro variation.
             diffuseColor.rgb = vec3(0.79, 0.81, 0.84) * (0.72 + 0.38 * clamp(lum, 0.0, 1.0));
-            gRough = 0.03 + uDetail * 0.02 * gHash(floor(vLocal * 320.0));
+            gRough = 0.04;
             gMetal = 1.0; gCoat = 0.0;
           }
         } else if (uCarbon > 0.5 && lum < 0.075 && ((zr < -0.38 && yr > 0.78) || (zr > 0.42 && yr < 0.16) || (xr > 0.82 && yr > 0.46 && yr < 0.74 && zr > 0.04))) {
@@ -850,7 +888,7 @@ function paintMaterial(mat, color, shape, quality) {
         } else if (sat < 0.26 && lum > 0.15) {
           // Brushed aluminium trim: #C8CCD1, stretched roughness variation.
           diffuseColor.rgb = mix(tex, vec3(0.575, 0.60, 0.635) * (0.8 + 0.3 * clamp(lum, 0.0, 1.0)), 0.55);
-          gRough = 0.24 + uDetail * 0.08 * gHash(vec3(floor(vLocal.y * 420.0), floor(vLocal.z * 24.0), 1.0));
+          gRough = 0.26;
           gMetal = 1.0; gCoat = 0.0; gAniso = 0.85;
         } else {
           // Coloured trim / interior / livery details: keep the texel,
@@ -865,13 +903,17 @@ function paintMaterial(mat, color, shape, quality) {
       // the classifier under-read (e.g. monster chrome), never lower paint.
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
         #ifdef USE_ROUGHNESSMAP
-          roughnessFactor = clamp(gRough * (0.55 + 1.15 * roughnessFactor), 0.02, 0.95);
+          roughnessFactor = (gPaint > 0.5 || gGlass > 0.5)
+            ? gRough   // even paint/glass: authored MR variation stays out
+            : clamp(gRough * (0.55 + 1.15 * roughnessFactor), 0.02, 0.95);
         #else
           roughnessFactor = gRough;
         #endif`)
       .replace('#include <metalnessmap_fragment>', `#include <metalnessmap_fragment>
         #ifdef USE_METALNESSMAP
-          metalnessFactor = clamp(max(gMetal, metalnessFactor * 0.9), 0.0, 1.0);
+          metalnessFactor = (gPaint > 0.5 || gGlass > 0.5)
+            ? gMetal
+            : clamp(max(gMetal, metalnessFactor * 0.9), 0.0, 1.0);
         #else
           metalnessFactor = gMetal;
         #endif`)
@@ -887,30 +929,29 @@ function paintMaterial(mat, color, shape, quality) {
         if (gPaint > 0.5) {
           // Flop: darker, hue-shifted at grazing angles.
           float flop = fres * uPaintParams.w;
-          diffuseColor.rgb *= 1.0 - flop * 0.34;
-          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb.brg * 0.55 + diffuseColor.rgb * 0.55, flop * 0.30);
+          diffuseColor.rgb *= 1.0 - flop * 0.14;   // even colour, no hue-shift patchiness
           if (uDetail > 0.5 && uPaintParams.z > 0.01) {
             // Metallic flake: object-space cells, random tilt, sparkle
             // gated to facing angles so shadow/grazing stays clean.
             vec3 cell = floor(vLocal * 520.0);
             vec3 tilt = vec3(gHash(cell), gHash(cell + 17.0), gHash(cell + 43.0)) - 0.5;
             tilt -= normal * dot(tilt, normal);
-            normal = normalize(normal + tilt * 0.11 * uPaintParams.z * smoothstep(0.25, 0.75, facing));
+            normal = normalize(normal + tilt * 0.03 * uPaintParams.z * smoothstep(0.25, 0.75, facing));
           }
         }
-        if (gGlass > 0.5) diffuseColor.rgb += fres * vec3(0.085, 0.115, 0.110);   // sky reflection tint
+        if (gGlass > 0.5) diffuseColor.rgb += fres * vec3(0.012, 0.014, 0.016);   // faint streak on black glass
         if (gLens > 0.5) diffuseColor.rgb += fres * vec3(0.030, 0.085, 0.26);     // projector blue-violet fringe
         if (uDetail > 0.5 && gCarbon > 0.5) {
           vec3 cell = floor(vLocal * 46.0);
           vec3 tilt = vec3(gHash(cell + 5.0), gHash(cell + 23.0), gHash(cell + 59.0)) - 0.5;
           tilt -= normal * dot(tilt, normal);
-          normal = normalize(normal + tilt * 0.16);
+          normal = normalize(normal + tilt * 0.05);
         }
         if (uDetail > 0.5 && gAbs > 0.5) {
           vec3 cell = floor(vLocal * 640.0);
           vec3 tilt = vec3(gHash(cell + 3.0), gHash(cell + 29.0), gHash(cell + 71.0)) - 0.5;
           tilt -= normal * dot(tilt, normal);
-          normal = normalize(normal + tilt * 0.10);
+          normal = normalize(normal + tilt * 0.03);
         }
       }`;
     if (high) {
@@ -923,7 +964,7 @@ function paintMaterial(mat, color, shape, quality) {
         .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\n' + fresnelGLSL);
     }
   };
-  m.customProgramCacheKey = () => (high ? 'glb-paint-v8-high' : 'glb-paint-v8-low');
+  m.customProgramCacheKey = () => (high ? 'glb-paint-v9-high' : 'glb-paint-v9-low');
   return m;
 }
 
