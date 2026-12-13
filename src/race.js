@@ -10,6 +10,7 @@ import { buildSun, aimSun, buildEnvironment, disposeEnvironment, disposeScene, r
 import { buildSky, buildBackdrop } from './sky.js';
 import { fmtTime } from './util.js';
 import { liveSettings } from './career.js';
+import { CarSystems } from './feat-car-systems.js';
 
 const clamp = THREE.MathUtils.clamp;
 
@@ -72,6 +73,12 @@ export class Race {
       this.flames = new FlameFx(this.scene, this.quality);
       this.hud = new HUD(this.players.length, this.track, this.cars, this.config);
       this._setupCameras();
+      // Car systems for player 1 (driver/cockpit/beams; night is theme-fixed
+      // in races, damage/customisation live in free roam + garage).
+      if (!this.attract && this.players.length === 1) {
+        this.carSystems = new CarSystems({ scene: this.scene, camera: this.cameras[0], car: this.players[0], quality: this.quality, renderer: this.renderer, allowNight: false });
+        if (this.theme.night) this.carSystems.night.setBeam('low');
+      }
       this._setupAudio();
       this.input.setTouchVisible(this.players.length === 1);
       this.track.setStartLights(0, false);
@@ -208,7 +215,7 @@ export class Race {
     // even after the player taps (which inits audio for menu clicks).
     if (this.attract) { this.engineVoices = this.players.map(() => null); return; }
     this.audio.init();
-    this.engineVoices = this.players.map(() => this.audio.createEngine({ road: true }));
+    this.engineVoices = this.players.map((p) => this.audio.createEngine({ road: true, shape: p.shape }));
   }
 
   resize() {
@@ -225,7 +232,13 @@ export class Race {
 
   _snapCamera(cam, car) { snapChaseCamera(cam, car, this.tmp2); }
 
-  _updateCamera(cam, car, dt) { updateChaseCamera(cam, car, dt, this.tmp2); }
+  _updateCamera(cam, car, dt) {
+    updateChaseCamera(cam, car, dt, this.tmp2);
+    if (this.carSystems && car === this.players[0]) {
+      for (const k of ['KeyC', 'KeyL']) if (this.input.justPressed(k)) this.carSystems.handleKey(k);
+      this.carSystems.update(dt);
+    }
+  }
 
   /** Move a player car back onto the track facing the right way. */
   resetCar(car) {
@@ -599,6 +612,7 @@ export class Race {
     if (this.disposed) return;   // idempotent, and safe on a part-built race (W9-9)
     this.disposed = true;
     this.audio?.stopEngines();
+    this.carSystems?.dispose();
     this.hud?.dispose();
     this.fx?.dispose();
     if (this.envTex) disposeEnvironment(this.envTex);
