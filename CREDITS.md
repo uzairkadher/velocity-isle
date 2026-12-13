@@ -24,13 +24,14 @@ publication.
 
 - **Police kit — original, Punjabi Studio.** Police helicopter, roadblock
   barrier and traffic cone in `assets/police/`, modelled for Velocity Isle.
-- **Kenney Car Kit — CC0 1.0 (public domain).** 5 playable cars (Gravel
-  King, Raiden RZ, Centro GT, Vortex S9, Hornet SS) and 2 traffic vehicles
-  (luxury SUV, van) in `assets/models/` and `assets/traffic/`.
+- **Kenney Car Kit — CC0 1.0 (public domain).** 2 traffic vehicles
+  (luxury SUV, van) in `assets/traffic/`. No playable car uses Kenney
+  models any more.
   Source: https://kenney.nl (Kenney Car Kit)
-- **Mint free 3D models — CC0 1.0 (public domain).** 7 playable cars
-  (Retro 62 Roadster, Thunder V8, Group B Legend, Mamba GTS, Kaze R1,
-  Fiamma V12, Velocity GP) in `assets/models/` and 12 scenery models
+- **Mint free 3D models — CC0 1.0 (public domain).** All 12 playable cars
+  (Metro Van, Ridge Pickup, Gravel Hatch, Thunder Coupe, Patrol
+  Interceptor, Sand Viper, Coast Roadster, Regal Limo, Titan Monster,
+  Apex GT, Zenith Hyper, Velocity GP) in `assets/models/` and 12 scenery models
   (palm, redwood, jungle tree, bush, rock, boulder, lamp, cone, traffic
   light, fence, lighthouse, shop) in `assets/scenery/`.
   Source: https://github.com/mintdotgg/free-3d-models

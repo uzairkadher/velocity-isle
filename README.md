@@ -15,7 +15,7 @@ website, so it is hosted directly on GitHub Pages (or any static host).
 
 - Open-world free roam: a 6 km island with a city, villages, highways and gravel trails
 - 16 original circuits with elevation and 4 point-to-point stages
-- 12 cars, from a 1960s roadster, a 90s GT coupe and V8 muscle to supercars, a hypercar and an open-wheel car, with upgrades and paint. All twelve are real GLB models in `assets/models/` (CC0): five Kenney Car Kit (Gravel King, Raiden RZ, Centro GT, Vortex S9, Hornet SS, separate wheels that spin/steer) and seven Mint (the rest, single-mesh, wheels baked in so they do not spin). Paint is re-tinted at runtime (`applyGlbPaint` in `src/glbcars.js` re-colours the body in the shader), so the colour picker repaints the body only — tyres stay black, windows glass, lights and rims white.
+- 12 cars, from a city van, pickup, rally hatch and patrol sedan to a dune buggy, limousine, monster truck, supercar, hypercar and open-wheel car, with upgrades and paint. All twelve are Mint GLB models in `assets/models/` (CC0), single-mesh bodies with procedural wheels that spin and steer. Each body carries a paint mask, so a respray re-colours the panels only — tyres, glass and lights stay as authored — and a car with no respray chosen keeps its baked factory finish.
 - Split-screen 2-player racing on one keyboard or two gamepads
 - Drifting, crash physics, dynamic AI, championships and a time trial ghost car
 - Plays in the browser on PC and mobile; progress saves locally
@@ -45,12 +45,12 @@ website, so it is hosted directly on GitHub Pages (or any static host).
   save in the browser. Ambient traffic drives the network in its lane, slows for corners, queues behind
   you, turns at junctions and can be hit (or passed closely for a near-miss XP bonus).
 - **One career, in the world**: Play drops you on the island, and that *is* the career. One wallet
-  (shown on every screen and on the HUD, with a "+N cr" pop) collects everything: events, the four
+  (shown on every screen and on the HUD, with a "+N coins" pop) collects everything: events, the four
   championships, speed traps, drift zones, bonus boards and level-ups. The championships (Rookie Cup →
   Pro Series → Grand Prix → Legends Endurance) are gold venues on the map: drive up and press Enter to
   see the rounds and standings and race the next round, then you're back on the island. The bigger
   ones need a level as well as a result in the series before (Pro Series: Rookie Cup and level 5;
-  Grand Prix: level 8; Legends: level 12). Every money popup says where it went ("+1,200 cr → wallet"),
+  Grand Prix: level 8; Legends: level 12). Every money popup says where it went ("+1,200 coins → wallet"),
   and the HUD shows level, XP to the next level and the wallet.
 - **Garages you drive to**, each one a 3D room with your car on a turntable (drag to turn it, scroll
   or pinch to zoom, ← → to change car): the **Velocity Motors** dealership on Grand Avenue is a glass
@@ -70,15 +70,13 @@ website, so it is hosted directly on GitHub Pages (or any static host).
 - Four point-to-point stages (6–10 km): a 390 m mountain hillclimb, a coastal highway run, a
   desert dune crossing and a narrow forest rally stage. Single run from start to finish, with
   elevation, varying width, a finish gantry and barriers at both ends.
-- Twelve cars, each an original Velocity Isle design with its own dimensions and signature details: a
-  1960s-style roadster (the starter), a 90s GT coupe, a late-60s style fastback, a modern V8 pony
-  car, a gravel rally car, a 1980s Group B rally car, a V10 coupe, a V10 supercar, a mid-engine V6
-  coupe, a V12 targa, a central-seat V12 hypercar and a ground-effect open-wheel car. The twelve
-  roster cars are real GLB models (five Kenney with separate wheels that spin and steer; seven
-  Mint, single-mesh with wheels baked in). The procedural bodies — smooth lofts with real
-  wheel-arch openings, surface-hugging lights, glass and liveries, wheels with brake discs and
-  calipers — are the fallback shown while a GLB is still loading or if one fails to load. Race
-  cars among them carry per-car numbers and livery colours. Open `showroom.html` to inspect every car up close.
+- Twelve cars, each with its own dimensions and character: a city panel van (the starter), a
+  crew-cab pickup, a rally hatchback, a muscle coupe, a patrol sedan, a dune buggy, a classic
+  roadster, a stretched limousine, a monster truck, a supercar, an electric hypercar and a
+  ground-effect open-wheel car. The twelve roster cars are Mint GLB models (single-mesh bodies,
+  procedural wheels that spin and steer, paint-mask resprays). Rough procedural silhouettes of
+  the same classes are the fallback shown while a GLB is still loading or if one fails to load.
+  Open `showroom.html` to inspect every car up close.
 - Arcade driving model with a grip-limited bicycle steering model, off-road grip loss (the
   rally car barely cares), slope gravity and barrier collisions.
 - **Crashes with real impulse physics** (`src/crash.js`): every car is a box with its own mass and
@@ -96,9 +94,9 @@ website, so it is hosted directly on GitHub Pages (or any static host).
 - **Split-screen multiplayer**: two players on one keyboard (WASD vs arrow keys) or two gamepads.
   The screen splits left/right on wide displays and top/bottom on tall ones. Computers and tablets
   only: phones don't offer it, since each half would be too small to drive by.
-- Championships have points standings and prize money; Velocity Motors sells eleven cars (the Retro 62
-  Roadster is your starter), with four upgrade lines and twelve paints, kept per car (a respray at
-  Festival HQ costs 250 cr). Progress is saved in the browser (`localStorage`).
+- Championships have points standings and prize money; Velocity Motors sells eleven cars (the Metro Van
+  is your starter), with four upgrade lines and twelve paints, kept per car (a respray at
+  Festival HQ costs 250 coins). Progress is saved in the browser (`localStorage`).
 - Quick Race and Time Trial modes with adjustable laps, opponent count and AI difficulty
   (Easy, Medium, Hard, or **Dynamic**, where the AI measures its time gap to you continuously and
   paces itself around you: a couple of drivers just ahead, most just behind, on circuits and stages).
@@ -227,12 +225,12 @@ index.html            entry page, import map, HUD/menu containers
 style.css             menus and HUD styling
 vendor/three.module.js vendored Three.js (r170) so no CDN is needed
 vendor/addons/         vendored GLTFLoader (r170) + BufferGeometryUtils, for the GLB cars
-assets/models/         twelve GLB cars (CC0): five Kenney (hatchback, sedan-sports, race-future, race, sedan) + seven Mint (vintage, muscle, rally-car, supercar, sports, red-sports, formula-mint)
-src/glbcars.js         loads the twelve roster GLBs and the seven traffic GLBs, scales them to their real cars and builds the body/wheel hierarchy
+assets/models/         twelve Mint GLB cars (CC0), single-mesh bodies with paint masks; procedural wheels in src/glbcars.js
+src/glbcars.js         loads the twelve roster GLBs and the seven traffic GLBs and builds the body/wheel hierarchy (roster bodies are exact-size, never rescaled)
 src/main.js           app state machine, render loop, race lifecycle
 src/race.js           race manager: physics loop, collisions, laps, ranking, split-screen rendering
 src/car.js            car physics
-src/carmodels.js      the twelve procedural car models (proportions, lights, aero, liveries) — the fallback bodies when a GLB has not loaded
+src/carmodels.js       rough procedural silhouettes of the twelve classes — the fallback bodies when a GLB has not loaded
 src/carkit.js         procedural body toolkit: lofted shells, arch cut-outs, surface panels, wheels
 showroom.html         turntable viewer for every car (drag to orbit, pick colours)
 src/garage3d.js       the 3D garage rooms (dealer showroom, Festival HQ, tuning shop) behind the garage menus

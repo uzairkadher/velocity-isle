@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Velocity Isle – Car Showroom</title>
-  <meta name="description" content="Inspect all 12 cars from Velocity Isle, the free 3D browser racing game, up close: drag to orbit, pick a colour, from 1960s roadster to open-wheel car." />
+  <meta name="description" content="Inspect all 12 cars from Velocity Isle, the free 3D browser racing game, up close: drag to orbit, pick a colour, from city van and monster truck to hypercar and open-wheel car." />
   <link rel="canonical" href="https://uzairkadher.github.io/velocity-isle/showroom.html" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Velocity Isle" />
@@ -101,7 +101,7 @@
     const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 200);
     let yaw = +(q.get('yaw') ?? 0.75), pitch = +(q.get('pitch') ?? 0.22), dist = +(q.get('dist') ?? 9.5);
     let carId = q.get('car') || 'super';
-    let color = q.has('color') ? parseInt(q.get('color'), 16) : PLAYER_COLORS[0];
+    let color = q.has('color') ? parseInt(q.get('color'), 16) : null;   // null = baked factory finish
     let mesh = null;
 
     function show() {
