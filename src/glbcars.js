@@ -80,7 +80,10 @@ export const MINT_CARS = {
   kaze: { file: 'sports.glb', dims: { W: 3.151, H: 3.209, L: 5.0 },
     wheels: { front: { r: 0.788, w: 0.73, z: 1.724, x: 1.209 }, rear: { r: 0.777, w: 0.73, z: -1.724, x: 1.209 } } },
   v12: { file: 'red-sports.glb', dims: { W: 2.86, H: 1.365, L: 4.6 },
-    wheels: { front: { r: 0.401, w: 0.42, z: 1.265, x: 1.189 }, rear: { r: 0.401, w: 0.43, z: -1.323, x: 1.007 } } },
+    // front track corrected v16 audit round 2: x 1.189 poked the tyre
+    // 168 mm past the fender (outer 1.399 vs fender 1.231); x 0.99 puts
+    // the outer face at 1.200, tucked 28-31 mm, near-square with rear.
+    wheels: { front: { r: 0.401, w: 0.42, z: 1.265, x: 0.99 }, rear: { r: 0.401, w: 0.43, z: -1.323, x: 1.007 } } },
   centro: { file: 'race-future.glb', dims: { W: 2.156, H: 1.184, L: 4.7 },
     wheels: { front: { r: 0.38, w: 0.4, z: 1.333, x: 0.877 }, rear: { r: 0.39, w: 0.4, z: -1.531, x: 0.878 } } },
   formula: { file: 'formula-mint.glb', dims: { W: 2.113, H: 1.305, L: 5.6 },
@@ -127,7 +130,7 @@ const FAILED = new Set();   // per-build calls never refetch a failed shape; an 
  * visible, or a body without the texture/UV/paint-mask the paint shader
  * needs. Throwing here makes the preload fail and the car stays
  * procedural, instead of an invisible or red/black car. */
-function validateGlbMeshes(allMeshes) {
+function validateGlbMeshes(allMeshes, { traffic = false } = {}) {
   if (!allMeshes.length) throw new Error('GLB has no meshes');
   let anyVisible = false;
   for (const node of allMeshes) {
@@ -136,9 +139,11 @@ function validateGlbMeshes(allMeshes) {
     if (node.geometry?.morphAttributes && Object.keys(node.geometry.morphAttributes).length) throw new Error(`GLB mesh ${node.name || ''} has morph targets`);
     const pos = node.geometry?.attributes?.position;
     if (!pos || !(pos.count > 0)) throw new Error(`GLB mesh ${node.name || ''} has no positions`);
-    if (!node.geometry.attributes.uv) throw new Error(`GLB mesh ${node.name || ''} has no UVs`);
-    if (!node.geometry.attributes.color) throw new Error(`GLB mesh ${node.name || ''} has no COLOR_0 paint mask`);
-    if (!node.material.map) throw new Error(`GLB mesh ${node.name || ''} has no base-colour map`);
+    // Traffic GLBs are vertex-coloured with no UVs/base map (baked livery);
+    // requiring roster texture attributes rejected all seven (v16 audit).
+    if (!traffic && !node.geometry.attributes.uv) throw new Error(`GLB mesh ${node.name || ''} has no UVs`);
+    if (!traffic && !node.geometry.attributes.color) throw new Error(`GLB mesh ${node.name || ''} has no COLOR_0 paint mask`);
+    if (!traffic && !node.material.map) throw new Error(`GLB mesh ${node.name || ''} has no base-colour map`);
     for (let i = 0; i < pos.count; i++) {
       if (!Number.isFinite(pos.getX(i)) || !Number.isFinite(pos.getY(i)) || !Number.isFinite(pos.getZ(i))) {
         throw new Error(`GLB mesh ${node.name || ''} has non-finite positions`);
@@ -183,7 +188,7 @@ function assertIdentity(node) {
 export const FACTORY_PAINT = {
   classic: { color: 0xf7f7f5, type: 'solid', shade: [0.42, 0.74] },     // Metro Van, clean white
   raiden: { color: 0x1f7ae0, type: 'metallic', shade: [0.42, 0.74] },   // Ridge Pickup, vivid blue
-  muscle: { color: 0xf5b800, type: 'metallic', shade: [0.42, 0.74], carbon: true, roundel: 0xf7f7f5 }, // Gravel Hatch, rally yellow
+  muscle: { color: 0xf5b800, type: 'metallic', shade: [0.42, 0.74], carbon: true }, // Gravel Hatch, rally yellow (factory roundel removed v16 audit; purchasable livery remains)
   pony: { color: 0xe01a12, type: 'metallic', shade: [0.42, 0.74], stripes: 0xf7f7f5 }, // Thunder Coupe, racing red, twin stripes
   rally: { color: null, type: 'solid', shade: [0.05, 1.10, 1.9] },          // Patrol Interceptor: baked white-over-black two-tone kept exactly (gloss zones still apply)
   groupb: { color: 0xff6a00, type: 'metallic', shade: [0.42, 0.74], roundel: 0x17181c }, // Sand Viper, orange
@@ -404,7 +409,7 @@ function buildTrafficTemplate(scene, cfg) {
   // Same armour as the roster path: material arrays, skinned/morph meshes,
   // empty/NaN geometry and out-of-range indices stay out of the pool
   // instead of building a NaN/flipped template.
-  try { validateGlbMeshes(meshes); } catch { return null; }
+  try { validateGlbMeshes(meshes, { traffic: true }); } catch { return null; }
   if (!bodies.length) return null;
 
   // Body size in true metres, from the world-space bounds of the body meshes.

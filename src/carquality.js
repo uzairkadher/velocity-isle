@@ -1102,7 +1102,7 @@ export function attachExhausts(group, shape, variant = '') {
   const groupBox = body ? meshBox(group) : bodyBox;
   if (bodyBox.isEmpty() || !isFinite(bodyBox.min.x) || !isFinite(groupBox.min.z)) { group.userData.exhaustTips = []; return []; }
   const halfW = (bodyBox.max.x - bodyBox.min.x) / 2, cx = (bodyBox.max.x + bodyBox.min.x) / 2;
-  const y = Math.max(0.22, Math.min(0.45, bodyBox.min.y + 0.12));   // just under the rear bumper
+  const y = Math.max(0.27, Math.min(0.48, bodyBox.min.y + 0.17));   // tucked into the rear bumper (v16 audit: was hanging below it)
   // lateral positions as fractions of half-width: 1 pipe centre, 2 at ±0.45,
   // 4 at ±0.25 and ±0.55
   const fracs = count === 1 ? [0] : count === 2 ? [-0.45, 0.45] : [-0.55, -0.25, 0.25, 0.55];
@@ -1133,12 +1133,12 @@ function placeExhausts(group, parts, xs, y, minZ) {
   for (const x of xs) {
     for (const part of parts) {
       const m = new THREE.Mesh(part.geo, part.mat);
-      m.position.set(x, y, minZ - 0.08);   // tip rear plane just past the bumper
+      m.position.set(x, y, minZ - 0.035);   // tip just past the bumper, integrated not protruding (v16 audit)
       m.castShadow = false;
       m.userData.exhaust = true;
       group.add(m);
     }
-    tips.push(new THREE.Vector3(x, y, minZ - 0.08));
+    tips.push(new THREE.Vector3(x, y, minZ - 0.035));
   }
   group.userData.exhaustTips = tips;
   return tips;
